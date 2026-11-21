@@ -10,6 +10,7 @@ from code_paths import (  # isort: skip
     PROVENANCE,
     PROVENANCE_TEMPLATE,
     SECURITY_REVIEW,
+    overlay_module,
 )
 
 TOOLS = (
@@ -105,3 +106,30 @@ def test_fork_readme_exists_and_describes_the_layout() -> None:
     assert "docs/api/code-environment.md" in text
     for name in TOOLS:
         assert f"`{name}" in text, name
+
+
+def test_fork_readme_counts_and_names_the_whole_roster() -> None:
+    # The roster is the Python statement of allowlist.yaml (pinned equal elsewhere).
+    roster = overlay_module("roster")
+    text = " ".join(FORK_README.read_text(encoding="utf-8").split())
+    reads, gated = len(roster.READ_TOOLS), len(roster.GATED_TOOLS)
+    count = f"{reads + gated} tools: {reads} reads and {gated} confirmation-required actions"
+    assert count in text
+    for name in sorted(roster.TOOL_ROSTER):
+        assert f"`{name}" in text, name
+
+
+def test_fork_readme_states_the_p5_serial_and_ros_rules() -> None:
+    text = " ".join(FORK_README.read_text(encoding="utf-8").split())
+    for fact in (
+        "single-use ownership token",
+        "arduino:avr:nano:cpu=atmega328old",
+        ".venv/arduino/readbacks",
+        "sealed",
+        "ABI ≥ 5",
+        "`program_scope`",
+        "`--version`",
+        "`ros2_env.middleware_env`",
+    ):
+        assert fact in text, fact
+    assert "Neither tool identifies, opens or flashes" not in text  # true of the P4 tree only

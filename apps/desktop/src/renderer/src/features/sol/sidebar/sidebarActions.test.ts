@@ -1,6 +1,6 @@
 // SOLUSDEV-327 — sidebar open/close keeps the store and the event in step.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { closeSidebar, toggleSidebar } from './sidebarActions'
+import { closeSidebar, openSidebar, toggleSidebar } from './sidebarActions'
 import { selectSidebarOpen, useSolSidebarStore } from './solSidebarStore'
 import * as events from './sidebarEvents'
 
@@ -34,5 +34,14 @@ describe('sidebarActions', () => {
     expect(report).toHaveBeenLastCalledWith('expand', 'bench', 'header')
     closeSidebar('bench', 'escape')
     expect(report).toHaveBeenLastCalledWith('close', 'bench', 'escape')
+  })
+
+  it('openSidebar opens from a screen and reports it once; nothing when already open or on the SOL page', () => {
+    openSidebar('sol', 'button')
+    expect(useSolSidebarStore.getState().open).toBe(false)
+    openSidebar('workspace', 'button')
+    openSidebar('workspace', 'button')
+    expect(isOpen('workspace')).toBe(true)
+    expect(report).toHaveBeenCalledExactlyOnceWith('open', 'workspace', 'button')
   })
 })

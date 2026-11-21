@@ -4,10 +4,14 @@ import {
   type HardwareTopology,
   type HardwareTopologyNode
 } from '../../../lib/api/hardwareTopology'
-import { ROBOT_CATEGORY_LABELS, type RobotCategory } from '../../../lib/api/hardware'
+import type { Entity } from '../../../lib/api/resources'
 import { useSettingsStore } from '../../../store/settingsStore'
+import { cardBadge } from '../navigation/cardBadge'
 import { GraphNavigator, type GraphNavigatorProps } from '../navigation/GraphNavigator'
+import { inGraph } from '../navigation/graphIndex'
+import { RobotWiredView } from './RobotWiredView'
 import { topologyProjection } from './topologyProjection'
+import { useRobotFacts, type RobotFacts } from './useRobotFacts'
 import { useHardwareGeneration } from '../hardware/useHardwareGeneration'
 
 export function RobotTopologyGraph(props: GraphNavigatorProps): React.JSX.Element {
@@ -28,12 +32,14 @@ function useTopologies(props: GraphNavigatorProps): {
     retry: number
   } | null>(null)
   const [retry, setRetry] = useState(0)
+  // Hardware that is not in the graph has no card, so nothing reads how it is wired.
   const robotIds = useMemo(
     () =>
       props.entities
         .filter(
           (entity) =>
             entity.type === 'physical_robot' &&
+            inGraph(entity) &&
             (!entity.project_id || entity.project_id === props.projectId)
         )
         .map((entity) => entity.id),
@@ -58,18 +64,108 @@ function useTopologies(props: GraphNavigatorProps): {
   return { topologies, error: !loading && error, loading, setRetry }
 }
 
+/** What the cards receive is memoised throughout: the live poll answers every 5 s, and an answer
+ *  that changes nothing must re-render no card. */
 function TopologyGraph(props: GraphNavigatorProps): React.JSX.Element {
-  const mode = useSettingsStore((state) => state.solMode)
   const { topologies, error, loading, setRetry } = useTopologies(props)
-  const [category, setCategory] = useState<string | null>(null)
+  const facts = useRobotFacts(props.projectId, props.entities, props.relations)
+  const { entities, relations, renderContent: renderOther } = props
   const scopeGraph = useCallback(
-    (rootId: string | null) =>
-      topologyProjection(props.entities, props.relations, topologies, category, rootId),
-    [props.entities, props.relations, topologies, category]
+    (rootId: string | null) => topologyProjection(entities, relations, topologies, rootId),
+    [entities, relations, topologies]
   )
-  const { categories, edges, nodes } = topologyMetadata(topologies)
+  const { edges, nodes } = useMemo(() => topologyMetadata(topologies), [topologies])
+  const scopeRootIds = useMemo(
+    () =>
+      topologies.filter((topology) => topology.roots.length > 0).map(({ robot_id }) => robot_id),
+    [topologies]
+  )
+  const renderContent = useCallback(
+    (entity: Entity) => {
+      const node = nodes.get(entity.id)
+      return node ? (
+        <TopologyNodeContent node={node} edges={edges.filter((edge) => edge.target === node.id)} />
+      ) : (
+        renderOther?.(entity)
+      )
+    },
+    [nodes, edges, renderOther]
+  )
+  // B5: one badge per card; the Live Bench branch adds sourceChanged here.
+  const badgeFor = useCallback(
+    (entity: Entity) =>
+      cardBadge({ brain: entity.type === 'hardware_brain', live: facts.live.has(entity.id) }),
+    [facts.live]
+  )
+  const metaFor = useCallback((entity: Entity) => facts.lines.get(entity.id), [facts.lines])
+  const renderLevel = useWiredLevel(props, topologies, facts)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 }}>
+      <TopologyNotices
+        loading={loading}
+        error={error}
+        unmapped={topologies.some((topology) => topology.nodes.length === 0)}
+        onRetry={() => setRetry((value) => value + 1)}
+      />
+      <GraphNavigator
+        {...props}
+        scopeGraph={scopeGraph}
+        scopeRootIds={scopeRootIds}
+        renderContent={renderContent}
+        badgeFor={badgeFor}
+        metaFor={metaFor}
+        renderLevel={renderLevel}
+      />
+    </div>
+  )
+}
+
+/** Design B1: a robot whose topology has roots opens as wired; any other level keeps its cards. */
+function useWiredLevel(
+  { entities, relations, focusedId }: GraphNavigatorProps,
+  topologies: HardwareTopology[],
+  facts: RobotFacts
+): NonNullable<GraphNavigatorProps['renderLevel']> {
+  const mode = useSettingsStore((state) => state.solMode)
+  return useCallback(
+    (parent, nav) => {
+      const topology = topologies.find(
+        (item) => item.robot_id === parent.id && item.roots.length > 0
+      )
+      return topology ? (
+        <RobotWiredView
+          robot={parent}
+          topology={topology}
+          entities={entities}
+          relations={relations}
+          focusedId={focusedId}
+          live={facts.live}
+          line={facts.lines.get(parent.id) ?? 'robot'}
+          mode={mode}
+          onSelect={nav.select}
+          onEnter={nav.enter}
+          onBack={nav.back}
+        />
+      ) : null
+    },
+    [topologies, entities, relations, focusedId, facts, mode]
+  )
+}
+
+function TopologyNotices({
+  loading,
+  error,
+  unmapped,
+  onRetry
+}: {
+  loading: boolean
+  error: boolean
+  unmapped: boolean
+  onRetry: () => void
+}): React.JSX.Element {
+  const mode = useSettingsStore((state) => state.solMode)
+  return (
+    <>
       {loading && <p role="status">Loading hardware topology…</p>}
       {error && (
         <p role="alert">
@@ -77,12 +173,12 @@ function TopologyGraph(props: GraphNavigatorProps): React.JSX.Element {
           {mode === 'Guide'
             ? 'Your saved graph is still available. Retry to load physical connections.'
             : 'Saved graph retained.'}{' '}
-          <button type="button" onClick={() => setRetry((value) => value + 1)}>
+          <button type="button" onClick={onRetry}>
             Retry topology
           </button>
         </p>
       )}
-      {topologies.some((topology) => topology.nodes.length === 0) && (
+      {unmapped && (
         <p role="status">
           No mapped hardware topology.{' '}
           {mode === 'Guide'
@@ -90,42 +186,7 @@ function TopologyGraph(props: GraphNavigatorProps): React.JSX.Element {
             : 'Existing parts remain available.'}
         </p>
       )}
-      {categories.length > 0 && (
-        <div role="group" aria-label="Hardware categories">
-          <button type="button" aria-pressed={category === null} onClick={() => setCategory(null)}>
-            All hardware
-          </button>
-          {categories.map((value) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={category === value}
-              onClick={() => setCategory(value)}
-            >
-              {ROBOT_CATEGORY_LABELS[value as RobotCategory] ?? value}
-            </button>
-          ))}
-        </div>
-      )}
-      <GraphNavigator
-        {...props}
-        scopeGraph={scopeGraph}
-        scopeRootIds={topologies
-          .filter((topology) => topology.roots.length > 0)
-          .map((topology) => topology.robot_id)}
-        renderContent={(entity) => {
-          const node = nodes.get(entity.id)
-          return node ? (
-            <TopologyNodeContent
-              node={node}
-              edges={edges.filter((edge) => edge.target === node.id)}
-            />
-          ) : (
-            props.renderContent?.(entity)
-          )
-        }}
-      />
-    </div>
+    </>
   )
 }
 
@@ -163,17 +224,9 @@ function TopologyNodeContent({
 }
 
 function topologyMetadata(topologies: HardwareTopology[]): {
-  categories: string[]
   edges: HardwareTopology['edges']
   nodes: Map<string, HardwareTopologyNode>
 } {
-  const categories = [
-    ...new Set(
-      topologies.flatMap((topology) =>
-        topology.nodes.flatMap((node) => (node.category ? [node.category] : []))
-      )
-    )
-  ].sort()
   const edges = [
     ...new Map(
       topologies.flatMap((topology) => topology.edges.map((edge) => [edge.id, edge] as const))
@@ -182,5 +235,5 @@ function topologyMetadata(topologies: HardwareTopology[]): {
   const nodes = new Map(
     topologies.flatMap((topology) => topology.nodes.map((node) => [node.id, node] as const))
   )
-  return { categories, edges, nodes }
+  return { edges, nodes }
 }

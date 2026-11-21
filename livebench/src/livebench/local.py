@@ -41,7 +41,11 @@ from solus_api.hardware.config import (
     TransportBinding,
     TransportKind,
 )
-from solus_api.livebench.sessions import AmbiguousDeviceError, DeviceNotFoundError
+from solus_api.livebench.sessions import (
+    AmbiguousDeviceError,
+    DeviceNotFoundError,
+    SerialPurpose,
+)
 
 from livebench.recognition.passive import (
     PORT_BINDING_PREFIX,
@@ -54,6 +58,7 @@ from livebench.telemetry.stream_live import PacketStreamLiveConnection
 
 if TYPE_CHECKING:
     from livebench.hardware.connection import RobotConnection
+    from livebench.hardware.registries import Registries
     from livebench.hardware.replay import Recording
     from livebench.hardware.repo_config import RepoConfigMatch, RepoParserRegistry
 
@@ -70,7 +75,9 @@ __all__ = [
     "open_robot",
     "open_serial",
     "detect_devices",
+    "hosts",
     "propose_device",
+    "pause_serial",
 ]
 
 logger = logging.getLogger(__name__)
@@ -192,20 +199,23 @@ def list_devices(
     *,
     identities: list[PortIdentity] | None = None,
     by_id_dir: Path = Path("/dev/serial/by-id"),
+    by_id: Mapping[str, str] | None = None,
 ) -> list[LocalDevice]:
-    """Enumerated USB-serial devices with by-id paths and ambiguity flags.
+    """Enumerated USB-serial devices with by-id paths and ambiguity flags. `by_id` (realpath →
+    alias) replaces the read of `by_id_dir`: a robot computer's devices carry the ones its
+    relay listed.
 
     A device is ambiguous when it has no binding key or shares it with another
     device — exactly the cases where binding cannot discriminate and the UI must
     make the user pick explicitly.
     """
     found = enumerate_usb_serial() if identities is None else identities
-    by_id = _by_id_map(by_id_dir)
+    aliases = _by_id_map(by_id_dir) if by_id is None else by_id
     counts = Counter(key for identity in found if (key := binding_key(identity)) is not None)
     return [
         LocalDevice(
             identity=identity,
-            by_id_path=by_id.get(identity.device),
+            by_id_path=aliases.get(identity.device),
             ambiguous=(key := binding_key(identity)) is None or counts[key] > 1,
         )
         for identity in found
@@ -220,6 +230,7 @@ def resolve_serial_device(
     confirmed_device_path: str | None = None,
     vid: int | None = None,
     pid: int | None = None,
+    by_id: Mapping[str, str] | None = None,
 ) -> str:
     """The path to OPEN for one physical device, bound by USB serial (or, for a
     serial-less device, its `port-<location>` position — see `binding_key`).
@@ -231,7 +242,7 @@ def resolve_serial_device(
     binding names the PORT, so when the caller knows the bound device's vid/pid
     whatever sits there now must still carry them — else reconnect it to verify.
     """
-    devices = list_devices(identities=identities, by_id_dir=by_id_dir)
+    devices = list_devices(identities=identities, by_id_dir=by_id_dir, by_id=by_id)
     if serial_number is None:
         if confirmed_device_path is None:
             raise DeviceNotFoundError("no serial number and no user-confirmed device path")
@@ -386,13 +397,26 @@ async def open_serial(
 
     # The serial owner's key (SOLUSDEV-326): the device ref every other open of this device uses.
     usb = TRANSPORT_PREFIX[TransportKind.USB_SERIAL]
-    device_ref = f"{usb}:{serial_number}" if serial_number else None
 
     def _open() -> PacketStreamLiveConnection:
         # Enumeration + the pyserial open both block — resolve AND open off-loop.
         device = resolve_serial_device(serial_number, confirmed_device_path=confirmed_device_path)
+        # A pick by path is keyed by the binding of the device enumerated there, so a pause or
+        # an upload reservation under `usb:port-…` sees it; a by-id link is followed to its node.
+        key = serial_number or next(
+            (
+                binding_key(identity)
+                for identity in enumerate_usb_serial()
+                if identity.device in (device, os.path.realpath(device))
+            ),
+            None,
+        )
         return SerialRobotConnection.open(
-            device, baud, project_id=project_id, user_id=user_id, device_ref=device_ref
+            device,
+            baud,
+            project_id=project_id,
+            user_id=user_id,
+            device_ref=f"{usb}:{key}" if key else None,
         )
 
     return await asyncio.to_thread(_open)
@@ -548,11 +572,28 @@ def _proposal_wire(proposal: Any) -> dict[str, Any]:
     }
 
 
-def detect_devices() -> list[dict[str, Any]]:
-    """Every USB-serial device on this machine at its honest level (opens no port)."""
+def _lister(given: Callable[[], list[LocalDevice]] | None) -> Callable[[], list[LocalDevice]]:
+    """`given`, else this module's `list_devices` looked up now (a parameter of the same name
+    shadows it in the callers, and a test may replace it)."""
+    return given or cast("Callable[[], list[LocalDevice]]", globals()["list_devices"])
+
+
+def hosts() -> Any:
+    """The robot-computer (SSH) facade; imported on use, as the factories import theirs."""
+    from livebench import remote
+
+    return remote
+
+
+def detect_devices(
+    *, list_devices: Callable[[], list[LocalDevice]] | None = None
+) -> list[dict[str, Any]]:
+    """Every USB-serial device on this machine (or on `list_devices`' machine) at its honest
+    level (opens no port)."""
     from livebench.hardware.detection import enumerate_devices
 
-    return [_detected_wire(d) for d in enumerate_devices(list_devices=list_devices)]
+    found = enumerate_devices(list_devices=_lister(list_devices))
+    return [_detected_wire(d) for d in found]
 
 
 def listen_restarts(device_ref: str) -> bool:
@@ -571,6 +612,20 @@ def listen_restarts(device_ref: str) -> bool:
     return SERIAL_OWNER.opening_restarts(device_ref, device.last_seen_path)
 
 
+def pause_serial(
+    device_ref: str, project_id: UUID | None, user_id: UUID | None, purpose: SerialPurpose
+) -> Callable[[], None]:
+    """Give `device_ref` to the code fork's own tool for `purpose` (an upload or a chip read) and
+    return the resume (SOLUSDEV-326 P5-T9). It opens nothing: a free device is reserved, and
+    `user_id`'s own session in `project_id` is paused in place and resumed with no reconnect;
+    anything else holding it is a `DeviceBusyError`. The API's flash and chip-read wrappers call
+    it around the fork dispatch and call the resume in a `finally`: it is idempotent and never
+    raises. May block for one read timeout of the paused session: callers run it off-loop."""
+    from livebench.hardware.serial_owner import SERIAL_OWNER, Claimant
+
+    return SERIAL_OWNER.pause(device_ref, Claimant.of(purpose, project_id, user_id))
+
+
 def propose_device(
     device_ref: str,
     *,
@@ -579,6 +634,8 @@ def propose_device(
     repo_sources: list[dict[str, Any]] | None = None,
     scope: str | None = None,
     member: str | None = None,
+    list_devices: Callable[[], list[LocalDevice]] | None = None,
+    registries: "Registries | None" = None,
 ) -> dict[str, Any] | None:
     """Interrogate one detected device safely and build its proposal; None when the device is
     not here, `DeviceBusyError` when something holds it — except a session of `member` (the
@@ -589,13 +646,11 @@ def propose_device(
     from livebench.hardware.detection import enumerate_devices, interrogate_device, propose
     from livebench.hardware.repo_config import match_configs
 
-    device = next(
-        (d for d in enumerate_devices(list_devices=list_devices) if d.device_ref == device_ref),
-        None,
-    )
+    found = enumerate_devices(list_devices=_lister(list_devices))
+    device = next((d for d in found if d.device_ref == device_ref), None)
     if device is None or device.identity is None:
         return None
-    registries = hardware_registries.default_registries()
+    registries = registries or hardware_registries.default_registries()
     configs = _repo_configs(repo_root, repo_sources, registries.repo_parsers, member=member)
     interrogations = interrogate_device(
         device.identity, registries=registries, budget_s=budget_s, scope=scope, member=member

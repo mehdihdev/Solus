@@ -12,6 +12,7 @@ import type { Point } from '../../../lib/api/workspace'
 import type { GraphNavigatorProps } from './GraphNavigator'
 import {
   buildNavigationIndex,
+  inGraph,
   projectCrossLinks,
   type NavigationIndex,
   type ProjectedLink
@@ -143,9 +144,11 @@ function useViewportFocus(
     stage.style.removeProperty('zoom')
     stage.style.margin = ''
     const revealed = positionViewport(viewport, stage, location)
-    if (location.parentId === null && !revealed) frameSmallOverview(viewport, stage)
+    if (location.parentId === null && !revealed)
+      frameSmallOverview(viewport, stage)
+      // A wired level (SOLUSDEV-326 P4) has no cards: its first node takes the focus.
     ;(revealed ?? stage)
-      .querySelector<HTMLButtonElement>('.graph-node-select')
+      .querySelector<HTMLButtonElement>('.graph-node-select, .robot-wired-node')
       ?.focus({ preventScroll: true })
     if (location.parentId !== null || revealed || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => frameSmallOverview(viewport, stage))
@@ -181,7 +184,9 @@ function useNavigationLevel(props: GraphNavigatorProps) {
   )
   const index = useScopedIndex(scopedGraph.entities, scopedGraph.relations, projectId)
   const [location, setLocation] = useState<Location>(() => atLevel(null))
-  const parent = index.entities.get(location.parentId ?? '')
+  // A parent taken off the canvas (Remove from graph) leaves its level for the overview.
+  const found = index.entities.get(location.parentId ?? '')
+  const parent = inGraph(found) ? found : undefined
   const level = childrenOf(index, parent?.id ?? null)
   const page = Math.min(location.page, Math.max(0, Math.ceil(level.length / MAX_VISIBLE_NODES) - 1))
   const visible = useMemo(

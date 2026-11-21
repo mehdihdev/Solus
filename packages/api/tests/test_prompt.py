@@ -605,16 +605,28 @@ def test_build_mode_says_to_use_bare_program_names() -> None:
     assert "never guess an absolute path" in text
 
 
-def test_build_mode_says_no_risk_commands_run_directly_and_scripts_go_through_bash() -> None:
-    # ADR-031 amendment 2026-10-19 / code-command-execution.md §10.
+def test_build_mode_says_only_read_only_commands_run_directly_and_scripts_go_through_bash() -> None:
+    # ADR-031 amendments 2026-10-19 and 2026-11-18 / code-command-execution.md §10.1.
     from solus_api.agent.modes import ActionMode
 
     text = system_prompt(SolMode.EXPERT, action_mode=ActionMode.DO)
+    assert "read-only code.exec of a system program" in text
     assert "runs straight away" in text
+    assert "arduino-cli" not in text  # D1: no arduino-cli row auto-runs
+    assert "sandboxed" in text and "bubblewrap" in text and "never macOS" in text
     assert "waits for the person's approval on its card" in text
     assert "bash scripts/build.sh" in text
     assert "never bash -c" in text
     assert "Every command waits" not in text
+
+
+def test_build_mode_says_to_read_version_files_for_a_pinned_toolchain() -> None:
+    # T20b: rustc/dotnet/poetry --version keep a card, since a workspace file picks the code.
+    from solus_api.agent.modes import ActionMode
+
+    text = system_prompt(SolMode.EXPERT, action_mode=ActionMode.DO)
+    files = "rust-toolchain.toml, .tool-versions, .python-version, .nvmrc, global.json"
+    assert f"read its version files ({files}) instead of running anything" in text
 
 
 def test_guide_mode_never_proposes_execution() -> None:

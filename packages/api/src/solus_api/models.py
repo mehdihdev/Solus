@@ -516,6 +516,9 @@ class Project(UuidPkMixin, TimestampMixin, SoftDeleteMixin, Base):
     # listing. Distinct from soft delete (`deleted_at`) — archive is user-visible
     # and reversible; delete is the remove path. Both kept through the merge.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Project preferences (SOLUSDEV-326: the ROS domain and middleware). Keys are validated
+    # by schemas.ProjectSettings — never write unvalidated dicts here.
+    settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
 
 
 class ProjectMembership(UuidPkMixin, TimestampMixin, SoftDeleteMixin, Base):

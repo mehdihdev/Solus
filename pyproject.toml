@@ -45,7 +45,34 @@ warn_unreachable = true
 # `packages/api/tests` so a NESTED test module (tests/sourcing/…) can resolve
 # the shared `fixtures.*` helpers: mypy searches the checked file's own
 # directory, which for a subdirectory is not where fixtures/ lives.
-mypy_path = ["integrations/mcp/tests/_lib", "packages/api/tests"]
+#
+# SOLUSDEV-326: `integrations/mcp/code/tests` is ROOTLESS (see its code_paths.py) and its
+# helpers (code_paths, sandbox_fixture, venv_fixture, test_ros2_reads, test_arduino_chip)
+# are imported by bare name. integrations/ and integrations/mcp/ carry __init__.py, so
+# without explicit bases mypy names a by-path file `integrations.mcp.code.tests.<x>` and
+# the bare import is either not found or "found twice". With `explicit_package_bases` a
+# file's module name is its path below the FIRST base that holds it (these, then the repo
+# root), so every directory whose files import each other by bare name is listed: the
+# installed src roots, the rootless test dirs, and the two script dirs with sibling
+# imports. A file under none of them is named from the repo root (integrations.* as
+# before). Adding a rootless dir with sibling imports means adding it here.
+# `sketch_micropython` keeps that fixture's `main.py` named `main` (silenced below).
+explicit_package_bases = true
+mypy_path = [
+    "integrations/mcp/tests/_lib",
+    "integrations/mcp/code/tests",
+    "packages/api/src",
+    "packages/api/tests",
+    "packages/api/migrations",
+    "packages/companion/src",
+    "packages/companion/tests",
+    "packages/contracts/python",
+    "livebench/src",
+    "livebench/tests/fixtures/sketch_micropython",
+    "livebench/tests",
+    "libs/solus-telemetry/python/src",
+    "brand/motion/tools",
+]
 # Vendored MCP-server fork trees are third-party code; Solus-authored areas
 # (integrations/mcp/tests/, <fork>/solus/, <fork>/tests/) stay in scope.
 exclude = [

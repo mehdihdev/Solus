@@ -252,13 +252,65 @@ def test_plan_rejects_non_string_actions_without_raising(ws: Path) -> None:
 async def test_probe_forwards_optional_named_environment(
     ws: Path, monkeypatch: pytest.MonkeyPatch, arguments: dict[str, str]
 ) -> None:
-    seen: list[tuple[Path, str | None]] = []
+    seen: list[tuple[Path, str | None, bool]] = []
 
-    def observe(root: Path, *, environment: str | None = None) -> dict[str, Any]:
-        seen.append((root, environment))
+    def observe(
+        root: Path, *, environment: str | None = None, check_versions: bool = False
+    ) -> dict[str, Any]:
+        seen.append((root, environment, check_versions))
         return dict(server.empty_probe())
 
     monkeypatch.setattr(server, "probe_environment", observe)
     _, structured = await server.build_server().call_tool("probe_environment", arguments)
     assert structured == server.empty_probe()
-    assert seen == [(ws, arguments.get("environment"))]
+    assert seen == [(ws, arguments.get("environment"), False)]
+
+
+async def test_probe_forwards_check_versions_only_when_it_is_true(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SOLUSDEV-326 T34a: the user's "Check versions" press is one explicit boolean."""
+    seen: list[bool] = []
+
+    def observe(root: Path, *, environment: str | None, check_versions: bool) -> dict[str, Any]:
+        seen.append(check_versions)
+        return dict(server.empty_probe())
+
+    monkeypatch.setattr(server, "probe_environment", observe)
+    built = server.build_server()
+    await built.call_tool("probe_environment", {"check_versions": True})
+    await built.call_tool("probe_environment", {"check_versions": False})
+    assert seen == [True, False]
+    schema = (await built.list_tools())[0].inputSchema
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["check_versions"] == {
+        "default": False,
+        "title": "Check Versions",
+        "type": "boolean",
+    }
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"check_versions": "true"},
+        {"check_versions": 1},
+        {"check_versions": None},
+        {"check_versions": True, "program": "/tmp/x"},
+        {"environment": 3},
+        {"check": True},
+    ],
+)
+async def test_probe_rejects_extra_fields_and_type_coercion(
+    arguments: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reached: list[object] = []
+
+    def probe(*args: object, **kwargs: object) -> dict[str, Any]:
+        reached.append(args)
+        return {}
+
+    monkeypatch.setattr(server, "probe_environment", probe)
+    with pytest.raises(ToolError):
+        await server.build_server().call_tool("probe_environment", arguments)
+    assert reached == []

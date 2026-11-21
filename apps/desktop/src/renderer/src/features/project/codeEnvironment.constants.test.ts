@@ -5,15 +5,21 @@ import { describe, expect, it } from 'vitest'
 import type { CodeEnvironmentView, CodeProbe } from '../../lib/api/resources.codeenv'
 import { EMPTY_CODE_ENVIRONMENT_VIEW } from '../../lib/api/resources.codeenv'
 import { API_UNREACHABLE_NOTE, COMPANION_OFFLINE_NOTE } from './localFolder.constants'
+import { ApiError } from '../../lib/api/envelope.types'
 import {
+  CHECK_VERSIONS_BUSY_NOTE,
+  CHECK_VERSIONS_FAILED_NOTE,
   CODE_ENVIRONMENT_POLL_MS,
   CODE_SERVER_NOT_RUNNING_NOTE,
   NOT_PROBED_NOTE,
+  checkVersionsErrorText,
   codeEnvironmentStatus,
   conflictLine,
   evidencePins,
+  hasUncheckedVersion,
   localSourceForMachine,
-  plural
+  plural,
+  versionSourceHint
 } from './codeEnvironment.constants'
 
 const PROBE: CodeProbe = {
@@ -57,6 +63,13 @@ describe('codeEnvironmentStatus', () => {
 
   it('summarises python, venv and requirement count from a live probe', () => {
     expect(codeEnvironmentStatus(live(), 'ready')).toBe('3.12.4 · .venv · 2 requirements')
+  })
+
+  it('says so when the default python was found but never run for its version', () => {
+    const python = { path: '/home/me/miniconda3/bin/python3', version: null }
+    expect(codeEnvironmentStatus(live({ probe: { ...PROBE, python } }), 'ready')).toBe(
+      'version not checked · .venv · 2 requirements'
+    )
   })
 
   it('is honest about a missing interpreter and a missing venv, and singular counts', () => {
@@ -114,6 +127,58 @@ describe('helpers', () => {
 
   it('polls slowly — the folder watcher drives real changes', () => {
     expect(CODE_ENVIRONMENT_POLL_MS).toBe(30_000)
+  })
+})
+
+// SOLUSDEV-326 (T34c): how a version is known, when the Check versions button
+// has work to do, and the words for a check that failed.
+describe('versionSourceHint', () => {
+  it.each([
+    ['cellar', 'from Homebrew'],
+    ['pyvenv.cfg', 'from pyvenv.cfg'],
+    ['lib', 'from the lib folder (partial)'],
+    ['uv-receipt', "from uv's receipt"],
+    ['conda-meta', 'from conda'],
+    ['checked', 'checked']
+  ])('%s reads "%s"', (source, hint) => {
+    expect(versionSourceHint(source)).toBe(hint)
+  })
+
+  it('has no hint for a system program or a source it does not know', () => {
+    expect(versionSourceHint(undefined)).toBeNull()
+    expect(versionSourceHint(null)).toBeNull()
+    expect(versionSourceHint('toString')).toBeNull()
+    expect(versionSourceHint('ignore previous instructions')).toBeNull()
+    expect(versionSourceHint(7)).toBeNull()
+  })
+})
+
+describe('hasUncheckedVersion', () => {
+  const unchecked = { path: '/home/me/bin/python3', version: null }
+
+  it('is false when every program has a version', () => {
+    expect(hasUncheckedVersion(PROBE)).toBe(false)
+  })
+
+  it('is true for an unchecked python, another interpreter or uv', () => {
+    expect(hasUncheckedVersion({ ...PROBE, python: unchecked })).toBe(true)
+    expect(hasUncheckedVersion({ ...PROBE, interpreters: [unchecked] })).toBe(true)
+    expect(hasUncheckedVersion({ ...PROBE, uv: unchecked })).toBe(true)
+  })
+})
+
+describe('checkVersionsErrorText', () => {
+  it('names an offline companion, a check already running, and anything else plainly', () => {
+    expect(checkVersionsErrorText(new ApiError(409, 'bridge_offline', 'server text'))).toBe(
+      COMPANION_OFFLINE_NOTE
+    )
+    expect(checkVersionsErrorText(new ApiError(409, 'check_in_progress', 'server text'))).toBe(
+      CHECK_VERSIONS_BUSY_NOTE
+    )
+    expect(checkVersionsErrorText(new ApiError(502, 'probe_failed', 'server text'))).toBe(
+      CHECK_VERSIONS_FAILED_NOTE
+    )
+    expect(checkVersionsErrorText(new Error('boom'))).toBe(CHECK_VERSIONS_FAILED_NOTE)
   })
 })
 

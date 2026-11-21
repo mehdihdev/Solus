@@ -10,7 +10,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -149,27 +149,51 @@ def _ensure_live_and_accessible(
 CAPTURE_TOOL = "bench.capture"
 
 
-async def _hidden_run_manifest(
+#: The `source_tool` of a presence plan's source and binary (`hardware/presence.py` prepare).
+PRESENCE_TOOL = "hardware.presence.prepare"
+
+
+async def owner_attrs(
     session: AsyncSession, project_id: uuid.UUID, artifact: Artifact
-) -> bool:
-    """SOLUSDEV-326 (docs/api/hardware.md §1a): a bench run's saved manifest is seen by whoever
-    sees the run, which carries its robot's keys; the same 404 as an unknown artifact. The
-    system view sees all."""
-    scope = current_scope(project_id)
-    if artifact.source_tool != CAPTURE_TOOL or scope.viewer_id is None:
-        return False
+) -> list[dict[str, Any]]:
+    """The attrs of the bench run or presence plan that names `artifact` as its saved manifest,
+    source or binary (none for any other artifact), whoever asks: they carry the robot's
+    visibility keys, which the artifact and every `.solus` copy of it follow (hardware.md §1a)."""
+    from solus_api.hardware.presence import KIND as PRESENCE_PLAN  # presence imports this module
+
     key = str(artifact.id)
-    runs = await session.scalars(
+    if artifact.source_tool == CAPTURE_TOOL:
+        kind = kinds.BENCH_RUN
+        named = or_(
+            GraphEntity.attrs["checkpoint_id"].astext == key,
+            GraphEntity.attrs["summary"]["artifact_id"].astext == key,
+        )
+    elif artifact.source_tool == PRESENCE_TOOL:
+        kind = PRESENCE_PLAN
+        named = or_(
+            GraphEntity.attrs["source_artifact_id"].astext == key,
+            GraphEntity.attrs["binary_artifact_id"].astext == key,
+        )
+    else:
+        return []
+    owners = await session.scalars(
         select(GraphEntity.attrs).where(
-            GraphEntity.project_id == project_id,
-            GraphEntity.kind == kinds.BENCH_RUN,
-            or_(
-                GraphEntity.attrs["checkpoint_id"].astext == key,
-                GraphEntity.attrs["summary"]["artifact_id"].astext == key,
-            ),
+            GraphEntity.project_id == project_id, GraphEntity.kind == kind, named
         )
     )
-    return any(scope.hides(attrs) for attrs in runs)
+    return list(owners)
+
+
+async def hidden_with_owner(
+    session: AsyncSession, project_id: uuid.UUID, artifact: Artifact
+) -> bool:
+    """SOLUSDEV-326 (docs/api/hardware.md §1a): a bench run's saved manifest and a presence
+    plan's source and binary are seen by whoever sees the run or plan, which carries its robot's
+    keys; the same 404 as an unknown artifact. The system view sees all."""
+    scope = current_scope(project_id)
+    if scope.viewer_id is None:
+        return False
+    return any(scope.hides(attrs) for attrs in await owner_attrs(session, project_id, artifact))
 
 
 async def get_artifact_metadata(
@@ -184,7 +208,7 @@ async def get_artifact_metadata(
     artifact = await session.get(Artifact, artifact_id)
     if artifact is not None and artifact.project_id != project_id:
         artifact = None
-    if artifact is not None and await _hidden_run_manifest(session, project_id, artifact):
+    if artifact is not None and await hidden_with_owner(session, project_id, artifact):
         artifact = None
     return _ensure_live_and_accessible(
         artifact,

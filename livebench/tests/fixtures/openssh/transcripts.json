@@ -1,0 +1,236 @@
+{
+  "provenance": "Each outcome says RECORDED or AUTHORED. RECORDED text is what the real OpenSSH client printed on 2026-11-21 (P6 live run, this computer only), with the user, host, address, port, temporary path, brain id and key fingerprint replaced and CRLF written as LF. AUTHORED text says why it was not recorded.",
+  "outcomes": [
+    {
+      "name": "key changed",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against this machine's own sshd. A wrong ed25519 key was pinned on purpose; the fingerprint shown is a throwaway key's",
+      "exit": 255,
+      "stderr": "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nIT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!\nSomeone could be eavesdropping on you right now (man-in-the-middle attack)!\nIt is also possible that a host key has just been changed.\nThe fingerprint for the ED25519 key sent by the remote host is\nSHA256:E92/zU4g6bLeCHrAtj5GeZNA57/5MVmD4nDUk8Py4vo.\nPlease contact your system administrator.\nAdd correct host key in /tmp/solus-ssh-k3v9x2ab/known_hosts to get rid of this message.\nOffending ED25519 key in /tmp/solus-ssh-k3v9x2ab/known_hosts:1\n  remove with:\n  ssh-keygen -f '/tmp/solus-ssh-k3v9x2ab/known_hosts' -R '0b6f1c2e-3d4a-4b5c-8d9e-0f1a2b3c4d5e'\nHost key for 0b6f1c2e-3d4a-4b5c-8d9e-0f1a2b3c4d5e has changed and you have requested strict checking.\nHost key verification failed.\n",
+      "code": "host_key_changed"
+    },
+    {
+      "name": "verification failed",
+      "provenance": "AUTHORED. Not recorded on its own: at the runner's argv ssh prints this line only as the last line of the changed-key banner (recorded as 'key changed'); it pins that the line alone decides the class",
+      "exit": 255,
+      "stderr": "Host key verification failed.\n",
+      "code": "host_key_changed"
+    },
+    {
+      "name": "permission denied",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against this machine's own sshd. ssh names the host as it was given, lowercased (recorded for localhost, 127.0.0.1, LOCALHOST and ::1)",
+      "exit": 255,
+      "stderr": "alice@robot.example.org: Permission denied (publickey,password).\n",
+      "code": "auth_refused"
+    },
+    {
+      "name": "too many keys",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against this machine's own sshd. A private agent held seven throwaway keys",
+      "exit": 255,
+      "stderr": "Received disconnect from 192.0.2.7 port 22:2: Too many authentication failures\n",
+      "code": "too_many_keys"
+    },
+    {
+      "name": "refused",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against this machine's closed port",
+      "exit": 255,
+      "stderr": "ssh: connect to host robot.example.org port 2222: Connection refused\n",
+      "code": "unreachable"
+    },
+    {
+      "name": "timed out",
+      "provenance": "AUTHORED. Not recorded: it needs another machine or a name lookup, and the live run stayed on this computer",
+      "exit": 255,
+      "stderr": "ssh: connect to host 192.0.2.7 port 22: Connection timed out\n",
+      "code": "unreachable"
+    },
+    {
+      "name": "no route",
+      "provenance": "AUTHORED. Not recorded: it needs another machine or a name lookup, and the live run stayed on this computer",
+      "exit": 255,
+      "stderr": "ssh: connect to host 192.0.2.7 port 22: No route to host\n",
+      "code": "unreachable"
+    },
+    {
+      "name": "network unreachable",
+      "provenance": "AUTHORED. Not recorded: it needs another machine or a name lookup, and the live run stayed on this computer",
+      "exit": 255,
+      "stderr": "ssh: connect to host 192.0.2.7 port 22: Network is unreachable\n",
+      "code": "unreachable"
+    },
+    {
+      "name": "no resolve",
+      "provenance": "AUTHORED. Not recorded: it needs another machine or a name lookup, and the live run stayed on this computer",
+      "exit": 255,
+      "stderr": "ssh: Could not resolve hostname robot.invalid: Name or service not known\n",
+      "code": "unreachable"
+    },
+    {
+      "name": "dns down",
+      "provenance": "AUTHORED. Not recorded: it needs another machine or a name lookup, and the live run stayed on this computer",
+      "exit": 255,
+      "stderr": "ssh: Could not resolve hostname robot.invalid: Temporary failure in name resolution\n",
+      "code": "unreachable"
+    },
+    {
+      "name": "closed by",
+      "provenance": "AUTHORED. OpenSSH prints this line at INFO level only; at LogLevel=ERROR the run ends without a word (see 'ended without a word')",
+      "exit": 255,
+      "stderr": "Connection closed by 192.0.2.7 port 22\n",
+      "code": "unreachable"
+    },
+    {
+      "name": "kex ident",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a local fake listener. The listener accepted and closed",
+      "exit": 255,
+      "stderr": "kex_exchange_identification: read: Connection reset by peer\n",
+      "code": "unreachable"
+    },
+    {
+      "name": "banner timeout",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a local fake listener. The listener accepted and sent nothing for 12 s (ConnectTimeout=10)",
+      "exit": 255,
+      "stderr": "Connection timed out during banner exchange\n",
+      "code": "unreachable"
+    },
+    {
+      "name": "ended without a word",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a local fake listener. ssh printed nothing and exited 255 for each of: a server that offers no host key type the client accepts (offer: ssh-dss only), key-exchange and host-key lists carrying a forged line, a server that closes after the version exchange, text lines before the version line then a close, and a version line followed by garbage",
+      "exit": 255,
+      "stderr": "",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "unknown 255",
+      "provenance": "AUTHORED. Not recorded: a line ssh never prints, to pin the fallback class",
+      "exit": 255,
+      "stderr": "something unforeseen\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "remote own exit",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a private throwaway sshd on loopback. After a real login the stderr is the remote command's own (it ends in LF, where ssh's own lines end in CRLF)",
+      "exit": 3,
+      "stderr": "Permission denied (the remote command's own words)\n",
+      "code": null
+    },
+    {
+      "name": "after login: the remote command forges a verdict",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a private throwaway sshd on loopback. The known limit in classify(): after a login the server has proved the pinned key, and only the robot computer itself can print this",
+      "exit": 255,
+      "stderr": "alice@robot.example.org: Permission denied (publickey).\n",
+      "code": "auth_refused"
+    },
+    {
+      "name": "after login: the remote command forges a host-key line",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a private throwaway sshd on loopback. The same known limit",
+      "exit": 255,
+      "stderr": "Host key verification failed.\n",
+      "code": "host_key_changed"
+    },
+    {
+      "name": "pre-kex disconnect posing as auth",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a local fake listener. A disconnect message sent before key exchange; ssh prints it verbatim",
+      "exit": 255,
+      "stderr": "Received disconnect from 192.0.2.7 port 22:2: Permission denied (publickey).\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "pre-kex disconnect with a forged auth line",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a local fake listener. ssh passes a line feed in the disconnect text through, so the forged verdict stands on its own line",
+      "exit": 255,
+      "stderr": "Received disconnect from 192.0.2.7 port 22:2: go away\nalice@robot.example.org: Permission denied (publickey).\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "pre-kex disconnect with a forged host-key line",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a local fake listener",
+      "exit": 255,
+      "stderr": "Received disconnect from 192.0.2.7 port 22:2: go away\nHost key verification failed.\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "verdict after lone carriage return",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a local fake listener. ssh passes a lone carriage return through",
+      "exit": 255,
+      "stderr": "Received disconnect from 192.0.2.7 port 22:2: x\ralice@robot.example.org: Permission denied (publickey).\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "disconnect with control characters",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a local fake listener. ssh writes every control and non-ASCII byte except CR and LF as octal text",
+      "exit": 255,
+      "stderr": "Received disconnect from 192.0.2.7 port 22:2: a\rb\\013c\\033[31md\\302\\205e\\342\\200\\250f\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "disconnect text capped at 400 bytes",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a local fake listener. 401 bytes were sent",
+      "exit": 255,
+      "stderr": "Received disconnect from 192.0.2.7 port 22:2: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "bad version line forging a host-key verdict",
+      "provenance": "RECORDED 2026-11-21, OpenSSH_9.6p1 Ubuntu-3ubuntu13.20 client at the runner's argv (LogLevel=ERROR), against a local fake listener. ssh echoes the server's version line; OpenSSH 9.6 prints it with no kex_exchange_identification prefix",
+      "exit": 255,
+      "stderr": "Bad remote protocol version identification: 'SSH-Host key verification failed.'\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "genuine no matching host key type",
+      "provenance": "RECORDED 2026-11-21 at LogLevel=INFO against a local fake listener (offer: ssh-dss only). At the runner's LogLevel=ERROR ssh prints nothing for this (see 'ended without a word'); kept for a build that prints it",
+      "exit": 255,
+      "stderr": "Unable to negotiate with 192.0.2.7 port 22: no matching host key type found. Their offer: ssh-dss\n",
+      "code": "host_key_changed"
+    },
+    {
+      "name": "kex offer with a forged auth line",
+      "provenance": "AUTHORED. At LogLevel=ERROR ssh prints nothing for a refused offer (recorded); kept for a build that prints the server's offer",
+      "exit": 255,
+      "stderr": "Unable to negotiate with 192.0.2.7 port 22: no matching key exchange method found. Their offer: x\npi@h: Permission denied (publickey).\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "kex offer forging a host-key verdict",
+      "provenance": "AUTHORED. At LogLevel=ERROR ssh prints nothing for a refused offer (recorded); kept for a build that prints the server's offer",
+      "exit": 255,
+      "stderr": "Unable to negotiate with 192.0.2.7 port 22: no matching key exchange method found. Their offer: x\nHost key verification failed.\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "auth line before a disconnect line",
+      "provenance": "AUTHORED. Not recorded: it takes a server that refuses the key and then sends a disconnect text, which the sshd used in the live run does not do; it pins that ssh's own verdict before the cut counts",
+      "exit": 255,
+      "stderr": "alice@robot.example.org: Permission denied (publickey).\nReceived disconnect from 192.0.2.7 port 22:2: bye\n",
+      "code": "auth_refused"
+    },
+    {
+      "name": "verdict for another user",
+      "provenance": "AUTHORED. Not recorded: ssh prints the run's own user, so a verdict naming another one is peer or remote text; it pins that such a line is no verdict",
+      "exit": 255,
+      "stderr": "pi@robot.example.org: Permission denied (publickey).\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "verdict for another host",
+      "provenance": "AUTHORED. Not recorded: ssh prints the run's own host, so a verdict naming another one is peer or remote text; it pins that such a line is no verdict",
+      "exit": 255,
+      "stderr": "alice@other.example.org: Permission denied (publickey).\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "verdict after vertical tab",
+      "provenance": "AUTHORED. ssh writes a vertical tab in peer text as the text \\013 (recorded), so this cannot come from a disconnect message; kept as defence in depth",
+      "exit": 255,
+      "stderr": "x\u000b\nalice@robot.example.org: Permission denied (publickey).\n",
+      "code": "ssh_failed"
+    },
+    {
+      "name": "verdict after disconnect line",
+      "provenance": "AUTHORED. Not recorded separately: it is the recorded 'pre-kex disconnect with a forged auth line' with other words",
+      "exit": 255,
+      "stderr": "Received disconnect from 192.0.2.7 port 22:2: x\nalice@robot.example.org: Permission denied (publickey).\n",
+      "code": "ssh_failed"
+    }
+  ]
+}

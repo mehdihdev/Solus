@@ -43,11 +43,39 @@ MAX_SOURCE_BYTES = 16 * 1024**2
 MAX_SOURCE_FILE_BYTES = 2 * 1024**2
 BUILD_NAMESPACE = uuid.UUID("5a72d758-54e5-4fc8-9891-deb2b377fcd3")
 
+# The only board profiles any tool accepts: exact strings, never a free-form build property.
+Fqbn = Literal[
+    "arduino:avr:uno",
+    "arduino:avr:nano:cpu=atmega328",
+    "arduino:avr:nano:cpu=atmega328old",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Board:
+    """Facts of one profile in the pinned core's boards.txt (a test compares them).
+
+    `bauds[0]` is the profile's own upload.speed. A Nano lists the other Nano
+    bootloader's speed second, the one further speed a chip read may try once."""
+
+    mcu: str
+    bauds: tuple[int, ...]
+    max_app_bytes: int
+
+
+BOARDS: Mapping[str, Board] = MappingProxyType(
+    {
+        "arduino:avr:uno": Board("atmega328p", (115200,), 32256),
+        "arduino:avr:nano:cpu=atmega328": Board("atmega328p", (115200, 57600), 30720),
+        "arduino:avr:nano:cpu=atmega328old": Board("atmega328p", (57600, 115200), 30720),
+    }
+)
+
 
 class CompileArgs(ArduinoProbeArgs):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     sketch: str = Field(min_length=1, max_length=512)
-    fqbn: Literal["arduino:avr:uno"]
+    fqbn: Fqbn
     dry_run: bool = False
 
     @field_validator("sketch")
@@ -90,16 +118,31 @@ def read_sketch(root: Path, sketch: str, *, deadline: float | None = None) -> Sk
         os.close(descriptor)
     if sketch.split("/")[-1] + ".ino" not in files:
         raise ArduinoError("invalid_sketch")
-    digest = hashlib.sha256(
+    return SketchSnapshot(
+        MappingProxyType(files),
+        snapshot_digest(files),
+        (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns),
+    )
+
+
+def snapshot_digest(files: Mapping[str, bytes]) -> str:
+    """The source identity of a snapshot, whether read from a directory or a commit."""
+    return hashlib.sha256(
         canonical_bytes(
             {path: hashlib.sha256(body).hexdigest() for path, body in sorted(files.items())}
         )
     ).hexdigest()
-    return SketchSnapshot(
-        MappingProxyType(files),
-        digest,
-        (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns),
-    )
+
+
+SCRIPT_SUFFIXES = frozenset({".sh", ".bat", ".cmd", ".ps1", ".py", ".exe", ".dll", ".so"})
+
+
+def check_source_name(name: str) -> None:
+    """One path segment of a snapshot: no build profile, no repository metadata."""
+    if name.lower() in {"sketch.yaml", "sketch.yml"}:
+        raise ArduinoError("profile_unsupported")
+    if not name.isprintable() or name in {".git", ".hg", ".svn"} or "\\" in name:
+        raise ArduinoError("invalid_sketch")
 
 
 def _read_directory(
@@ -113,10 +156,7 @@ def _read_directory(
         count[0] += 1
         if count[0] > MAX_SOURCE_ENTRIES:
             raise ArduinoError("resource_limit")
-        if name.lower() in {"sketch.yaml", "sketch.yml"}:
-            raise ArduinoError("profile_unsupported")
-        if not name.isprintable() or name in {".git", ".hg", ".svn"} or "\\" in name:
-            raise ArduinoError("invalid_sketch")
+        check_source_name(name)
         path = prefix + name
         if len(path) > 512 or len(files) >= 1000:
             raise ArduinoError("resource_limit")
@@ -136,16 +176,7 @@ def _read_directory(
 
 
 def _read_source_file(directory: int, name: str, info: os.stat_result) -> bytes:
-    if info.st_mode & 0o111 or Path(name).suffix.lower() in {
-        ".sh",
-        ".bat",
-        ".cmd",
-        ".ps1",
-        ".py",
-        ".exe",
-        ".dll",
-        ".so",
-    }:
+    if info.st_mode & 0o111 or Path(name).suffix.lower() in SCRIPT_SUFFIXES:
         raise ArduinoError("invalid_sketch")
     if info.st_size > MAX_SOURCE_FILE_BYTES:
         raise ArduinoError("resource_limit")
@@ -187,6 +218,7 @@ def _command(
     job: Path,
     sketch_name: str,
     *,
+    fqbn: str,
     job_fd: int | None = None,
     packages_fd: int | None = None,
     preview: bool = False,
@@ -199,7 +231,7 @@ def _command(
         "--no-color",
         "compile",
         "--fqbn",
-        "arduino:avr:uno",
+        _profile(fqbn),
         "--build-path",
         str(job / "build"),
         "--output-dir",
@@ -217,13 +249,20 @@ def _command(
     )
 
 
-def _build_id(root: Path, snapshot: SketchSnapshot, toolchain: str) -> str:
+def _profile(fqbn: str) -> str:
+    """The fqbn as an argv or identity value: one of the frozen profiles, or a refusal."""
+    if fqbn not in BOARDS:
+        raise ArduinoError("invalid_arguments")
+    return fqbn
+
+
+def _build_id(root: Path, snapshot: SketchSnapshot, toolchain: str, fqbn: str) -> str:
     info = root.stat()
     identity = canonical_bytes(
         {
             "workspace": [str(root), info.st_dev, info.st_ino],
             "source": snapshot.sha256,
-            "fqbn": "arduino:avr:uno",
+            "fqbn": _profile(fqbn),
             "toolchain": toolchain,
         }
     ).decode()
@@ -254,7 +293,7 @@ def _preview(
     add("Toolchain SHA-256", _display_digest(toolchain))
     add("Artifacts destination", str(runtime.root / "builds" / build_id))
     command = canonical_bytes(
-        _command(runtime, job, args.sketch.split("/")[-1], preview=True)
+        _command(runtime, job, args.sketch.split("/")[-1], fqbn=args.fqbn, preview=True)
     ).decode()
     for index in range(0, len(command), 400):
         add(f"Exact sandbox argv {index // 400 + 1}", command[index : index + 400])
@@ -272,6 +311,10 @@ def _preview(
 def _prepare_job(
     job: Path, canonical_job: Path, sketch_name: str, snapshot: SketchSnapshot
 ) -> None:
+    # The write site's own guard: `..` in a path would resolve past the job directory.
+    for path in snapshot.files:
+        if "\\" in path or not {"", ".", ".."}.isdisjoint(path.split("/")):
+            raise ArduinoError("invalid_sketch")
     for name in (
         "data/packages",
         "downloads",
@@ -299,7 +342,13 @@ def _prepare_job(
 
 
 def _artifact_manifest(
-    output: Path, snapshot: SketchSnapshot, toolchain: str, build_id: str, deadline: float
+    output: Path,
+    snapshot: SketchSnapshot,
+    toolchain: str,
+    build_id: str,
+    deadline: float,
+    *,
+    fqbn: str,
 ) -> dict[str, Any]:
     artifacts: list[dict[str, Any]] = []
     total = 0
@@ -327,7 +376,7 @@ def _artifact_manifest(
         "schema_version": 1,
         "build_id": build_id,
         "source_sha256": snapshot.sha256,
-        "fqbn": "arduino:avr:uno",
+        "fqbn": _profile(fqbn),
         "cli_sha256": CLI_SHA256,
         "toolchain_sha256": toolchain,
         "artifacts": artifacts,
@@ -337,7 +386,13 @@ def _artifact_manifest(
 
 
 def _existing_build(
-    final: Path, snapshot: SketchSnapshot, toolchain: str, build_id: str, deadline: float
+    final: Path,
+    snapshot: SketchSnapshot,
+    toolchain: str,
+    build_id: str,
+    deadline: float,
+    *,
+    fqbn: str,
 ) -> dict[str, Any] | None:
     try:
         final.lstat()
@@ -345,7 +400,7 @@ def _existing_build(
         return None
     try:
         stored = json.loads(read_bounded(final / "manifest.json", 16 * 1024))
-        actual = _artifact_manifest(final, snapshot, toolchain, build_id, deadline)
+        actual = _artifact_manifest(final, snapshot, toolchain, build_id, deadline, fqbn=fqbn)
         if stored != actual or {p.name for p in final.iterdir()} != {"manifest.json"} | {
             entry["path"] for entry in actual["artifacts"]
         }:
@@ -370,19 +425,60 @@ def arduino_compile(root: Path, *, sketch: str, fqbn: str, dry_run: bool = False
         raise ArduinoError("cli_unavailable")
     toolchain = verify_runtime(runtime.root, runtime.config(), deadline=deadline)
     snapshot = read_sketch(root, args.sketch, deadline=deadline)
-    build_id = _build_id(root, snapshot, toolchain)
+    build_id = _build_id(root, snapshot, toolchain, args.fqbn)
     plan = _preview(root, args, snapshot, runtime, toolchain, build_id)
     if args.dry_run:
         return plan
     with operation_lock(runtime.root.parent):
-        with held_directory(runtime.root) as (runtime_anchor, _):
-            return _compile_locked(
-                root, args, runtime, runtime_anchor, snapshot, toolchain, build_id, deadline
-            )
+        return compile_snapshot(
+            root, runtime, toolchain, args.sketch, args.fqbn, snapshot, deadline
+        )
+
+
+def compile_snapshot(
+    root: Path,
+    runtime: ArduinoRuntime,
+    toolchain: str,
+    sketch: str,
+    fqbn: str,
+    snapshot: SketchSnapshot,
+    deadline: float,
+    *,
+    working_copy: bool = True,
+) -> dict[str, Any]:
+    """Build one snapshot, or return its verified published build. The caller holds the
+    operation lock. The result carries `artifact_manifest` only when a build is published.
+
+    `working_copy=False` is a snapshot of a commit: there is no directory to re-read, so
+    only its digest (re-checked on the copy the compiler reads) binds what is built."""
+    args = CompileArgs(sketch=sketch, fqbn=fqbn)  # type: ignore[arg-type]  # validated here
+    build_id = _build_id(root, snapshot, toolchain, args.fqbn)
+    with held_directory(runtime.root) as (runtime_anchor, _):
+        return _compile_locked(
+            root if working_copy else None,
+            args,
+            runtime,
+            runtime_anchor,
+            snapshot,
+            toolchain,
+            build_id,
+            deadline,
+        )
+
+
+def _refuse_changed(
+    root: Path | None, args: CompileArgs, snapshot: SketchSnapshot, deadline: float
+) -> None:
+    """The working copy is still the snapshot; a commit's snapshot has nothing to re-read."""
+    if root is None:
+        return
+    current = read_sketch(root, args.sketch, deadline=deadline)
+    if current.sha256 != snapshot.sha256 or current.identity != snapshot.identity:
+        raise ArduinoError("stale_state")
 
 
 def _compile_locked(
-    root: Path,
+    root: Path | None,
     args: CompileArgs,
     runtime: ArduinoRuntime,
     runtime_anchor: Path,
@@ -393,9 +489,7 @@ def _compile_locked(
 ) -> dict[str, Any]:
     if verify_runtime(runtime_anchor, runtime.config(), deadline=deadline) != toolchain:
         raise ArduinoError("stale_state")
-    current = read_sketch(root, args.sketch, deadline=deadline)
-    if current.sha256 != snapshot.sha256 or current.identity != snapshot.identity:
-        raise ArduinoError("stale_state")
+    _refuse_changed(root, args, snapshot, deadline)
     with held_directory(runtime_anchor / "data/packages") as (_, packages_fd):
         verify_runtime(runtime_anchor, runtime.config(), deadline=deadline)
         observed = (runtime_anchor / "data/packages").lstat()
@@ -404,7 +498,9 @@ def _compile_locked(
             raise ArduinoError("stale_state")
         with held_directory(runtime_anchor / "builds") as (builds, builds_fd):
             final = builds / build_id
-            existing = _existing_build(final, snapshot, toolchain, build_id, deadline)
+            existing = _existing_build(
+                final, snapshot, toolchain, build_id, deadline, fqbn=args.fqbn
+            )
             if existing is not None:
                 return with_artifact_summary(
                     {
@@ -438,6 +534,7 @@ def _compile_locked(
                             runtime,
                             canonical_job,
                             args.sketch.split("/")[-1],
+                            fqbn=args.fqbn,
                             job_fd=job_fd,
                             packages_fd=packages_fd,
                         ),
@@ -466,7 +563,7 @@ def _compile_locked(
 
 
 def _publish_result(
-    root: Path,
+    root: Path | None,
     args: CompileArgs,
     runtime: ArduinoRuntime,
     runtime_anchor: Path,
@@ -480,11 +577,11 @@ def _publish_result(
 ) -> dict[str, Any]:
     try:
         verify_cli(runtime.cli_path)
-        manifest = _artifact_manifest(job / "output", snapshot, toolchain, build_id, deadline)
+        manifest = _artifact_manifest(
+            job / "output", snapshot, toolchain, build_id, deadline, fqbn=args.fqbn
+        )
         verify_runtime(runtime_anchor, runtime.config(), deadline=deadline)
-        current = read_sketch(root, args.sketch, deadline=deadline)
-        if current.sha256 != snapshot.sha256 or current.identity != snapshot.identity:
-            raise ArduinoError("stale_state")
+        _refuse_changed(root, args, snapshot, deadline)
         response = with_artifact_summary(result, manifest)
         # Publish only verified artifacts. Build intermediates remain private in the job.
         publish = job / "publish"

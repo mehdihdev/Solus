@@ -2,7 +2,8 @@
 """Entry point for the Solus-authored `code` MCP server (SOLUSDEV-250).
 
 `bin/launch` execs THIS file. It builds a FastMCP (the MCP SDK's built-in
-`mcp.server.fastmcp`, from the fork-private venv) and registers exactly the
+`mcp.server.fastmcp`, from the fork's per-user app-data environment, mcp-envs/code,
+ADR-031 amendment 2026-11-19) and registers exactly the
 roster of environment, Git and Arduino tools. Environment actions call
 `plan_action` first and execute exactly that argv (`execute_plan`). Git and
 Arduino actions use their complete state-bound dry-run plans. Logging goes to
@@ -25,7 +26,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import FrameType
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from pydantic import Field
 
@@ -47,6 +48,7 @@ _bootstrap_sys_path()
 # absolute `solus.*` names put on sys.path above can resolve.
 try:
     from . import (
+        arduino_chip,
         arduino_compile,
         arduino_process,
         arduino_toolchain,
@@ -67,6 +69,7 @@ try:
     from .workspace import workspace_root
 except ImportError:  # pragma: no cover - script mode under bin/launch
     from solus import (  # type: ignore[import-not-found, no-redef, unused-ignore]
+        arduino_chip,
         arduino_compile,
         arduino_process,
         arduino_toolchain,
@@ -104,14 +107,14 @@ except ImportError:  # pragma: no cover - script mode under bin/launch
         Registry,
         input_result,
     )
-    from solus.progress import (
+    from solus.progress import (  # type: ignore[import-not-found, no-redef, unused-ignore]
         CANCEL_EVENT,
         OUTPUT_CALLBACK,
-        AsyncOutput,  # type: ignore[import-not-found, no-redef, unused-ignore]
+        AsyncOutput,
     )
     from solus.roster import TOOL_ROSTER  # type: ignore[import-not-found, no-redef, unused-ignore]
-    from solus.workspace import (
-        workspace_root,  # type: ignore[import-not-found, no-redef, unused-ignore]
+    from solus.workspace import (  # type: ignore[import-not-found, no-redef, unused-ignore]
+        workspace_root,
     )
 
 logger = logging.getLogger("solus.code.server")
@@ -133,14 +136,21 @@ def _guarded(
         return fallback()
 
 
-def tool_probe_environment(environment: str | None = None) -> dict[str, Any]:
+def tool_probe_environment(
+    environment: str | None = None, check_versions: bool = False
+) -> dict[str, Any]:
     """Probe this machine's Python interpreters, uv, conda, and the linked
     folder's requested virtualenv, or the first of .venv / venv / env when
-    omitted, with its installed packages. An explicit target never falls back."""
+    omitted, with its installed packages. An explicit target never falls back.
+    check_versions belongs to the user's own "Check versions" button and is never set
+    on the user's behalf: it runs --version for the user's own programs whose version
+    no file gave."""
     return _guarded(
         "probe_environment",
         empty_probe,
-        lambda: probe_environment(workspace_root(), environment=environment),
+        lambda: probe_environment(
+            workspace_root(), environment=environment, check_versions=check_versions
+        ),
     )
 
 
@@ -237,12 +247,14 @@ def tool_exec(
     environment: str | None = None,
     profile: str | None = None,
     timeout_seconds: int = 120,
+    confine: bool = False,
 ) -> dict[str, Any]:
     """Run one argument list (never a shell) in the linked folder inside the OS sandbox.
     argv[0] resolves to an absolute program without the inherited PATH; shells,
     wrappers, elevation and inline code are refused. Confirmation-gated."""
+    # The docstring is what the model reads, so it never names `confine` (HIDDEN_ARGS, §3.1).
     args = {"argv": argv, "cwd": cwd, "environment": environment, "profile": profile}
-    return _perform("exec", {**args, "timeout_seconds": timeout_seconds})
+    return _perform("exec", {**args, "timeout_seconds": timeout_seconds, "confine": confine})
 
 
 def tool_process_start(
@@ -369,25 +381,87 @@ def tool_profile_list() -> dict[str, Any]:
     )
 
 
-def tool_ros2_nodes(profile: str | None = None) -> dict[str, Any]:
+def tool_ros2_nodes(
+    profile: str | None = None,
+    domain_id: int | None = None,
+    rmw_implementation: str | None = None,
+) -> dict[str, Any]:
     """List the live ROS 2 nodes (`ros2 node list --no-daemon --spin-time 2`) through a captured
     SYSTEM profile (code.profile_capture of /opt/ros/<distro>/setup.bash). A profile that reaches
-    the linked folder (a workspace overlay) is refused: use code.exec. Starts no ROS daemon."""
+    the linked folder (a workspace overlay) is refused: use code.exec. Starts no ROS daemon.
+    domain_id (0-232) and rmw_implementation come from the project's ROS settings."""
+    settings: dict[str, Any] = {"domain_id": domain_id, "rmw_implementation": rmw_implementation}
     return _guarded(
         "ros2_nodes",
         lambda: ros2_reads.read_refusal("nodes", "ros2_nodes failed"),
-        lambda: ros2_reads.ros2_nodes(workspace_root(), profile),
+        lambda: ros2_reads.ros2_nodes(workspace_root(), profile, **settings),
     )
 
 
-def tool_ros2_topics(profile: str | None = None) -> dict[str, Any]:
+def tool_ros2_topics(
+    profile: str | None = None,
+    domain_id: int | None = None,
+    rmw_implementation: str | None = None,
+) -> dict[str, Any]:
     """List the live ROS 2 topics and their types (`ros2 topic list --no-daemon -t`) through a
     captured SYSTEM profile. A profile that reaches the linked folder (a workspace overlay) is
-    refused: use code.exec. Starts no ROS daemon."""
+    refused: use code.exec. Starts no ROS daemon. domain_id and rmw_implementation as ros2_nodes."""
+    settings: dict[str, Any] = {"domain_id": domain_id, "rmw_implementation": rmw_implementation}
     return _guarded(
         "ros2_topics",
         lambda: ros2_reads.read_refusal("topics", "ros2_topics failed"),
-        lambda: ros2_reads.ros2_topics(workspace_root(), profile),
+        lambda: ros2_reads.ros2_topics(workspace_root(), profile, **settings),
+    )
+
+
+def tool_ros2_node_info(
+    node: str,
+    profile: str | None = None,
+    domain_id: int | None = None,
+    rmw_implementation: str | None = None,
+) -> dict[str, Any]:
+    """Publishers, subscribers, services and actions of one live ROS 2 node (`ros2 node info
+    <node> --no-daemon`), the node fully qualified (/ns/name). Same profile rule and settings as
+    ros2_nodes."""
+    settings: dict[str, Any] = {"domain_id": domain_id, "rmw_implementation": rmw_implementation}
+    return _guarded(
+        "ros2_node_info",
+        lambda: ros2_reads.node_info_refusal("ros2_node_info failed"),
+        lambda: ros2_reads.ros2_node_info(workspace_root(), node, profile, **settings),
+    )
+
+
+def tool_ros2_param_get(
+    node: str,
+    parameter: str,
+    profile: str | None = None,
+    domain_id: int | None = None,
+    rmw_implementation: str | None = None,
+) -> dict[str, Any]:
+    """The value of one parameter of one live ROS 2 node (`ros2 param get <node> <parameter>
+    --no-daemon --timeout 5`). Same profile rule and settings as ros2_nodes."""
+    settings: dict[str, Any] = {"domain_id": domain_id, "rmw_implementation": rmw_implementation}
+    return _guarded(
+        "ros2_param_get",
+        lambda: ros2_reads.param_answer("ros2_param_get failed"),
+        lambda: ros2_reads.ros2_param_get(workspace_root(), node, parameter, profile, **settings),
+    )
+
+
+def tool_ros2_topic_echo(
+    topic: str,
+    profile: str | None = None,
+    domain_id: int | None = None,
+    rmw_implementation: str | None = None,
+) -> dict[str, Any]:
+    """The first message on one live ROS 2 topic within 10 s (`ros2 topic echo <topic> --once
+    --timeout 10 --no-arr --truncate-length 64 --no-daemon`), arrays left out and strings cut at
+    64. Starts no ROS daemon. Same profile rule and settings as ros2_nodes."""
+    settings: dict[str, Any] = {"domain_id": domain_id, "rmw_implementation": rmw_implementation}
+    return _guarded(
+        "ros2_topic_echo",
+        lambda: ros2_reads.echo_refusal("ros2_topic_echo failed"),
+        lambda: ros2_reads.ros2_topic_echo(workspace_root(), topic, profile, **settings),
     )
 
 
@@ -490,9 +564,11 @@ async def tool_arduino_prepare(dry_run: bool = False) -> dict[str, Any]:
 
 
 async def tool_arduino_compile(
-    sketch: str, fqbn: Literal["arduino:avr:uno"], dry_run: bool = False
+    sketch: str, fqbn: arduino_compile.Fqbn, dry_run: bool = False
 ) -> dict[str, Any]:
-    """Compile a linked workspace sketch for arduino:avr:uno after approval of the full plan.
+    """Compile a linked workspace sketch after approval of the full plan, for exactly one of
+    arduino:avr:uno, arduino:avr:nano:cpu=atmega328 (Nano, current bootloader) or
+    arduino:avr:nano:cpu=atmega328old (Nano, old bootloader).
     Uses an offline isolated snapshot. Returns verified artifacts; never uploads to a board."""
     try:
         root = workspace_root()
@@ -505,15 +581,20 @@ async def tool_arduino_compile(
 
 async def tool_arduino_upload(
     sketch: str,
-    fqbn: Literal["arduino:avr:uno"],
+    fqbn: arduino_compile.Fqbn,
     build_id: str,
     device_ref: str,
     dry_run: bool = False,
+    ownership_token: Annotated[str | None, Field(pattern="^[0-9a-f]{32}$")] = None,
 ) -> dict[str, Any]:
-    """Preview one verified workspace application build; execution is currently unavailable.
-    Upload refuses until exclusive serial ownership can be handed to the uploader.
-    Select a current USB device_ref, never a tty path. Prior firmware is unknown.
-    A started failure has unknown device state and must never be retried automatically."""
+    """Upload one verified workspace application build to one USB board. dry_run previews
+    the complete plan and writes nothing. Execution needs the single-use ownership_token
+    that the Solus API registered with a dry run of the same plan moments before; without
+    it, or with one bound to another plan, the upload refuses.
+    fqbn is the profile the build was compiled for: arduino:avr:uno,
+    arduino:avr:nano:cpu=atmega328 or arduino:avr:nano:cpu=atmega328old.
+    Select a current USB device_ref, never a tty path.
+    A started failure has unknown device state and is never retried automatically."""
     try:
         root = workspace_root()
     except (OSError, RuntimeError):
@@ -524,6 +605,34 @@ async def tool_arduino_upload(
         sketch=sketch,
         fqbn=fqbn,
         build_id=build_id,
+        device_ref=device_ref,
+        dry_run=dry_run,
+        ownership_token=ownership_token,
+    )
+
+
+async def tool_arduino_read_chip(
+    sketch: str, fqbn: arduino_compile.Fqbn, device_ref: str, dry_run: bool = False
+) -> dict[str, Any]:
+    """Restart one USB board through its bootloader and read its chip signature and flash.
+    Nothing is written to the board. Says which build of the workspace sketch the chip
+    runs: the working copy when no listed commit has its content, HEAD, or one of up to
+    five earlier commits that changed the sketch (seven builds at most, one per distinct
+    source), each compiled offline in the sandbox. An unknown build is reported as no
+    match, never guessed. The read is kept read-only under .venv/arduino/readbacks.
+    dry_run previews the complete plan, writes nothing and opens no device.
+    fqbn is the board profile to read as: arduino:avr:uno, arduino:avr:nano:cpu=atmega328
+    or arduino:avr:nano:cpu=atmega328old; a Nano that does not answer is tried once at the
+    other Nano bootloader's speed. Select a current USB device_ref, never a tty path."""
+    try:
+        root = workspace_root()
+    except (OSError, RuntimeError):
+        raise ValueError("workspace_unavailable") from None
+    return await _arduino_call(
+        arduino_chip.arduino_read_chip,
+        root=root,
+        sketch=sketch,
+        fqbn=fqbn,
         device_ref=device_ref,
         dry_run=dry_run,
     )
@@ -545,6 +654,7 @@ _TOOLS: dict[str, Callable[..., dict[str, Any] | Awaitable[dict[str, Any]]]] = {
     "arduino_prepare": tool_arduino_prepare,
     "arduino_compile": tool_arduino_compile,
     "arduino_upload": tool_arduino_upload,
+    "arduino_read_chip": tool_arduino_read_chip,
     "exec": tool_exec,
     "process_start": tool_process_start,
     "process_stop": tool_process_stop,
@@ -556,12 +666,25 @@ _TOOLS: dict[str, Callable[..., dict[str, Any] | Awaitable[dict[str, Any]]]] = {
     # SOLUSDEV-321 P6: two unconfirmed reads of the live ROS graph (solus/ros2_reads.py).
     "ros2_nodes": tool_ros2_nodes,
     "ros2_topics": tool_ros2_topics,
+    # SOLUSDEV-326 P5: three more fixed-argv reads, ratified 2026-11-18.
+    "ros2_node_info": tool_ros2_node_info,
+    "ros2_param_get": tool_ros2_param_get,
+    "ros2_topic_echo": tool_ros2_topic_echo,
 }
 #: Tools that stream incremental output (MCP progress) while they run.
-STREAMING_TOOLS = frozenset({"run", "test", "exec", "arduino_upload"})
+STREAMING_TOOLS = frozenset({"run", "test", "exec", "arduino_upload", "arduino_read_chip"})
 #: Strict argument models: extra fields forbidden, no type coercion.
-STRICT_PREFIXES = ("git_", "arduino_", "process_", "profile_")
-STRICT_TOOLS = frozenset({"exec", "ros2_nodes", "ros2_topics"})
+STRICT_PREFIXES = ("git_", "arduino_", "process_", "profile_", "ros2_")
+#: `probe_environment` since SOLUSDEV-326 T34a: `check_versions` is a real boolean or refused.
+STRICT_TOOLS = frozenset(
+    {"exec", "probe_environment", *(name for name in _TOOLS if name.startswith("ros2_"))}
+)
+
+
+#: §2.1: arguments only the Solus API sends. The strict model accepts them (FastMCP validates
+#: a call against it, not against the advertised schema); `tools/list` never shows them, so
+#: no model's schema can hold one.
+HIDDEN_ARGS: dict[str, tuple[str, ...]] = {"exec": ("confine",)}
 
 
 def _streaming_tool(server: Any, function: Callable[..., Any]) -> Callable[..., Any]:
@@ -603,7 +726,8 @@ def _streaming_tool(server: Any, function: Callable[..., Any]) -> Callable[..., 
 
 def build_server() -> Any:
     """A FastMCP carrying exactly the roster."""
-    # Imported lazily: the MCP SDK lives in the fork-private venv.
+    # Imported lazily: the MCP SDK lives in the fork's per-user app-data environment
+    # (mcp-envs/code, ADR-031 amendment 2026-11-19).
     from mcp.server.fastmcp import FastMCP
 
     server = FastMCP(SERVER_NAME)
@@ -622,6 +746,8 @@ def build_server() -> Any:
             model.model_config["hide_input_in_errors"] = True
             model.model_rebuild(force=True)
             tool.parameters = model.model_json_schema(by_alias=True)
+            for hidden in HIDDEN_ARGS.get(name, ()):
+                tool.parameters["properties"].pop(hidden)
     registered = {tool.name for tool in server._tool_manager.list_tools()}
     if registered != TOOL_ROSTER:
         raise RuntimeError(f"registered {sorted(registered)} != roster {sorted(TOOL_ROSTER)}")

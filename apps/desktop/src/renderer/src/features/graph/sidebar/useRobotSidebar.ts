@@ -1,8 +1,8 @@
-// What the robot sidebar can prove (SOLUSDEV-250 P4): the parts the robot `contains`
-// directly (SOLUSDEV-326) from the graph snapshot alone, and four per-robot reads — active
-// real bench sessions, pending link suggestions, config provenance, the robot's own brains —
-// cached per robot for the life of one snapshot, so selecting never refetches and a revision
-// bump is the only refresh.
+// What the robot side panel can prove (SOLUSDEV-326 P4, Design B1): the parts the robot
+// `contains` directly from the graph snapshot alone, and four per-robot reads — pending link
+// suggestions, the robot's config (who calibrated what), its own .solus hardware entry, and its
+// topology (the brains) — cached per robot for the life of one snapshot, so selecting never
+// refetches and a revision bump is the only refresh.
 import { useEffect, useState } from 'react'
 import {
   getEntityHardwareConfig,
@@ -12,12 +12,9 @@ import {
   type HardwareConfig,
   type HardwareSuggestion
 } from '../../../lib/api/hardware'
-import {
-  listBenchSessions,
-  type BenchSession,
-  type Entity,
-  type Relation
-} from '../../../lib/api/resources'
+import { readHardwareTopology } from '../../../lib/api/hardwareTopology'
+import type { Entity, Relation } from '../../../lib/api/resources'
+import { wiredColumns } from '../robots/wiredLayout'
 
 export function childrenOf(
   id: string,
@@ -32,35 +29,27 @@ export function childrenOf(
   return entities.filter((entity) => ids.has(entity.id))
 }
 
-export type Connection = 'streaming' | 'none' | 'unknown'
 export interface RobotReads {
   identityNote?: string
-  connection: Connection
   suggestions: HardwareSuggestion[]
-  /** Part entity id → the distinct provenance `by` values the config carries, verbatim. */
-  provenance: Record<string, string>
+  /** The robot's own .solus / environment / hardware entry. */
+  config: { entryId: string; version: number } | null
+  /** Provenance `by` of each calibrated part's calibration, distinct; null when no part is
+   *  calibrated. */
+  calibration: string[] | null
+  /** The wired view's brains column (wiredColumns); null when the topology read failed. */
+  brains: number | null
 }
 
-/** A session streams this robot when its device ref is the prefix of any part's source key. */
-function connectionOf(sessions: BenchSession[], parts: readonly Entity[]): Connection {
-  const refs = new Set(
-    parts.flatMap((part) => (part.source_key ? [part.source_key.split('/')[0]] : []))
+function calibrationOf(config: HardwareConfig): string[] | null {
+  const calibrated = Object.entries(config.parts ?? {})
+    .filter(([, part]) => part.calibration)
+    .map(([id]) => `parts.${id}`)
+  if (calibrated.length === 0) return null
+  const records = Object.entries(config.provenance ?? {}).filter(([path]) =>
+    calibrated.some((part) => path === part || path.startsWith(`${part}.calibration`))
   )
-  return sessions.some((session) => {
-    const ref = session.device?.device_ref
-    return typeof ref === 'string' && refs.has(ref)
-  })
-    ? 'streaming'
-    : 'none'
-}
-
-function provenanceTags(config: HardwareConfig): Record<string, string> {
-  const tags: Record<string, string[]> = {}
-  for (const [path, record] of Object.entries(config.provenance ?? {})) {
-    const partId = /^parts\.([^.]+)/.exec(path)?.[1]
-    if (partId && !tags[partId]?.includes(record.by)) (tags[partId] ??= []).push(record.by)
-  }
-  return Object.fromEntries(Object.entries(tags).map(([id, by]) => [id, by.join('/')]))
+  return [...new Set(records.map(([, record]) => record.by))]
 }
 
 /** A brain known only by its USB port position (binding `port-<location>`, device ref
@@ -72,25 +61,31 @@ function portNote(own: EntityHardwareConfigOut): string {
   return byPort ? 'identity from the USB port — keep it in this port' : ''
 }
 
-async function readRobot(
-  projectId: string,
-  robotId: string,
-  parts: readonly Entity[]
-): Promise<RobotReads> {
-  const [sessions, suggestions, config, own] = await Promise.allSettled([
-    listBenchSessions(projectId, { status: 'active', mode: 'real' }),
+function entryOf(own: EntityHardwareConfigOut): RobotReads['config'] {
+  return own.entry_id === null ? null : { entryId: own.entry_id, version: own.version }
+}
+
+const value = <T>(result: PromiseSettledResult<T>): T | null =>
+  result.status === 'fulfilled' ? result.value : null
+
+async function readRobot(projectId: string, robotId: string): Promise<RobotReads> {
+  const settled = await Promise.allSettled([
     listHardwareSuggestions(projectId),
     getHardwareConfig(projectId, robotId),
-    getEntityHardwareConfig(projectId, robotId)
+    getEntityHardwareConfig(projectId, robotId),
+    readHardwareTopology(projectId, robotId)
   ])
+  const config = value(settled[1])
+  const own = value(settled[2])
+  const topology = value(settled[3])
   return {
-    connection: sessions.status === 'fulfilled' ? connectionOf(sessions.value, parts) : 'unknown',
-    suggestions:
-      suggestions.status === 'fulfilled'
-        ? suggestions.value.filter((suggestion) => suggestion.candidate_robot_id === robotId)
-        : [],
-    provenance: config.status === 'fulfilled' ? provenanceTags(config.value.config) : {},
-    identityNote: own.status === 'fulfilled' ? portNote(own.value) : ''
+    suggestions: (value(settled[0]) ?? []).filter(
+      (suggestion) => suggestion.candidate_robot_id === robotId
+    ),
+    calibration: config && calibrationOf(config.config),
+    config: own && entryOf(own),
+    identityNote: own ? portNote(own) : '',
+    brains: topology && [...wiredColumns(topology).values()].filter((col) => col === 1).length
   }
 }
 
@@ -101,20 +96,18 @@ const CACHE = new WeakMap<readonly Entity[], Map<string, Promise<RobotReads>>>()
 function cachedRead(
   projectId: string,
   robot: Entity,
-  entities: readonly Entity[],
-  relations: readonly Relation[]
+  entities: readonly Entity[]
 ): Promise<RobotReads> {
   const perSnapshot = CACHE.get(entities) ?? new Map<string, Promise<RobotReads>>()
   CACHE.set(entities, perSnapshot)
   const hit = perSnapshot.get(robot.id)
   if (hit) return hit
-  const read = readRobot(projectId, robot.id, childrenOf(robot.id, entities, relations))
+  const read = readRobot(projectId, robot.id)
   perSnapshot.set(robot.id, read)
   return read
 }
 
 interface Stored {
-  entities: readonly Entity[]
   robotId: string
   reads: RobotReads
 }
@@ -124,21 +117,20 @@ export function useRobotReads(
   projectId: string,
   robot: Entity,
   online: boolean,
-  entities: readonly Entity[],
-  relations: readonly Relation[]
+  entities: readonly Entity[]
 ): RobotReads | null {
   const [stored, setStored] = useState<Stored | null>(null)
   useEffect(() => {
     if (!online) return
     let live = true
-    void cachedRead(projectId, robot, entities, relations).then((reads) => {
-      if (live) setStored({ entities, robotId: robot.id, reads })
+    void cachedRead(projectId, robot, entities).then((reads) => {
+      if (live) setStored({ robotId: robot.id, reads })
     })
     return () => {
       live = false
     }
-  }, [projectId, robot, online, entities, relations])
-  return online && stored?.entities === entities && stored.robotId === robot.id
-    ? stored.reads
-    : null
+  }, [projectId, robot, online, entities])
+  // The last reads stay up while a newer snapshot's read is pending: dropping them would
+  // unmount an open Config editor and lose its unsaved draft on every graph refresh.
+  return online && stored?.robotId === robot.id ? stored.reads : null
 }

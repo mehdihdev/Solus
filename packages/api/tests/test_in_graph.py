@@ -1738,7 +1738,67 @@ async def test_a_hidden_robots_runs_and_their_filings_reach_its_onboarder_only(
     removed = await client.put(graph, headers=alice_headers, json={"in_graph": False})
     assert removed.status_code == 200, removed.text
     assert await view(bob_headers, bob) == unknown
+    # Filing the hidden manifest by id is the same 404, and writes no entry (solus.md §2.2).
+    body = {"kind": "artifact", "artifact_id": manifest, "name": "mine", "subsection": "guides"}
+    refiled = await client.post(
+        team.url("solus", "documentation", "entries"), headers=bob_headers, json=body
+    )
+    assert refiled.status_code == 404, refiled.text
+    entries = select(SolusEntry.id).where(SolusEntry.artifact_id == info.artifact_id)
+    assert {str(entry) for entry in await db.scalars(entries)} == filing
     assert await view(alice_headers, team.alice_id) == seen
+    # The onboarder's own copy is as visible as the run: a teammate neither lists nor deletes it.
+    copied = await client.post(
+        team.url("solus", "documentation", "entries"), headers=alice_headers, json=body
+    )
+    assert copied.status_code == 201, copied.text
+    copy = copied.json()["data"]["id"]
+    documents = team.url("entities") + "?type=document"
+    assert copy in await _solus_ids(client, alice_headers, team)
+    assert copy not in await _solus_ids(client, bob_headers, team)
+    assert not await _ids(client, bob_headers, documents)
+    gone = await client.delete(team.url("solus", "entries", copy), headers=bob_headers)
+    assert gone.status_code == 404, gone.text
+    assert await view(alice_headers, team.alice_id) == seen
+    added = await client.put(graph, headers=alice_headers, json={"in_graph": True})
+    assert added.status_code == 200, added.text
+    assert copy in await _solus_ids(client, bob_headers, team)
+
+
+async def test_a_filed_copy_of_an_unfinished_runs_checkpoint_moves_with_the_robot(
+    client: AsyncClient,
+    app: FastAPI,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+) -> None:
+    """Add/Remove from graph follows every artifact a filing is stamped from: a teammate's copy
+    of an unfinished run's checkpoint leaves with the robot, so he neither lists nor deletes it
+    (the delete would take the onboarder's only manifest with it), and it returns on Add."""
+    team = await _team(client, alice_headers, bob_headers)
+    result = await _onboard(db, team, in_graph=True)
+    info = await _hidden_run(db, app, team, result.robot.id, final=False)
+    checkpoint = (await _fresh(db, [info.id]))[0].attrs["checkpoint_id"]
+    body = {"kind": "artifact", "artifact_id": checkpoint, "name": "bob", "subsection": "guides"}
+    filed = await client.post(
+        team.url("solus", "documentation", "entries"), headers=bob_headers, json=body
+    )
+    assert filed.status_code == 201, filed.text
+    copy = filed.json()["data"]["id"]
+    content = team.url("artifacts", checkpoint, "content")
+    graph = team.url("hardware", "entities", str(result.robot.id), "graph")
+
+    removed = await client.put(graph, headers=alice_headers, json={"in_graph": False})
+    assert removed.status_code == 200, removed.text
+    assert copy not in await _solus_ids(client, bob_headers, team)
+    gone = await client.delete(team.url("solus", "entries", copy), headers=bob_headers)
+    assert gone.status_code == 404, gone.text
+    assert (await client.get(content, headers=alice_headers)).status_code == 200
+    assert copy in await _solus_ids(client, alice_headers, team)
+
+    added = await client.put(graph, headers=alice_headers, json={"in_graph": True})
+    assert added.status_code == 200, added.text
+    assert copy in await _solus_ids(client, bob_headers, team)
 
 
 async def test_a_capture_keeps_its_runs_keys_in_any_view(

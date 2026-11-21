@@ -24,6 +24,7 @@ from solus_api.contracts.action_gate import DiffRow, ToolConfirmationEvent
 
 from livebench.deploy.flash import Approval
 from livebench.deploy.fs import ExecFn, SshFilesystem
+from livebench.deploy.ssh import common_options
 
 _HELPER = "/usr/local/libexec/solus-companion-deploy.py"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
@@ -33,7 +34,10 @@ MAX_BUNDLE_BYTES = 32 * 1024 * 1024
 
 async def _run(argv: list[str]) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
-        *argv, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+        *argv,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
     )
     try:
         return await asyncio.wait_for(process.wait(), 55), ""
@@ -133,20 +137,7 @@ class CompanionDeployer:
 
     async def _execute_pinned(self, argv: list[str], pinned: Path) -> tuple[int, str]:
         # Disable user SSH config and pin host-key authority for BOTH ssh and scp.
-        options = [
-            "-F",
-            "/dev/null",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            f"UserKnownHostsFile={pinned}",
-            "-o",
-            "GlobalKnownHostsFile=/dev/null",
-            "-o",
-            "ConnectTimeout=10",
-            "-o",
-            "ClearAllForwardings=yes",
-        ]
+        options = ["-F", "/dev/null", *common_options(pinned)]
         return await asyncio.wait_for(self.execute([argv[0], *options, *argv[1:]]), 60)
 
     async def _stage(self, plan: CompanionPlan, phase: str) -> bool:

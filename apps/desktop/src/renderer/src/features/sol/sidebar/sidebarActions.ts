@@ -13,6 +13,14 @@ export function toggleSidebar(screen: string, via: SidebarTrigger): boolean {
   return next
 }
 
+/** Open the sidebar from `screen`; nothing when it is already open or on the SOL page. */
+export function openSidebar(screen: string, via: SidebarTrigger): void {
+  const store = useSolSidebarStore.getState()
+  if (screen === 'sol' || store.open) return
+  store.setOpen(true)
+  reportSidebarToggled('open', screen, via)
+}
+
 /** Close the sidebar from `screen` as the result of `action` (close, expand or pop out). */
 export function closeSidebar(
   screen: string,

@@ -382,6 +382,14 @@ page's slot uses too).
   the decision body is still a decision and nothing else. An **approval** card has
   `border-left-color: var(--warn)` and an 8% warn tint; the other kinds keep the card as it is.
   The card's text is built from model-proposed arguments and renders as text only.
+- **A card never replaces the concrete action.** Under the body, a gated card (every row but an
+  `ask_user` question) draws the row's stored preview rows with the ordinary approval card's
+  bounded preview: a collapsed "Review all N changes" disclosure (open when the rows are at most
+  two short single-line values), each row its label with Before and After, as text only, in Expert
+  and Guide alike. So a parked `machine.write_file` shows its File, Create directories and
+  complete Content rows and a parked `code.arduino_compile` its exact sandbox argv, on the SOL
+  page and in the pill. A gated card whose row stored no rows says the tool could not describe
+  its change. The Hardware page's slot shows the same rows behind `more` (`HwCard`).
 - **An edit answers its card.** A gated card's field can be typed into, and what is typed is never
   an argument of the parked call. The primary over an edited field does not call the decide
   route: it posts `MessageCreate.answer {question_id: <the card's confirmation id>, choice: 0,

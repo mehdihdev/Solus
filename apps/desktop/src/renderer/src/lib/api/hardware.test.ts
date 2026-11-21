@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from './client'
 import type { Entity } from './resources'
 import {
-  ROBOT_CATEGORY_LABELS,
   acceptHardwareSuggestion,
   clearDeviceDismissals,
   getHardwareConfig,
@@ -102,18 +101,6 @@ function registerSuggestionsAndDetectionTests(): void {
       method: 'POST',
       body: { reason: 'wrong arm' }
     })
-  })
-
-  it('labels the seven library categories', () => {
-    expect(Object.values(ROBOT_CATEGORY_LABELS)).toEqual([
-      'Sensors',
-      'Actuators / motors',
-      'Controllers',
-      'End effectors',
-      'Power',
-      'Structure',
-      'Wiring'
-    ])
   })
 
   it('lists detected devices through the documented route', async () => {

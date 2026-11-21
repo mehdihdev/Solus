@@ -18,12 +18,12 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Final
 from uuid import UUID
 
 from solus_contracts.relations import EdgeEvidence, EdgeOrigin, EvidenceKind, RelationType
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -146,18 +146,21 @@ async def confirm_live(
     ref: str,
     nodes: Iterable[str] = (),
     topics: Mapping[str, str | None] | None = None,
+    sources: Collection[UUID] | None = None,
 ) -> int:
     """Raise this project's live inferred `publishes`/`subscribes` edges that a listing confirms:
     a listed node confirms every such edge from it, a listed topic every such edge to it (when
     the live and declared types are both known they must agree). Names pass `live_names` here
-    too, whatever the caller applied (m3); the caller holds `lock_project`. Returns how many
-    edges were raised."""
+    too, whatever the caller applied (m3); the caller holds `lock_project`. `sources` narrows it
+    to edges whose node one of those code sources declares (a robot computer's own code,
+    SOLUSDEV-326 P6); None is the whole project, for a listing that cannot tell robots apart.
+    Returns how many edges were raised."""
     given = topics or {}
     listed_topics = {name: given[name] for name in live_names(given)}
     listed_nodes = set(live_names(nodes))
     raised = 0
     for edge_id, node, topic, declared in await _live_matches(
-        session, project_id, listed_nodes, set(listed_topics)
+        session, project_id, listed_nodes, set(listed_topics), sources
     ):
         if node in listed_nodes:
             seen = node
@@ -179,13 +182,19 @@ def _types_agree(live: str | None, declared: object) -> bool:
 
 
 async def _live_matches(
-    session: AsyncSession, project_id: UUID, nodes: set[str], topics: set[str]
+    session: AsyncSession,
+    project_id: UUID,
+    nodes: set[str],
+    topics: set[str],
+    sources: Collection[UUID] | None = None,
 ) -> list[tuple[UUID, str, str, object]]:
     """`(edge id, node name, topic name, declared topic type)` for each live inferred edge below
-    1.0 between live ROS entities whose node or topic was listed."""
-    if not nodes and not topics:
+    1.0 between live ROS entities whose node or topic was listed (and, with `sources`, whose
+    node one of them declares: an empty collection matches nothing)."""
+    if (not nodes and not topics) or (sources is not None and not sources):
         return []
     node, topic = aliased(GraphEntity), aliased(GraphEntity)
+    scoped = node.source_id.in_(sources) if sources is not None else true()
     rows = await session.execute(
         select(GraphEdge.id, node.name, topic.name, topic.attrs["type"])
         .join(node, node.id == GraphEdge.src_id)
@@ -201,6 +210,7 @@ async def _live_matches(
             topic.kind == kinds.ROS_TOPIC,
             topic.deleted_at.is_(None),
             or_(node.name.in_(nodes), topic.name.in_(topics)),
+            scoped,
         )
         .order_by(GraphEdge.id)
         .limit(MAX_LIVE_EDGES)

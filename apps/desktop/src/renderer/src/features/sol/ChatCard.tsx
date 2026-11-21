@@ -6,12 +6,15 @@
 // with a turn and never reaches the decide route. Nor does an edit: a gated card whose field the
 // person changed is answered with the new value (contract §Cards 5), and the server expires it.
 //
+// A gated card never replaces the concrete action: the row's stored preview rows are drawn under
+// the body with ConfirmationCard's own bounded preview, so a write shows its before and after.
+//
 // The card's text is built from model-proposed arguments: it renders as text nodes only.
 import { useState } from 'react'
 import { QUESTION_TOOL, fieldEdit, splitChips } from '../../lib/api/card'
 import type { PendingConfirmation } from '../../lib/api/solStream'
 import './ConfirmationCard.css'
-import { DecisionFailure, type ConfirmationDecision } from './ConfirmationCard'
+import { CardPreview, DecisionFailure, type ConfirmationDecision } from './ConfirmationCard'
 import { useConfirmationDecision } from './useConfirmationDecision'
 
 export interface ChatCardProps {
@@ -80,6 +83,13 @@ function usePress(
   })
 }
 
+/** The concrete action (CLAUDE.md §7): a gated card's stored rows, in Expert and Guide alike.
+ *  A question parks no action, so it has none. */
+function StoredRows({ pending }: Pick<ChatCardProps, 'pending'>): React.JSX.Element | null {
+  if (pending.tool === QUESTION_TOOL) return null
+  return <CardPreview rows={pending.preview} expanded={false} />
+}
+
 export function ChatCard(props: ChatCardProps): React.JSX.Element {
   const { card } = props.pending
   const [value, setValue] = useState(card.field?.value ?? '')
@@ -97,6 +107,7 @@ export function ChatCard(props: ChatCardProps): React.JSX.Element {
       </header>
       <CardBody body={card.body} />
       {card.more && <p className="confirmation-card__summary">{card.more}</p>}
+      <StoredRows pending={props.pending} />
       <CardField field={card.field} value={value} disabled={spent} onChange={setValue} />
       <div className="confirmation-card__actions">
         <button

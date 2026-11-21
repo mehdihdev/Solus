@@ -2,7 +2,8 @@
 
 Six gated tools over the hardware services, each as the requesting member through their bound
 read scope (docs/api/hardware.md §1a and "SOL's hardware tools"). This module holds what they
-share and the two that write from an inspection; the other four are in `hardware_graph_cards`:
+share and the two that write from an inspection; the other four are in `hardware_graph_cards`,
+the cards' shared words in `hardware_card_words`, add_parts' update path in `hardware_update_card`:
 
 - `hardware.add_parts` — an inspection's rows as parts of a new robot or an existing one, or (a
   board streaming lines) as ONE part on its own keyed by its device ref, its channels named from
@@ -36,18 +37,37 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from solus_api.agent.cards import chip, fitted, single_line
+from solus_api.agent.cards import chip, single_line
 from solus_api.agent.confirmations import _canonical, _complete_preview
 from solus_api.agent.preview_refusal import PreviewRefusal
+from solus_api.agent.tools.hardware_card_words import (
+    _KEPT_OUT,
+    _ON_ROBOT,
+    _ONLY_YOU,
+    _YOUR_TEAM,
+    _chips,
+    _clipped,
+    _counted,
+    _line_row,
+    _offer,
+    _refusal_of,
+    _stored_name,
+    _uuid,
+    _Written,
+)
 from solus_api.agent.tools.hardware_onboarding import DeviceOffer, _HardwareRead, _tool_refusal
+from solus_api.agent.tools.hardware_update_card import (
+    _replaces,
+    _update_card,
+    _update_rows,
+    _write_update,
+)
 from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolErrorCode
-from solus_api.agent.tools.tool import ToolException
 from solus_api.contracts.action_gate import Card, CardField
 from solus_api.core.errors import APIError
 from solus_api.graph.live import graph_changed_frame
@@ -61,9 +81,22 @@ from solus_api.hardware.detect import (
     accepted_part_name,
     bound_repo_config_ids,
 )
-from solus_api.hardware.detection_service import add_inspected_board, confirm_inspected
+from solus_api.hardware.detection_service import (
+    add_inspected_board,
+    confirm_inspected,
+    replaceable_board,
+)
 from solus_api.hardware.device_memory import device_context
-from solus_api.hardware.inspections import INSPECTIONS
+from solus_api.hardware.inspections import INSPECTIONS, Inspection
+from solus_api.hardware.sketch_sources import print_order_sketch
+from solus_api.hardware.ssh_host_devices import (
+    gated_host,
+    host_errors,
+    local_proposal,
+    needs_existing_robot,
+    regate,
+    shown_on,
+)
 from solus_api.hardware.store import robot_root
 from solus_api.models import GraphEntity, Project, User, utcnow
 from solus_api.services.events import emit_event
@@ -87,6 +120,13 @@ HARDWARE_CARDS: Final = (
     LINK_PART,
     IMPORT_DEFINITION,
     SET_IN_GRAPH,
+    # The five SSH host cards (`hardware_host_cards.HOST_CARDS`, which imports this module, so the
+    # names are spelled here; a test holds the two equal).
+    "hardware.connect_host",
+    "hardware.install_agent",
+    "hardware.approve_host_folder",
+    "hardware.write_host_file",
+    "hardware.restart_host_service",
 )
 #: Rows one card adds or links: every one is a row of its preview, and a card shows all it does.
 MAX_CARD_ROWS: Final = 32
@@ -108,93 +148,6 @@ def _target_schema(*kinds_: str) -> dict[str, Any]:
     }
 
 
-_ONLY_YOU: Final = "Only you, in your hardware connections"
-_YOUR_TEAM: Final = "Your team, in the workspace graph"
-_KEPT_OUT: Final = (
-    "It stays in your hardware connections, seen only by you, until you add it to the "
-    "workspace graph."
-)
-_ON_ROBOT: Final = "Parts on a robot are seen by whoever sees the robot."
-
-
-# --------------------------------------------------------------------------- shared words
-
-
-def _line_row(label: object, after: object, before: object = None) -> dict[str, Any]:
-    """One complete preview row: each text one printable line, capped."""
-
-    def line(value: object) -> str | None:
-        return None if value is None else single_line(value, 400) or "-"
-
-    return {"label": single_line(label, 120) or "-", "before": line(before), "after": line(after)}
-
-
-def _clipped(value: object) -> str:
-    return single_line(value, 60)
-
-
-def _counted(number: int, noun: str) -> str:
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
-
-
-def _chips(names: Sequence[str], shown: int = 3) -> str:
-    """Up to `shown` names, each one code chip, then how many more."""
-    listed = ", ".join(chip(name, 40) for name in names[:shown])
-    rest = len(names) - shown
-    return f"{listed} and {rest} more" if rest > 0 else listed
-
-
-def _offer(
-    title: str,
-    body: str,
-    primary: str,
-    receipt: str,
-    *,
-    more: str,
-    field: CardField | None = None,
-) -> Card:
-    # Cut to the contract's bounds: a card that failed them would park its call with no card.
-    return Card(
-        **fitted(
-            {
-                "kind": "offer",
-                "title": title,
-                "body": body,
-                "more": more,
-                "field": field,
-                "primary": primary,
-                "secondary": "Not now",
-                "receipt": single_line(receipt, 160),
-            }
-        )
-    )
-
-
-def _refusal_of(message: str, code: ToolErrorCode = ToolErrorCode.INVALID_ARGS) -> ToolException:
-    return ToolException(message, code=code)
-
-
-def _stored_name(value: object) -> str:
-    """A name as the hardware writers store it: one line, each run of whitespace one space."""
-    return " ".join(str(value).split())
-
-
-def _uuid(value: object) -> uuid.UUID:
-    try:
-        return uuid.UUID(str(value))
-    except ValueError:
-        raise APIError(422, "validation_error", f"Not an id: {single_line(value, 40)}") from None
-
-
-@dataclass(frozen=True)
-class _Written:
-    """What a write answers, and what follows its commit: the data events and one fan-out."""
-
-    value: dict[str, Any]
-    counts: GraphChangeCounts | None = None
-    events: tuple[tuple[str, dict[str, Any]], ...] = ()
-
-
 class _HardwareCard(_HardwareRead):
     """A hardware write behind an offer card, as the member (the module docstring)."""
 
@@ -204,6 +157,7 @@ class _HardwareCard(_HardwareRead):
     consent: ClassVar[str]
     #: What `stored_args` adds beside the model's arguments; never the model's to send.
     stamps: ClassVar[tuple[str, ...]] = ("shown",)
+    optional_stamps: ClassVar[tuple[str, ...]] = ()  # stamped only when set, never the model's
 
     def __init__(
         self,
@@ -220,7 +174,10 @@ class _HardwareCard(_HardwareRead):
         )
         self.stored_params: dict[str, Any] = {
             **self.params,
-            "properties": {**self.params["properties"], **{key: {} for key in self.stamps}},
+            "properties": {
+                **self.params["properties"],
+                **{key: {} for key in (*self.stamps, *self.optional_stamps)},
+            },
             "required": [*self.params.get("required", []), *self.stamps],
         }
 
@@ -322,7 +279,7 @@ class _HardwareCard(_HardwareRead):
     async def write(self, session: AsyncSession, args: Mapping[str, Any]) -> _Written:
         raise NotImplementedError
 
-    def _inspection(self, args: Mapping[str, Any]) -> ProposalOut:
+    def _inspection(self, args: Mapping[str, Any]) -> Inspection:
         """The member's own inspection here, as `inspect_device` kept it."""
         found = INSPECTIONS.get(self.project_id, self.user_id, str(args["inspection_id"]))
         if found is None:
@@ -331,7 +288,7 @@ class _HardwareCard(_HardwareRead):
                 "(hardware.inspect_device).",
                 ToolErrorCode.NOT_FOUND,
             )
-        return found.proposal
+        return found
 
 
 # --------------------------------------------------------------------------- robots and devices
@@ -518,17 +475,22 @@ class AddParts(DeviceOffer, _HardwareCard):
     }
     consent = "Add the shown parts from the inspected device"
     stamps = ("shown", "proposal")
+    optional_stamps = ("host",)  # a robot computer's brain id, from its inspection
 
     def working(self, args: dict[str, Any]) -> str:
         return "Preparing the parts to add"
 
     def stamp(self, args: dict[str, Any]) -> dict[str, Any]:
-        proposal = self._inspection(args)
+        found = self._inspection(args)
+        proposal = found.proposal
         target = _stored_target(args["target"])
+        if found.host is not None:
+            needs_existing_robot(target)
         picks = args.get("rows") or [{"row_id": row.id} for row in proposal.rows]
         rows = [_picked(row) for row in picks]
         _check_parts(proposal, target, rows, args.get("repo_config_id"))
         stored = {**args, "target": target, "rows": rows}
+        stored |= {} if found.host is None else {"host": str(found.host)}
         return {**stored, "proposal": proposal.model_dump(mode="json")}
 
     async def shown(self, session: AsyncSession, args: Mapping[str, Any]) -> dict[str, Any]:
@@ -541,11 +503,25 @@ class AddParts(DeviceOffer, _HardwareCard):
                 "A repo config this device matched is now bound to other hardware; inspect "
                 "the device again.",
             )
-        return {"robot": await _robot_shown(session, self.project_id, args["target"])}
+        shown: dict[str, Any] = {
+            "robot": await _robot_shown(session, self.project_id, args["target"])
+        }
+        if "host" in args:  # `user@host` from Solus's own record; the robot is its owner's
+            who = (self.project_id, self.user_id, self.local)
+            shown["on"] = await shown_on(session, *who, args["host"], args["target"])
+        if args["target"]["kind"] != "none":
+            return shown
+        # The member's own lone part on this very device follows its firmware (P5); a card
+        # parked before it had one, or for any other holder, keeps its stored `shown`.
+        board = await replaceable_board(session, self.project_id, proposal.device_ref)
+        return shown if board is None else {**shown, "replaces": _replaces(board)}
 
     def rows(self, stored: Mapping[str, Any]) -> list[dict[str, Any]]:
         proposal = ProposalOut.model_validate(stored["proposal"])
         device = f"{proposal.device_ref}{_port_note(proposal)}"
+        replaces = stored["shown"].get("replaces")
+        if replaces is not None:
+            return _update_rows(replaces, proposal, device, _channels(stored, proposal))
         if stored["target"]["kind"] == "none":
             return [
                 _line_row("Part", stored["target"]["name"]),
@@ -557,6 +533,7 @@ class AddParts(DeviceOffer, _HardwareCard):
         return [
             _line_row("Robot", _robot_line(stored)),
             _line_row("Device", device),
+            *([_line_row("On", stored["shown"]["on"])] if "on" in stored["shown"] else []),
             *(
                 _line_row(f"Part {name}", f"{row.model or 'device'} at {row.address}")
                 for row, name in _named_rows(stored, proposal)
@@ -568,12 +545,22 @@ class AddParts(DeviceOffer, _HardwareCard):
     def card(self, stored: dict[str, Any]) -> Card:
         proposal = ProposalOut.model_validate(stored["proposal"])
         target, device = stored["target"], chip(proposal.device_ref, 140)
+        replaces = stored["shown"].get("replaces")
+        if replaces is not None:
+            return _update_card(replaces, proposal, _channels(stored, proposal))
         if target["kind"] == "none":
             channels = _channels(stored, proposal)
+            sketch = print_order_sketch(proposal, channels)
+            said = f"streams {_counted(len(channels), 'channel')}: {_chips(channels)}"
+            if sketch is not None:  # the names are a workspace sketch's print order: say why
+                said = (
+                    f"prints {_counted(len(channels), 'value')} per line in the same order as "
+                    f"{chip(sketch[0], 60)}: {_chips(channels)}"
+                    + (" at your sketch's baud" if sketch[1] else "")
+                )
             return _offer(
                 "Add this board as a part",
-                f"{device} streams {_counted(len(channels), 'channel')}: {_chips(channels)}."
-                + _port_note(proposal),
+                f"{device} {said}.{_port_note(proposal)}",
                 "Add",
                 f"{_clipped(target['name'])} added",
                 more=_KEPT_OUT,
@@ -608,11 +595,8 @@ class AddParts(DeviceOffer, _HardwareCard):
         if args["target"]["kind"] == "none":
             return await self._board(session, args, proposal)
         accepted = [
-            {
-                "row_id": pick["row_id"],
-                **({"function_name": pick["name"]} if "name" in pick else {}),
-            }
-            for pick in args["rows"]
+            {"row_id": p["row_id"], **({"function_name": p["name"]} if "name" in p else {})}
+            for p in args["rows"]
         ]
         body = ConfirmIn.model_validate(
             {
@@ -622,21 +606,40 @@ class AddParts(DeviceOffer, _HardwareCard):
                 "start_session": False,
             }
         )
-        result = await confirm_inspected(
-            session,
-            self.local,
-            project_id=self.project_id,
-            user_id=self.user_id,
-            proposal=proposal,
-            body=body,
-            in_graph=False,
-            onboarded_by=self.user_id,
-        )
+        who = (self.project_id, self.user_id, self.local)
+        remote = await gated_host(session, *who, args["host"]) if "host" in args else None
+        if remote is not None:
+            await session.rollback()  # the gate only read: no connection across the robot
+        with host_errors():
+            result = await confirm_inspected(
+                session,
+                self.local if remote is None else remote.host,
+                project_id=self.project_id,
+                user_id=self.user_id,
+                proposal=proposal,
+                body=body,
+                in_graph=False,
+                onboarded_by=self.user_id,
+                host=None if remote is None else remote.brain_id,
+            )
+            if remote is not None:  # the owner gate again, after the robot
+                await regate(session, *who, remote)
         return _robot_written(result, proposal, args.get("repo_config_id"))
 
     async def _board(
         self, session: AsyncSession, args: Mapping[str, Any], proposal: ProposalOut
     ) -> _Written:
+        replaces = args["shown"].get("replaces")
+        if replaces is not None:
+            return await _write_update(
+                session,
+                self.local,
+                project_id=self.project_id,
+                user_id=self.user_id,
+                replaces=replaces,
+                proposal=proposal,
+                channels=_channels(args, proposal),
+            )
         response, replayed = await add_inspected_board(
             session,
             self.local,
@@ -683,7 +686,7 @@ class AddConnection(DeviceOffer, _HardwareCard):
         return "Preparing to keep the device as a connection"
 
     def stamp(self, args: dict[str, Any]) -> dict[str, Any]:
-        proposal = self._inspection(args)
+        proposal = local_proposal(self._inspection(args))
         heard = proposal.driver_id or proposal.rows or proposal.params or proposal.stream
         if heard or proposal.identity is None or proposal.identity.kind.value != "usb_serial":
             raise _refusal_of(
@@ -773,11 +776,16 @@ def register_hardware_cards(
     local: Any,
     hub: LiveHub,
 ) -> None:
-    """The six card tools, as `user_id` in `project_id`, publishing through the app's `hub`."""
+    """The six card tools and the nine host tools (the connect card is what makes the reads
+    useful), as `user_id` in `project_id`, publishing through the app's `hub`."""
     from solus_api.agent.tools.hardware_graph_cards import GRAPH_CARDS  # it imports this module
+    from solus_api.agent.tools.hardware_host_cards import register_host_cards
+    from solus_api.agent.tools.hardware_hosts import register_host_reads
 
     for card in (AddParts, AddConnection, *GRAPH_CARDS):
         registry.register(card(sessions, project_id, user_id, local, hub))
+    register_host_reads(registry, sessions, project_id, user_id=user_id, local=local)
+    register_host_cards(registry, sessions, project_id, user_id=user_id, local=local, hub=hub)
 
 
 __all__ = [

@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""A fake esptool for the runner's tests. It opens no port and touches no device.
+
+It appends its argument list as one JSON line to `$FAKE_ESPTOOL_STATE/calls.jsonl`, then replays
+the output and exit code for its subcommand: `$FAKE_ESPTOOL_STATE/replay.json`
+(`{"<subcommand>": [exit code, "output"]}`) when the test scripted one, else the success
+transcript below.
+
+The transcripts are AUTHORED after esptool v4's documented output. They were not recorded from a
+board: esptool is not installed here and no ESP32 was opened (the live run is P10's).
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+_CONNECT = "esptool.py v4.8.1\nSerial port {port}\nConnecting....\nChip is ESP32-D0WD-V3\n"
+_SUCCESS = {
+    "chip_id": _CONNECT + "Chip ID: 0x00a1b2c3d4e5\nHard resetting via RTS pin...\n",
+    "write_flash": _CONNECT
+    + "Wrote 262144 bytes at 0x00010000\nHash of data verified.\nHard resetting via RTS pin...\n",
+    "verify_flash": _CONNECT + "-- verify OK (digest matched)\nHard resetting via RTS pin...\n",
+    "read_flash": _CONNECT + "Read 262144 bytes at 0x00010000\nHard resetting via RTS pin...\n",
+}
+
+
+def main(argv: list[str]) -> int:
+    state = Path(os.environ["FAKE_ESPTOOL_STATE"])
+    with (state / "calls.jsonl").open("a") as calls:
+        calls.write(json.dumps(argv) + "\n")
+    command = next((arg for arg in argv if arg in _SUCCESS), None)
+    if command is None:
+        sys.stdout.write("fake esptool: no known subcommand\n")
+        return 2
+    replay = state / "replay.json"
+    scripted = json.loads(replay.read_text()) if replay.exists() else {}
+    port = argv[argv.index("--port") + 1] if "--port" in argv else "?"
+    code, output = scripted.get(command, [0, _SUCCESS[command]])
+    sys.stdout.write(str(output).format(port=port))
+    return int(code)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -22,14 +22,37 @@ async def test_arduino_schemas_are_closed_and_workspace_is_not_caller_selected()
         "arduino_probe": set(),
         "arduino_prepare": {"dry_run"},
         "arduino_compile": {"sketch", "fqbn", "dry_run"},
-        "arduino_upload": {"sketch", "fqbn", "build_id", "device_ref", "dry_run"},
+        "arduino_upload": {
+            "sketch",
+            "fqbn",
+            "build_id",
+            "device_ref",
+            "dry_run",
+            "ownership_token",
+        },
+        "arduino_read_chip": {"sketch", "fqbn", "device_ref", "dry_run"},
     }
     for name, properties in expected.items():
         schema = tools[name].inputSchema
         assert set(schema.get("properties", {})) == properties
         assert schema["additionalProperties"] is False
     assert set(tools["arduino_compile"].inputSchema["required"]) == {"sketch", "fqbn"}
-    assert tools["arduino_compile"].inputSchema["properties"]["fqbn"]["const"] == "arduino:avr:uno"
+    assert set(tools["arduino_read_chip"].inputSchema["required"]) == {
+        "sketch",
+        "fqbn",
+        "device_ref",
+    }
+    assert "arduino_read_chip" in server.STREAMING_TOOLS
+    for name in ("arduino_compile", "arduino_upload", "arduino_read_chip"):
+        fqbn = tools[name].inputSchema["properties"]["fqbn"]
+        assert fqbn["type"] == "string" and "const" not in fqbn
+        assert fqbn["enum"] == [
+            "arduino:avr:uno",
+            "arduino:avr:nano:cpu=atmega328",
+            "arduino:avr:nano:cpu=atmega328old",
+        ]
+        for profile in fqbn["enum"]:
+            assert profile in tools[name].description
     assert tools["arduino_prepare"].inputSchema["properties"]["dry_run"]["default"] is False
 
 
@@ -109,6 +132,45 @@ def test_arduino_execution_requires_complete_approval_and_error_filing() -> None
         assert supports_dry_run(f"code.{name}")
     assert tools["arduino_probe"]["requires_confirmation"] is False
     assert tools["arduino_probe"]["timeout_seconds"] == 15
+    # The chip read's internal deadline is 300 s; the cloud bound adds the cleanup margin.
+    read_chip = tools["arduino_read_chip"]
+    assert read_chip["requires_confirmation"] is True and read_chip["files_errors"] is True
+    assert read_chip["timeout_seconds"] == 330
+
+
+async def test_read_chip_transport_binds_workspace_and_takes_no_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    def read_chip(root: Any, **args: Any) -> dict[str, Any]:
+        calls.append((root, args))
+        return {"ok": True, "device_state": "unchanged", "match": None}
+
+    monkeypatch.setattr(server.arduino_chip, "arduino_read_chip", read_chip)
+    args = {"sketch": "Sensor", "fqbn": "arduino:avr:uno", "device_ref": "usb:port-1-2"}
+    _, result = await server.build_server().call_tool("arduino_read_chip", args)
+    assert result == {"ok": True, "device_state": "unchanged", "match": None}
+    assert calls == [(tmp_path, {**args, "dry_run": False})]
+    for refused in (
+        {"port": "/dev/ttyUSB0"},
+        {"ownership_token": "f" * 32},
+        {"dry_run": "true"},
+        {"fqbn": "arduino:avr:mega"},
+    ):
+        with pytest.raises(ToolError):
+            await server.build_server().call_tool("arduino_read_chip", {**args, **refused})
+    assert len(calls) == 1
+    monkeypatch.setattr(
+        server.arduino_chip,
+        "arduino_read_chip",
+        lambda root, **kw: (_ for _ in ()).throw(
+            server.arduino_toolchain.ArduinoError("device_busy")
+        ),
+    )
+    with pytest.raises(ToolError, match="device_busy"):
+        await server.build_server().call_tool("arduino_read_chip", args)
 
 
 async def test_upload_transport_binds_workspace_and_retains_device_state(
@@ -131,10 +193,26 @@ async def test_upload_transport_binds_workspace_and_retains_device_state(
     }
     _, result = await server.build_server().call_tool("arduino_upload", args)
     assert result["device_state"] == "unknown"
-    assert calls == [(tmp_path, {**args, "dry_run": False})]
-    with pytest.raises(ToolError):
-        await server.build_server().call_tool("arduino_upload", {**args, "port": "/dev/ttyUSB0"})
+    assert calls == [(tmp_path, {**args, "dry_run": False, "ownership_token": None})]
+    token = "0123456789abcdef" * 2
+    for refused in (
+        {"port": "/dev/ttyUSB0"},
+        {"ownership_token": token[:31]},
+        {"ownership_token": "g" * 32},
+        {"ownership_token": token.upper()},
+        {"ownership_token": 7},
+    ):
+        with pytest.raises(ToolError) as refusal:
+            await server.build_server().call_tool("arduino_upload", {**args, **refused})
+        assert token[:31] not in str(refusal.value).lower()
     assert len(calls) == 1
+    await server.build_server().call_tool(
+        "arduino_upload", {**args, "dry_run": True, "ownership_token": token}
+    )
+    assert calls[1] == (tmp_path, {**args, "dry_run": True, "ownership_token": token})
+    tools = {tool.name: tool for tool in await server.build_server().list_tools()}
+    description = tools["arduino_upload"].description or ""
+    assert "ownership_token" in description and "currently unavailable" not in description
 
 
 async def test_artifact_summary_survives_actual_model_containment(
@@ -220,3 +298,10 @@ async def test_unrenderable_artifact_summary_is_refused_at_transport(
         await server.build_server().call_tool(
             "arduino_compile", {"sketch": "Blink", "fqbn": "arduino:avr:uno"}
         )
+
+
+def test_read_chip_docstring_says_when_the_working_copy_is_compared() -> None:
+    # arduino_chip.chip_candidates lists it only when no listed commit has its content.
+    doc = " ".join((server.tool_arduino_read_chip.__doc__ or "").split())
+    assert "differs from HEAD" not in doc
+    assert "working copy when no listed commit has its content" in doc

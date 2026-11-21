@@ -70,6 +70,26 @@ regexes = [
   # merge of main moved it (341 → 378 → 384), re-attributing the hit to each
   # merge commit — a value rule covers all of them.
   '''token=abcdef0123456789abcdef''',
+  # SOLUSDEV-326: the made-up ownership token in the code fork's upload tests
+  # (integrations/mcp/code/tests/test_arduino_upload.py and
+  # test_code_arduino_registration.py, since 05a55459): a counting hex sequence
+  # doubled, standing in for the API-issued single-use token. Never a credential.
+  '''(?i)token = "0123456789abcdef" \* 2''',
+  # SOLUSDEV-326: the made-up secrets in the redactor's own tests
+  # (packages/api/tests/test_untrusted.py, test_untrusted_gaps.py, test_thinking.py,
+  # test_hardware_host_reads.py), each the input the redactor is proven to mask. Pinned by the
+  # test code around the literal (an f-string field, a `+ _PEM_BODY` join, the `_PEM =` and
+  # fixture assignments), so the same shape anywhere else is still caught. Surfaced by the
+  # merge-request scan of 2026-11-21 (54 hits across 12 commits).
+  '''curl -u bob:abc http://x''',
+  '''curl -u bob:\{_SECRET_VALUE\} http://robot\.local''',
+  '''(?:-u|--user=) ?admin:s3cr3tpw https://h\.example/x''',
+  '''(?:-u|--user=) ?admin:hunter2x https://h/x''',
+  '''curl -u admin:\{secret\} https://h/x''',
+  '''"-----BEGIN (?:OPENSSH|EC) PRIVATE KEY-----\\n" \+ _PEM_BODY''',
+  '''\{"k": "-----BEGIN RSA PRIVATE KEY-----\\\\n''',
+  '''_PEM = "-----BEGIN PRIVATE KEY-----\\\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\\\\n-----END PRIVATE KEY-----"''',
+  '''token=abcdef0123456789xyz''',
 ]
 
 # You can also pin the exact findings by fingerprint (most surgical):

@@ -1,18 +1,21 @@
-// The robot sidebar (SOLUSDEV-250 P4): everything the robot card and the delete modal
-// used to offer, plus what the graph snapshot and the per-robot reads can prove —
-// the parts the robot `contains` directly (SOLUSDEV-326), connection from active real bench
-// sessions, pending suggestions, provenance tags only when the config carries them.
+// The robot side panel (SOLUSDEV-326 P4, Design B1): the head (name, chips, facts), then only
+// the sections the snapshot and the per-robot reads can fill: Parts, Config, Calibration,
+// Live Bench, In this workspace, Pending suggestions, and the two-step delete last.
 import { beforeEach, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import * as api from '../../../lib/api/physicalRobots'
 import * as hardwareApi from '../../../lib/api/hardware'
+import * as topologyApi from '../../../lib/api/hardwareTopology'
 import * as resources from '../../../lib/api/resources'
 import type { Entity, Relation } from '../../../lib/api/resources'
 import { ApiError } from '../../../lib/api/envelope.types'
 import { useAuthStore } from '../../../store/authStore'
 import { useSettingsStore } from '../../../store/settingsStore'
 import { useWorkspaceStore } from '../../../store/workspaceStore'
+import { useDeviceStore } from '../../hardware/deviceStore'
+import { useSolSidebarStore } from '../../sol/sidebar/solSidebarStore'
+import { useSolChat, type SolChat } from '../../sol/useSolChat'
 import { usePhysicalRobots } from '../robots/usePhysicalRobots'
 
 vi.mock('../../../lib/api/physicalRobots', () => ({
@@ -26,12 +29,21 @@ vi.mock('../../../lib/api/hardware', async (importOriginal) => ({
   acceptHardwareSuggestion: vi.fn(),
   rejectHardwareSuggestion: vi.fn(),
   getHardwareConfig: vi.fn(),
-  getEntityHardwareConfig: vi.fn()
+  getEntityHardwareConfig: vi.fn(),
+  setInGraph: vi.fn()
 }))
+vi.mock('../../../lib/api/hardwareTopology', () => ({ readHardwareTopology: vi.fn() }))
 vi.mock('../../../lib/api/resources', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../lib/api/resources')>()),
   listBenchSessions: vi.fn()
 }))
+vi.mock('../hardware/HardwareConfigPanel', () => ({
+  HardwareConfigPanel: (p: { entityId: string }) => (
+    <section aria-label="Entity hardware configuration" data-entity={p.entityId} />
+  )
+}))
+vi.mock('../../sol/useSolChat', () => ({ useSolChat: vi.fn() }))
+vi.mock('../../sol/sidebar/sidebarEvents', () => ({ reportSidebarToggled: vi.fn() }))
 
 const robot: Entity = {
   id: 'robot-1',
@@ -58,7 +70,8 @@ const imu: Entity = {
   name: 'Wrist IMU',
   type: 'sensor',
   domain: 'electrical',
-  source_key: 'usb:abc/1'
+  source_key: 'usb:abc/1',
+  properties: { model: 'BNO055' }
 }
 const motor: Entity = {
   ...robot,
@@ -66,7 +79,8 @@ const motor: Entity = {
   name: 'Drive motor',
   type: 'motor',
   domain: 'mechanical',
-  source_key: null
+  source_key: null,
+  properties: { model: 'Feetech STS3215' }
 }
 const contains = (from: Entity, to: Entity): Relation => ({
   id: `${from.id}>${to.id}`,
@@ -77,20 +91,6 @@ const contains = (from: Entity, to: Entity): Relation => ({
 // Reads are cached per snapshot array, so every test gets a fresh one (see beforeEach).
 let ENTITIES: Entity[] = []
 const RELATIONS = [contains(robot, imu), contains(robot, motor)]
-const session = (device_ref: string | null): resources.BenchSession => ({
-  id: 's1',
-  mode: 'real',
-  provider: 'robot',
-  status: 'active',
-  link: 'live' as resources.BenchSession['link'],
-  label: 'Rover',
-  created_at: '',
-  ended_at: null,
-  device: { serial_number: null, device_path: null, baud: null, device_ref },
-  device_ids: [],
-  counts: { ingested: 1, unresolved: 0 },
-  last_summary: null
-})
 const suggestion = (
   over: Partial<hardwareApi.HardwareSuggestion>
 ): hardwareApi.HardwareSuggestion => ({
@@ -107,20 +107,53 @@ const suggestion = (
   decided_at: null,
   ...over
 })
+const device = (bound_to: string): hardwareApi.DetectedDeviceOut => ({
+  transport: 'usb_serial',
+  device_ref: 'usb:abc',
+  identity: null,
+  level: 'usb' as hardwareApi.DetectedDeviceOut['level'],
+  board: null,
+  board_class: null,
+  mcu_known: false,
+  confidence: 1,
+  evidence: [],
+  ambiguous: false,
+  last_seen_path: null,
+  bound_to
+})
+const ownConfig = (
+  config: hardwareApi.EntityHardwareConfigOut['config'] = null
+): hardwareApi.EntityHardwareConfigOut => ({
+  entry_id: 'e1',
+  entity_id: robot.id,
+  version: 4,
+  config
+})
 
 const changed = vi.fn()
 const reveal = vi.fn()
+const showOnBench = vi.fn()
+const send = vi.fn()
 function Harness({
   entities = ENTITIES,
   relations = RELATIONS,
-  selected = robot.id
+  selected = robot.id,
+  bench = false
 }: {
   entities?: Entity[]
   relations?: Relation[]
   selected?: string
+  bench?: boolean
 }): React.JSX.Element {
   const projectId = useWorkspaceStore((state) => state.project?.id ?? null)
-  const robots = usePhysicalRobots(projectId, changed, reveal, entities, relations)
+  const robots = usePhysicalRobots(
+    projectId,
+    changed,
+    reveal,
+    entities,
+    relations,
+    bench ? showOnBench : undefined
+  )
   const entity = entities.find((candidate) => candidate.id === selected)
   return <>{entity && robots.renderSidebar(entity)}</>
 }
@@ -131,6 +164,20 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   })
   return { promise, resolve }
 }
+const SECTIONS = [
+  'Parts',
+  'Config',
+  'Calibration',
+  'Live Bench',
+  'In this workspace',
+  'Pending suggestions'
+]
+const READS = [
+  hardwareApi.listHardwareSuggestions,
+  hardwareApi.getHardwareConfig,
+  hardwareApi.getEntityHardwareConfig,
+  topologyApi.readHardwareTopology
+]
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -138,12 +185,15 @@ beforeEach(() => {
   useAuthStore.setState({ status: 'authenticated', user: { email: 'robot@example.invalid' } })
   useWorkspaceStore.setState({ linked: true, project: { id: 'p1', name: 'Rover' } })
   useSettingsStore.setState({ solMode: 'Guide' })
-  vi.mocked(resources.listBenchSessions).mockResolvedValue([])
+  useDeviceStore.getState().reset()
+  useSolSidebarStore.getState().reset()
+  vi.mocked(useSolChat).mockReturnValue({ send } as unknown as SolChat)
   vi.mocked(hardwareApi.listHardwareSuggestions).mockResolvedValue([])
   vi.mocked(hardwareApi.getHardwareConfig).mockRejectedValue(new ApiError(404, 'not_found', 'No'))
   vi.mocked(hardwareApi.getEntityHardwareConfig).mockRejectedValue(
     new ApiError(404, 'not_found', 'No')
   )
+  vi.mocked(topologyApi.readHardwareTopology).mockRejectedValue(new Error('down'))
   vi.mocked(api.renamePhysicalRobot).mockResolvedValue({ ...robot, name: 'Scout', version: 2 })
   vi.mocked(api.deletePhysicalRobot).mockResolvedValue({
     deleted_entity_id: robot.id,
@@ -151,58 +201,236 @@ beforeEach(() => {
   })
 })
 
-it('lists the parts the robot contains, with a count from the snapshot', async () => {
+it('heads the panel with the name, the Robot and status chips and its facts', async () => {
+  vi.mocked(topologyApi.readHardwareTopology).mockResolvedValue({
+    robot_id: robot.id,
+    roots: ['pi'],
+    nodes: [{ id: 'pi', name: 'pi', role: 'brain', brain_kind: 'onboard' }],
+    edges: []
+  })
   render(<Harness />)
   expect(screen.getByRole('heading', { name: 'Rover' })).toBeInTheDocument()
+  expect(screen.getByText('Robot')).toBeInTheDocument()
+  const chip = screen.getByText('Not connected')
+  expect(chip).toHaveAttribute('data-status', 'not_connected')
+  expect(await screen.findByText('robot · 2 parts · 1 brain')).toBeInTheDocument()
+  expect(topologyApi.readHardwareTopology).toHaveBeenCalledExactlyOnceWith('p1', robot.id)
+  act(() => useDeviceStore.setState({ projectId: 'p1', devices: [device(robot.id)] }))
+  expect(screen.getByText('Connected')).toHaveAttribute('data-status', 'connected')
+  // Another project's rows say nothing about this robot.
+  act(() => useDeviceStore.setState({ projectId: 'p2' }))
+  expect(screen.getByText('Not connected')).toBeInTheDocument()
+})
+
+it('lists each part with a status dot, its name and "<model> · <status>"', () => {
+  useDeviceStore.setState({ projectId: 'p1', devices: [device(motor.id)] })
+  render(<Harness />)
   const parts = screen.getByRole('region', { name: 'Parts' })
   expect(within(parts).getByRole('heading', { level: 3 })).toHaveTextContent('Parts · 2')
-  expect(
-    within(parts)
-      .getAllByRole('listitem')
-      .map((row) => row.getAttribute('aria-label'))
-  ).toEqual(['Wrist IMU', 'Drive motor'])
-  expect(screen.queryByText(/none yet/)).not.toBeInTheDocument()
-  await userEvent.click(screen.getByRole('button', { name: 'Reveal Wrist IMU' }))
-  expect(reveal).toHaveBeenCalledWith(imu.id)
+  const rows = within(parts).getAllByRole('listitem')
+  expect(rows.map((row) => row.textContent)).toEqual([
+    'Wrist IMUBNO055 · not connected',
+    'Drive motorFeetech STS3215 · connected'
+  ])
+  expect(rows[0].querySelector('.hw-dot-not_connected')).not.toBeNull()
+  expect(rows[1].querySelector('.hw-dot-connected')).not.toBeNull()
+  // Rows are plain: no reveal buttons, no provenance tags.
+  expect(within(parts).queryByRole('button')).toBeNull()
 })
 
-it('says honestly when the robot contains nothing yet', () => {
+it('renders no section it has no data for', async () => {
+  vi.mocked(hardwareApi.listHardwareSuggestions).mockRejectedValue(new Error('down'))
   render(<Harness entities={[robot]} relations={[]} />)
-  const parts = screen.getByRole('region', { name: 'Parts' })
-  expect(within(parts).getByRole('heading', { level: 3 })).toHaveTextContent('Parts · 0')
-  expect(within(parts).getByText('none yet — assign hardware from Add')).toBeInTheDocument()
+  await waitFor(() => expect(topologyApi.readHardwareTopology).toHaveBeenCalledOnce())
+  await act(async () => {})
+  for (const name of SECTIONS) expect(screen.queryByRole('region', { name })).toBeNull()
+  expect(screen.getByText('robot · 0 parts')).toBeInTheDocument()
+  expect(screen.queryByText(/No pending suggestions/)).toBeNull()
 })
 
-it('reports streaming when an active real session matches a part device ref', async () => {
-  vi.mocked(resources.listBenchSessions).mockResolvedValue([session('usb:abc')])
+it('names the .solus entry and its version, and Open shows its editor for this robot', async () => {
+  vi.mocked(hardwareApi.getEntityHardwareConfig).mockResolvedValue(ownConfig())
   render(<Harness />)
-  expect(await screen.findByText('Connected · session open')).toBeInTheDocument()
-  expect(resources.listBenchSessions).toHaveBeenCalledExactlyOnceWith('p1', {
-    status: 'active',
-    mode: 'real'
-  })
+  const config = await screen.findByRole('region', { name: 'Config' })
+  expect(
+    within(config).getByText('.solus / environment / hardware · version 4')
+  ).toBeInTheDocument()
+  const note = 'Identity, bus map, channels, limits. Each value says who set it.'
+  expect(within(config).getByText(note)).toBeInTheDocument()
+  act(() => useSettingsStore.setState({ solMode: 'Expert' }))
+  expect(within(config).queryByText(note)).toBeNull()
+  expect(screen.queryByRole('region', { name: 'Entity hardware configuration' })).toBeNull()
+  await userEvent.click(within(config).getByRole('button', { name: 'Open' }))
+  expect(screen.getByRole('region', { name: 'Entity hardware configuration' })).toHaveAttribute(
+    'data-entity',
+    robot.id
+  )
+  await userEvent.click(within(config).getByRole('button', { name: 'Close' }))
+  expect(screen.queryByRole('region', { name: 'Entity hardware configuration' })).toBeNull()
 })
 
-it('reports not connected when no session matches, tolerating null source keys', async () => {
-  vi.mocked(resources.listBenchSessions).mockResolvedValue([session('usb:other'), session(null)])
-  render(<Harness />)
-  expect(await screen.findByText('Not connected')).toBeInTheDocument()
-})
-
-it('says unknown when the sessions read fails, and offline without asking', async () => {
-  vi.mocked(resources.listBenchSessions).mockRejectedValue(new Error('down'))
+it('keeps an open Config editor open while the graph snapshot refreshes', async () => {
+  vi.mocked(hardwareApi.getEntityHardwareConfig).mockResolvedValue(ownConfig())
   const view = render(<Harness />)
-  expect(await screen.findByText('Unknown (offline)')).toBeInTheDocument()
-  view.unmount()
-  vi.mocked(resources.listBenchSessions).mockClear()
-  vi.mocked(hardwareApi.listHardwareSuggestions).mockClear()
-  useAuthStore.setState({ status: 'unauthenticated', user: null })
+  const config = await screen.findByRole('region', { name: 'Config' })
+  await userEvent.click(within(config).getByRole('button', { name: 'Open' }))
+  const editor = screen.getByRole('region', { name: 'Entity hardware configuration' })
+  view.rerender(<Harness entities={[...ENTITIES]} />)
+  expect(screen.getByRole('region', { name: 'Entity hardware configuration' })).toBe(editor)
+  await waitFor(() => expect(hardwareApi.getEntityHardwareConfig).toHaveBeenCalledTimes(2))
+  expect(screen.getByRole('region', { name: 'Entity hardware configuration' })).toBe(editor)
+  expect(
+    within(screen.getByRole('region', { name: 'Config' })).getByRole('button', { name: 'Close' })
+  ).toBeInTheDocument()
+})
+
+it('shows no Config section for a robot with no .solus entry yet', async () => {
+  vi.mocked(hardwareApi.getEntityHardwareConfig).mockResolvedValue({
+    ...ownConfig(),
+    entry_id: null
+  })
   render(<Harness />)
-  expect(screen.getByText('Unknown (offline)')).toBeInTheDocument()
-  expect(resources.listBenchSessions).not.toHaveBeenCalled()
-  expect(hardwareApi.listHardwareSuggestions).not.toHaveBeenCalled()
+  await waitFor(() => expect(hardwareApi.getEntityHardwareConfig).toHaveBeenCalledOnce())
+  await act(async () => {})
+  expect(screen.queryByRole('region', { name: 'Config' })).toBeNull()
+})
+
+it('says who set the calibration, and Recalibrate asks SOL in a turn that confirms every change', async () => {
+  vi.mocked(hardwareApi.getHardwareConfig).mockResolvedValue({
+    entry_id: 'entry',
+    robot_entity_id: robot.id,
+    config: {
+      schema_version: 1,
+      robot_entity_id: robot.id,
+      parts: {
+        imu: { lifecycle: 'planned', calibration: { mode: 'degrees', values: {}, owner: 'solus' } },
+        motor: { lifecycle: 'planned' }
+      },
+      provenance: {
+        'parts.imu.calibration.values.offset': { by: 'user' },
+        'parts.imu.calibration.mode': { by: 'user' },
+        'parts.imu': { by: 'sol' },
+        'parts.imu.lifecycle': { by: 'detected' },
+        'parts.motor.calibration.mode': { by: 'repo' }
+      }
+    }
+  })
+  render(<Harness />)
+  const calibration = await screen.findByRole('region', { name: 'Calibration' })
+  expect(within(calibration).getByText('Saved · set by hand, set by SOL')).toBeInTheDocument()
+  expect(hardwareApi.getHardwareConfig).toHaveBeenCalledExactlyOnceWith('p1', robot.id)
+  await userEvent.click(within(calibration).getByRole('button', { name: 'Recalibrate' }))
+  expect(useSolChat).toHaveBeenCalledWith('p1', 'hardware')
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    'Recalibrate this robot.',
+    'do',
+    [robot.id],
+    false,
+    undefined,
+    expect.any(Object)
+  )
+  // The robot rides as a mention: a name can come from an ingested file.
+  expect(JSON.stringify(send.mock.calls[0])).not.toContain('Rover')
+  expect(useSolSidebarStore.getState().open).toBe(true)
+})
+
+it('says Saved alone when no record says who calibrated, and nothing when no part is calibrated', async () => {
+  vi.mocked(hardwareApi.getHardwareConfig).mockResolvedValue({
+    entry_id: 'entry',
+    robot_entity_id: robot.id,
+    config: {
+      schema_version: 1,
+      robot_entity_id: robot.id,
+      parts: { imu: { lifecycle: 'planned', calibration: { owner: 'repo' } } }
+    }
+  })
+  const view = render(<Harness />)
+  const calibration = await screen.findByRole('region', { name: 'Calibration' })
+  expect(within(calibration).getByText('Saved')).toBeInTheDocument()
+  vi.mocked(hardwareApi.getHardwareConfig).mockResolvedValue({
+    entry_id: 'entry',
+    robot_entity_id: robot.id,
+    config: {
+      schema_version: 1,
+      robot_entity_id: robot.id,
+      parts: { imu: { lifecycle: 'planned' } }
+    }
+  })
+  view.rerender(<Harness entities={[...ENTITIES]} />)
+  await waitFor(() => expect(hardwareApi.getHardwareConfig).toHaveBeenCalledTimes(2))
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Calibration' })).toBeNull())
+})
+
+it('hands the robot to the Live Bench handler', async () => {
+  render(<Harness bench />)
+  const bench = screen.getByRole('region', { name: 'Live Bench' })
+  await userEvent.click(within(bench).getByRole('button', { name: 'Show on Live Bench' }))
+  expect(showOnBench).toHaveBeenCalledExactlyOnceWith(robot)
+})
+
+it('removes the robot from the graph and closes its panel', async () => {
+  const mine = { ...robot, properties: { onboarded_by: 'u1' } }
+  vi.mocked(hardwareApi.setInGraph).mockResolvedValue({ entity: mine, in_graph: false, updated: 1 })
+  render(<Harness entities={[mine, imu, motor]} />)
+  const section = screen.getByRole('region', { name: 'In this workspace' })
+  expect(
+    within(section).getByText('Removing it from the graph keeps it in your hardware connections.')
+  ).toBeInTheDocument()
+  await userEvent.click(within(section).getByRole('button', { name: 'Remove from graph' }))
+  expect(hardwareApi.setInGraph).toHaveBeenCalledExactlyOnceWith('p1', robot.id, false)
+  await waitFor(() => expect(changed).toHaveBeenCalledExactlyOnceWith(robot.id))
+})
+
+it('sends one removal while it is pending', () => {
+  vi.mocked(hardwareApi.setInGraph).mockReturnValue(deferred<never>().promise)
+  render(<Harness entities={[{ ...robot, properties: { onboarded_by: 'u1' } }, imu, motor]} />)
+  const button = screen.getByRole('button', { name: 'Remove from graph' })
+  fireEvent.click(button)
+  expect(button).toBeDisabled()
+  fireEvent.click(button)
+  expect(hardwareApi.setInGraph).toHaveBeenCalledOnce()
+  expect(changed).not.toHaveBeenCalled()
+})
+
+it('keeps a refused removal visible', async () => {
+  const refusal = 'Only the person who onboarded this hardware can take it out of the graph.'
+  vi.mocked(hardwareApi.setInGraph).mockRejectedValue(new ApiError(403, 'forbidden', refusal))
+  render(<Harness entities={[{ ...robot, properties: { onboarded_by: 'u2' } }, imu, motor]} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Remove from graph' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(refusal)
+  expect(changed).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Remove from graph' })).toBeEnabled()
+  expect(screen.getByRole('heading', { name: 'Rover' })).toBeInTheDocument()
+})
+
+it.each([
+  ['Port busy', 'Connection failed. Port busy'],
+  [null, 'Connection failed. Retry from the saved hardware.']
+])('shows a failed local connection with its error (%s)', (error, text) => {
+  const connection = (status: string): Entity => ({
+    ...robot,
+    properties: {
+      connection: { managed_by: 'local_runtime', attempt_id: 'a', status, session_id: null, error }
+    }
+  })
+  const view = render(<Harness entities={[connection('failed')]} relations={[]} />)
+  expect(screen.getByRole('alert')).toHaveTextContent(text)
+  // Every other connection word is the status chip's.
+  view.rerender(<Harness entities={[connection('connected')]} relations={[]} />)
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByText('Unknown, streaming')).toHaveAttribute('data-status', 'streaming')
+})
+
+it('reads nothing offline and offers no Rename, Delete or removal', async () => {
+  useAuthStore.setState({ status: 'unauthenticated', user: null })
+  render(<Harness entities={[{ ...robot, properties: { onboarded_by: 'u1' } }, imu, motor]} />)
+  await act(async () => {})
+  for (const read of READS) expect(read).not.toHaveBeenCalled()
+  expect(screen.getByRole('heading', { name: 'Rover' })).toBeInTheDocument()
+  expect(screen.getByText('robot · 2 parts')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Rename' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Delete robot…' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('region', { name: 'In this workspace' })).toBeNull()
 })
 
 it('shows only this robot’s pending suggestions with their verbatim reason; Accept and Reject decide', async () => {
@@ -218,6 +446,7 @@ it('shows only this robot’s pending suggestions with their verbatim reason; Ac
   )
   render(<Harness />)
   const row = await screen.findByRole('listitem', { name: 'usb:abc' })
+  expect(screen.getByRole('region', { name: 'Pending suggestions' })).toContainElement(row)
   expect(screen.queryByText('usb:zzz')).not.toBeInTheDocument()
   expect(within(row).getByText('Six servos answered on the bus.')).toBeInTheDocument()
   await userEvent.click(within(row).getByRole('button', { name: 'Accept' }))
@@ -236,47 +465,22 @@ it('keeps a failed decision visible', async () => {
   expect(changed).not.toHaveBeenCalled()
 })
 
-it('tags a part with its config provenance only when the wire carries one', async () => {
-  vi.mocked(hardwareApi.getHardwareConfig).mockResolvedValue({
-    entry_id: 'entry',
-    robot_entity_id: robot.id,
-    config: {
-      schema_version: 1,
-      robot_entity_id: robot.id,
-      provenance: {
-        'parts.imu.lifecycle': { by: 'detected', source: 'usb:abc' },
-        'parts.imu.calibration.mode': { by: 'repo' }
-      }
-    }
-  })
-  render(<Harness />)
-  const imuRow = await screen.findByRole('listitem', { name: 'Wrist IMU' })
-  await waitFor(() => expect(within(imuRow).getByText('detected/repo')).toBeInTheDocument())
-  expect(hardwareApi.getHardwareConfig).toHaveBeenCalledExactlyOnceWith('p1', robot.id)
-  expect(
-    within(screen.getByRole('listitem', { name: 'Drive motor' })).queryByText(/detected|repo|user/)
-  ).toBeNull()
-})
-
 // SOLUSDEV-326: any of the robot's brains known only by its USB port position earns the note
 // (a port-position binding is `port-<location>`; its device ref is `usb:port-<location>`).
 it.each([
   ['port-5-1.2.3', 'identity from the USB port — keep it in this port'],
   ['5B42134331', null]
 ])('notes a brain identified by its USB port (%s)', async (binding, note) => {
-  vi.mocked(hardwareApi.getEntityHardwareConfig).mockResolvedValue({
-    entry_id: 'entry',
-    entity_id: robot.id,
-    version: 1,
-    config: {
+  vi.mocked(hardwareApi.getEntityHardwareConfig).mockResolvedValue(
+    ownConfig({
       schema_version: 2,
       entity_id: robot.id,
       identity: [
         { kind: 'mcu', binding: { kind: 'usb_serial', binding: 'AAAA' } },
         { kind: 'mcu', binding: { kind: 'usb_serial', binding } }
       ]
-    }
-  })
+    })
+  )
   render(<Harness />)
   await waitFor(() =>
     expect(hardwareApi.getEntityHardwareConfig).toHaveBeenCalledExactlyOnceWith('p1', robot.id)
@@ -399,43 +603,20 @@ it('still shows a legacy category row’s parts and the Guide/Expert line', () =
   expect(screen.getByText('Parts assigned to this category appear inside.')).toBeInTheDocument()
   act(() => useSettingsStore.setState({ solMode: 'Expert' }))
   expect(screen.getByText('Assigned parts inside.')).toBeInTheDocument()
-  expect(resources.listBenchSessions).not.toHaveBeenCalled()
+  for (const read of READS) expect(read).not.toHaveBeenCalled()
 })
 
 it('reads once per robot and again only after the snapshot changes', async () => {
   const view = render(<Harness />)
-  await screen.findByText('Not connected')
+  await waitFor(() => expect(topologyApi.readHardwareTopology).toHaveBeenCalledOnce())
   view.rerender(<Harness selected={sensors.id} />)
   view.rerender(<Harness />)
-  await screen.findByText('Not connected')
-  expect(resources.listBenchSessions).toHaveBeenCalledOnce()
+  await act(async () => {})
+  for (const read of READS) expect(read).toHaveBeenCalledOnce()
   view.rerender(<Harness entities={[...ENTITIES]} />)
-  await waitFor(() => expect(resources.listBenchSessions).toHaveBeenCalledTimes(2))
+  await waitFor(() => {
+    for (const read of READS) expect(read).toHaveBeenCalledTimes(2)
+  })
+  // The status is the Hardware page's derivation, never a bench session.
+  expect(resources.listBenchSessions).not.toHaveBeenCalled()
 })
-
-it.each([
-  ['connecting', 'Connecting…'],
-  ['connected', 'Connected'],
-  ['failed', 'Connection failed. Retry from the saved hardware.'],
-  ['disconnected', 'Disconnected']
-])(
-  'renders managed %s state directly from the current graph without claiming packets',
-  async (status, label) => {
-    const live = {
-      ...robot,
-      properties: {
-        connection: {
-          managed_by: 'local_runtime',
-          attempt_id: 'attempt',
-          status,
-          session_id: null,
-          error: null
-        }
-      }
-    }
-    render(<Harness entities={[live]} />)
-    expect(
-      within(screen.getByRole('region', { name: 'Connection' })).getByRole('status')
-    ).toHaveTextContent(label)
-  }
-)

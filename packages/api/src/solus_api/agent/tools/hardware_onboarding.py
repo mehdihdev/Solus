@@ -58,6 +58,14 @@ from solus_api.hardware.inspections import (
     Inspection,
     inspect_device,
 )
+from solus_api.hardware.sketch_sources import SketchSources
+from solus_api.hardware.ssh_host_devices import (
+    RemoteTarget,
+    gated_host,
+    host_errors,
+    inspect_on_host,
+    on_label,
+)
 from solus_api.models import GraphEntity
 
 if TYPE_CHECKING:
@@ -88,6 +96,8 @@ _SUMMARY_TEXT: Final = 300
 _UUID: Final = {"type": "string", "format": "uuid"}
 _DEVICE_REF: Final = {"type": "string", "pattern": DEVICE_REF_PATTERN, "maxLength": 160}
 _NOTHING: Final = {"type": "object", "properties": {}, "additionalProperties": False}
+#: A robot computer's brain id from hardware.find_hosts: the device tools then ask that computer.
+_HOST_ID: Final = {**_UUID, "description": "a robot computer; omit for this computer"}
 #: A refusal's status → what the model is told it was. 409 is busy, or changed underneath.
 _CODES: Final = {
     403: ToolErrorCode.UNAUTHORIZED,
@@ -179,6 +189,8 @@ class DeviceOffer:
         ref = stored.get("device_ref") or (
             proposal.get("device_ref") if isinstance(proposal, Mapping) else None
         )
+        if "host_id" in stored or "host" in stored:
+            return None  # behind a robot computer: machine memory stays the laptop's
         well_formed = (
             isinstance(ref, str) and len(ref) <= 160 and re.fullmatch(DEVICE_REF_PATTERN, ref)
         )
@@ -202,8 +214,14 @@ class ListDevices(_HardwareRead):
         "What is plugged into this computer now, at the level actually known (no port is "
         "opened): each device's state — new, bound (to the robot or part in bound_to), "
         "dismissed (the person said Not now) or, on their own machine, gone with when it was "
-        "last seen — and the id of the person's latest inspection of it."
+        "last seen — and the id of the person's latest inspection of it. host_id (from "
+        "hardware.find_hosts) lists a robot computer's devices instead (no gone ones)."
     )
+    params = {
+        "type": "object",
+        "properties": {"host_id": _HOST_ID},
+        "additionalProperties": False,
+    }
 
     def working(self, args: dict[str, Any]) -> str:
         return "Looking at what is plugged into this computer"
@@ -213,19 +231,34 @@ class ListDevices(_HardwareRead):
         from solus_api.hardware.device_memory import annotate, device_context, this_machine
         from solus_api.hardware.host_topology import LocalHostProvider
 
-        devices = detected_devices_wire(await asyncio.to_thread(self.local.detect_devices))
-        host = await LocalHostProvider(self.local).identity()
+        remote: RemoteTarget | None = None
+        if "host_id" in args:
+            async with self.sessions() as session:
+                remote = await gated_host(
+                    session, self.project_id, self.user_id, self.local, args["host_id"]
+                )
+            with host_errors():
+                raw = await asyncio.to_thread(remote.host.detect_devices)
+            host = None
+        else:
+            raw = await asyncio.to_thread(self.local.detect_devices)
+            host = await LocalHostProvider(self.local).identity()
+        devices = detected_devices_wire(raw)
         async with self.sessions() as session:
-            machine = await this_machine(session, self.project_id, host)
+            # the gone rows and dismissals are this machine's memory: a robot computer has none
+            machine = None if remote else await this_machine(session, self.project_id, host)
             context = await device_context(session, self.project_id, devices, machine)
-        rows = [self._row(device) for device in annotate(devices, context, self.user_id)]
+        brain = remote.brain_id if remote else None
+        rows = [self._row(device, brain) for device in annotate(devices, context, self.user_id)]
         present = {row["device_ref"] for row in rows}
         rows += [row for row in self._gone(context.machine) if row["device_ref"] not in present]
         return _fitted({"devices": rows}, "devices")
 
-    def _row(self, device: Mapping[str, Any]) -> dict[str, Any]:
+    def _row(self, device: Mapping[str, Any], brain: uuid.UUID | None = None) -> dict[str, Any]:
         ref = device.get("device_ref")
-        inspection = INSPECTIONS.latest(self.project_id, self.user_id, ref) if ref else None
+        inspection = (
+            INSPECTIONS.latest(self.project_id, self.user_id, ref, host=brain) if ref else None
+        )
         return {
             "device_ref": ref,
             "headline": device.get("headline"),
@@ -319,11 +352,12 @@ class InspectDevice(DeviceOffer, _HardwareRead):
         "card names. Listening is free on a board just plugged in or a port already open; when "
         "it would restart a running board the person approves that first. A busy device is said "
         "busy, never silence. The first call after a plug-in answers what Solus heard then "
-        "(heard_s_ago); call again to listen now."
+        "(heard_s_ago); call again to listen now. host_id (from hardware.find_hosts) listens to "
+        "a device on that robot computer."
     )
     params = {
         "type": "object",
-        "properties": {"device_ref": _DEVICE_REF},
+        "properties": {"device_ref": _DEVICE_REF, "host_id": _HOST_ID},
         "required": ["device_ref"],
         "additionalProperties": False,
     }
@@ -334,13 +368,27 @@ class InspectDevice(DeviceOffer, _HardwareRead):
     #: The model schema admits no other key, so a model can never send it.
     stored_params: ClassVar[dict[str, Any]] = {
         **params,
-        "properties": {**params["properties"], "restart_approved": {"const": True}},
+        "properties": {
+            **params["properties"],
+            "restart_approved": {"const": True},
+            "on": {"type": "string", "maxLength": 120},
+        },
         "required": ["device_ref", "restart_approved"],
     }
 
-    def stored_args(self, args: dict[str, Any]) -> dict[str, Any]:
-        """Runs only for a call that parks: the restart card is what this call's approval is."""
-        return {**args, "restart_approved": True}
+    #: The member's workspace sketches, read through their companion (P5-T11); None without one.
+    sketches: SketchSources | None = None
+
+    async def stored_args(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Runs only for a call that parks: the restart card is what this call's approval is.
+        On a robot computer the card says which, from Solus's own record: a computer the person
+        may not use parks nothing."""
+        stored = {**args, "restart_approved": True}
+        if "host_id" in args:
+            async with self.sessions() as session:
+                who = (self.project_id, self.user_id, self.local)
+                stored["on"] = await on_label(session, *who, args["host_id"])
+        return stored
 
     def _fresh(self, args: dict[str, Any], *, take: bool = False) -> Inspection | None:
         """What the device's plug-in heard for this member moments ago (`hardware/plug_in.py`),
@@ -356,17 +404,31 @@ class InspectDevice(DeviceOffer, _HardwareRead):
 
     async def needs_confirmation(self, args: dict[str, Any]) -> bool:
         """Card the listen only when opening the port would restart a running board."""
+        ref = str(args.get("device_ref"))
+        if "host_id" in args:  # the robot computer's own ports
+            return bool(await self._remote_restarts(args["host_id"], ref))
         if self._fresh(args) is not None:
             return False  # no port is opened
-        ref = str(args.get("device_ref"))
         return bool(await asyncio.to_thread(self.local.listen_restarts, ref))
+
+    async def _remote_restarts(self, host_id: object, ref: str) -> bool:
+        try:
+            async with self.sessions() as session:
+                remote = await gated_host(
+                    session, self.project_id, self.user_id, self.local, host_id
+                )
+            with host_errors():
+                return await asyncio.to_thread(remote.host.listen_restarts, ref)
+        except ToolException:
+            return False  # no card for an unusable computer: invoke says why, in a fixed sentence
 
     def card(self, stored_args: dict[str, Any]) -> Card:
         ref = chip(stored_args["device_ref"], 140)  # the device's own serial: one chip
+        where = f" on {stored_args['on']}" if "on" in stored_args else ""
         return Card(
             kind="approval",
             title="Approve: restart the board to listen",
-            body=f"This restarts the board to listen to it: {ref}.",
+            body=f"This restarts the board to listen to it{where}: {ref}.",
             more=(
                 "Opening a running board's port resets it, so its program starts over; "
                 "listening itself changes nothing."
@@ -383,32 +445,43 @@ class InspectDevice(DeviceOffer, _HardwareRead):
         return f"Listening to {chip(ref, 140) if admitted else 'the device'}"
 
     async def invoke(self, args: dict[str, Any]) -> dict[str, Any]:
+        if "host_id" in args:  # no session is held across the robot computer
+            found = await inspect_on_host(
+                self.sessions, self.local, self.project_id, self.user_id, args, self.sketches
+            )
+            return _inspection_summary(found)
         if (fresh := self._fresh(args, take=True)) is not None:
             # Said as heard earlier, never as a listen made now.
             return {**_inspection_summary(fresh), "heard_s_ago": INSPECTIONS.age_s(fresh)}
         ref = str(args["device_ref"])
-        # The gate may have passed this call on a plug-in's inspection that another turn spent
-        # (or that aged out) since: a restart is never the fallback for a card nobody saw.
-        if args.get("restart_approved") is not True and await asyncio.to_thread(
-            self.local.listen_restarts, ref
-        ):
-            raise ToolException(
-                "Listening now restarts the board; call hardware.inspect_device again so the "
-                "person can approve it.",
-                code=ToolErrorCode.UNAUTHORIZED,
-                retryable=True,
-            )
         async with self.sessions() as session:
-            try:
-                inspection = await inspect_device(
-                    session,
-                    self.local,
-                    project_id=self.project_id,
-                    user_id=self.user_id,
-                    device_ref=ref,
-                )
-            except APIError as exc:
-                raise _tool_refusal(exc) from None
+            # Read first: the sketch reads take seconds, and "just plugged in" is a clock.
+            extra = await self.sketches(session) if self.sketches is not None else []
+            with host_errors():
+                # The last step before the listen. The gate may have passed this call on a
+                # plug-in's inspection that another turn spent (or that aged out) since, or on a
+                # board that was still fresh: a restart is never the fallback for a card nobody
+                # saw.
+                if args.get("restart_approved") is not True and await asyncio.to_thread(
+                    self.local.listen_restarts, ref
+                ):
+                    raise ToolException(
+                        "Listening now restarts the board; call hardware.inspect_device again so "
+                        "the person can approve it.",
+                        code=ToolErrorCode.UNAUTHORIZED,
+                        retryable=True,
+                    )
+                try:
+                    inspection = await inspect_device(
+                        session,
+                        self.local,
+                        project_id=self.project_id,
+                        user_id=self.user_id,
+                        device_ref=ref,
+                        extra_sources=extra,
+                    )
+                except APIError as exc:
+                    raise _tool_refusal(exc) from None
             await session.commit()
         return _inspection_summary(inspection)
 
@@ -695,11 +768,16 @@ def register_hardware_tools(
     user_id: uuid.UUID,
     local: Any,
     hub: LiveHub | None = None,
+    sketches: SketchSources | None = None,
 ) -> None:
     """The hardware reads, as `user_id` in `project_id`, over this API's local runner; with the
-    app's `hub` to publish through, the card tools too (P2-T5, `hardware_cards`)."""
+    app's `hub` to publish through, the card tools too (P2-T5, `hardware_cards`). `sketches`
+    reads the member's workspace sketches for `inspect_device` (P5-T11)."""
     for read in _READS:
-        registry.register(read(sessions, project_id, user_id, local))
+        tool = read(sessions, project_id, user_id, local)
+        if isinstance(tool, InspectDevice):
+            tool.sketches = sketches
+        registry.register(tool)
     if hub is not None:
         from solus_api.agent.tools.hardware_cards import register_hardware_cards
 

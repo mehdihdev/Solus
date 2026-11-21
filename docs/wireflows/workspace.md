@@ -8,12 +8,12 @@ This reconciles the incoming navigator/sidebar flow with independent hardware co
 and the current SOL window. Completion evidence is recorded separately from this wireflow.
 
 ```
-| rail | [+ Add] [Graph › parent]  N NODES INSIDE · ESC…   [?] | panel (380px, on selection) |
+| rail | [+ Add] [Graph › parent]  N NODES INSIDE · ESC…   [?] | panel (400px, on selection) |
 |      |                                                       | ● KICAD · PCB            ✕ |
 |      |   cluster cards (header strip · child chips · footer)  | Main board rev B            |
 |      |   dashed cross-links           .solus (center)         | AUTHORED BY / LAST EDITED*  |
 |      |                                                       | body A (.solus) / B (conns) |
-|      |                                                       | / robot tools               |
+|      |                                                       | / robot panel               |
 |      | real graph counts · saving status  Previous / Next     | footer: actions             |
 |      |                                        [− 100% + Fit] |                             |
 ```
@@ -24,13 +24,16 @@ arrow when deeper than root) and a mono level stat (`N ROOTS · M NODES · DOUBL
 IN` at the root, `N NODES INSIDE · ESC TO ZOOM OUT` deeper). Help `?` (top-right) keeps its
 popover with the navigation instructions, the current trail and **Project overview**. A zoom
 pill sits bottom-right (`−` · `NN%` resets to 100% · `+` · `Fit`; camera only, 50–200%). The
-side panel (380px) exists only for a selection; its ✕ and Escape close it (the neighbourhood
-cache stays warm), and a second Escape goes up one level. Dialogs and editors consume Escape
+side panel (400px) exists only for a selection; its ✕ and Escape close it (the neighbourhood
+cache stays warm), and a second Escape goes up one level. Under a 900 px window the panel is a
+full-height sheet over the canvas, closed with its ✕. Dialogs and editors consume Escape
 before the canvas does. Every panel has the same chrome — the node's domain dot, a mono label
 (`SOURCE · ONSHAPE` for an account anchor, `<source type or domain> · <type>` otherwise), the
 name, and `AUTHORED BY` / `LAST EDITED` only when the record carries them (`.solus` entries:
 SOL authorship and `updated_at`; nothing is invented) — then a body by type: physical robot —
-rename, its parts (`PARTS · N`), connection, pending suggestions, delete; `.solus`
+its name (Rename), the chips Robot and its status, `robot · N parts · M brains`, then Parts · N,
+Config, Calibration, Live Bench, In this workspace, Pending suggestions (only when any) and
+Delete robot; a section with no data is not rendered (§Physical Robot); `.solus`
 root/section/entry — `CONTENT OVERVIEW`, `NODES UNDERNEATH` / `CONTENTS`, the composer, and a
 footer of **Add / Edit · Upload · Ask SOL**; any other entity — **CONNECTIONS · N** (one card per
 neighbourhood edge: the other node, the relation, the edge sentence, and a status pill
@@ -83,6 +86,13 @@ level has more than 24 cards). Holding the pointer on the canvas background and 
 Section cards show their count only; adding lives in the side panel footer and the right-click
 menu. No fabricated proposals or metadata.
 
+A card's title row carries at most one badge, right of the name (Design B5, SOLUSDEV-326):
+`source changed` (written by the Live Bench branch), else `brain` (a hardware brain), else
+`live` (telemetry from it in the last 15 s; a robot is live while one of its parts is). The
+finding count stays beside the name. A robot in the graph is a robot card: its meta line
+`robot · N parts · <status>` (the parts it contains; the status the Hardware page derives)
+stands in for the child chips.
+
 Enter `.solus` to see five section nodes: Hardware configs, Project details,
 Error logging, Documentation, Code environment. Right-click any section gives
 exactly **Import files…**, **Ask SOL to find…**, **Type it**. Reuse the W1 action
@@ -133,17 +143,69 @@ A robot comes to exist through hardware onboarding with SOL (`hardware-onboardin
 workspace itself asks nothing about a plugged-in device: there is no canvas-edge device rail, no
 detected-device card and no Add › Hardware form (removed in SOLUSDEV-326). A name saves context;
 connection and actual streaming require separate verified configuration and packet evidence.
-Existing BOM sourcing is independent. A robot's name is editable inline in the robot's sidebar, where rename, delete,
-pending suggestions and connection status live. The sidebar lists no unassigned parts and has no
-Attach (removed in SOLUSDEV-326 P3): a manual part no robot holds is on the Hardware page under
-"Not on a robot", and attaching one to a robot is SOL's. Multiple robots coexist
-with independent names and containment.
-Enter a robot to see its parts: the robot contains them directly (SOLUSDEV-326), listed
-under one `Parts · N` heading; a robot with none shows an honest empty state. There are no
-category groups (a legacy category row, if one is ever shown, still lists what it contains).
-Every configured subject owns an independent v2 CONFIG; robot
+Existing BOM sourcing is independent. Multiple robots coexist with independent names and
+containment. A robot contains its parts directly (SOLUSDEV-326). There is no category filter and
+there are no category groups: a legacy category row, if one is ever shown, draws as an ordinary
+card holding its parts. Every configured subject owns an independent v2 CONFIG; robot
 and controller connection fields refer to current part configs through the runtime adapter.
 Absent config remains absent until an explicit save; selecting it never creates database rows.
+
+### The robot as wired (SOLUSDEV-326 P4, Design B1)
+
+Opening a robot (double-click, wheel, keyboard, its card footer) shows it as wired, drawn from
+its topology in four columns: robot → brains → endpoints and buses → parts. A legend line reads
+`<robot>, as wired`; the breadcrumb, Escape, wheel-out, drag-pan and zoom `−` / `+` work as on
+any level, and Fit does nothing here.
+
+- **Columns.** A brain with no brain above it is a brain. A brain behind another brain, and a
+  bus on a brain that carries only parts, sit in the endpoints-and-buses column. A bus that leads
+  to a brain, or belongs to an endpoint, is not drawn and its lines pass through. An unwired part
+  hangs off the robot.
+- **Lines.** Every parent gets a line: a part on two brains gets a line from each, and a part on
+  a bus that also feeds a brain connects straight from the brain.
+- **Nodes.** Each shows its name and one line: the robot's `robot · N parts · <status>`; a brain's
+  kind and channel (`host brain · USB`); a bus's `bus on <parent>`; a part's model and address. A
+  part streaming now carries a `live` chip. Names are the topology's own (an endpoint may read as
+  a device ref such as `usb:5B42134331`).
+- **Design nodes it links to.** Below the diagram, one card per CAD, code or schematic node
+  linked to the robot or one of its nodes, as
+  `<CAD|code|schematic> · <relation> · <part | N parts>`. The heading is absent when there are
+  none.
+- **Guide mode** adds the footnote "Taken from what was onboarded. A part on two brains gets a
+  line from each."
+
+Click selects a node and opens its panel. Double-click (or →) a brain or bus to see its card
+level, with its evidence, protocol and software details. ⌘K and reveals of a part still open its
+bus's card level. A robot whose topology has nothing mapped keeps its ordinary card level.
+
+### The robot panel
+
+Selecting a robot opens its panel. A section with no data is not rendered.
+
+1. **Head.** The name, **Rename** (inline), the chips `Robot` and its status, and
+   `robot · N parts · M brains` (M counts the brains column; absent until the topology is read).
+   A brain known only by its USB port adds "identity from the USB port — keep it in this port". A
+   failed local connection shows "Connection failed." with its error.
+2. **Parts · N.** One row per part: a status dot, its name, and what it is · its status.
+3. **Config.** `.solus / environment / hardware · version N` and **Open**, which shows the
+   hardware config editor inline (**Close** hides it). Guide mode adds "Identity, bus map,
+   channels, limits. Each value says who set it."
+4. **Calibration** (only when a part is calibrated). `Saved · <who>`, where who is a role (set by
+   hand, set by SOL, from the repo, from the library, detected), never a person and never a time.
+   **Recalibrate** sends "Recalibrate this robot." with the robot as a mention, in a turn that
+   confirms every change, and opens the SOL sidebar.
+5. **Live Bench.** **Show on Live Bench** opens Live Bench with the robot as the shared focus
+   (until the Live Bench branch replaces it).
+6. **In this workspace** (only for a robot that records who onboarded it). "Removing it from the
+   graph keeps it in your hardware connections." and **Remove from graph**, which takes the robot
+   and its parts back to its onboarder's hardware connections and closes the panel and the
+   robot's level. When someone else presses it, the server's refusal is shown as written.
+7. **Pending suggestions** (only when there are some), each with Accept and Reject.
+8. **Delete robot**, two-step, last.
+
+The panel lists no unassigned parts and has no Attach (removed in SOLUSDEV-326 P3): a manual part
+no robot holds is on the Hardware page under "Not on a robot", and attaching one to a robot is
+SOL's.
 
 **Not in the graph yet (SOLUSDEV-326).** Hardware onboarded with SOL can stay in its
 onboarder's hardware until they add it. Until then it has no card on the canvas, even for the
@@ -160,8 +222,7 @@ its parts are retained. After confirmation its manual parts are listed on the Ha
 under "Not on a robot"; a connector's part stays under its document. Deletion disables obsolete device bindings and
 cancels pending connection attempts; a new robot may claim the released device. No part or unrelated cross-domain link
 is silently deleted; no inferred fingerprint link is automatically accepted.
-Deleting a
-robot clears any selected (legacy) category that was removed. A surviving selected part follows
+A surviving selected part follows
 its remaining containment path. An authenticated project remains writable independently
 of the legacy onboarding completion flag, subject to server role checks.
 
@@ -180,11 +241,10 @@ that project access needs checking. Reconnection refreshes Solus graph data, nev
 
 ## Sidebar, connection and SOL
 
-Robot/sidebar connection state shows **Connecting…** immediately after confirmation returns;
-existing `graph.changed` events reveal connected, failed or disconnected state. Failure remains
-on the saved node and retry uses that node's identity. A session UUID is not receiving-data
-proof. Serial-less device cards and sidebar both say “no serial number — identity is tied to
-this USB port; keep it plugged in here”.
+The robot panel's chip shows the Hardware page's derived status (Connected, Not connected, Last
+seen …, Identifying, Unknown, streaming). A failed local connection shows its error. Live means
+telemetry seen in the last 15 s, never a session id. A brain with no serial number is known by
+its USB port, and the panel says “identity from the USB port — keep it in this port”.
 
 **Ask SOL about this node** (the panel's accent footer action) pins the selected real entity to
 the project's active chat (`solus_sol_pinned_v1`, client-side) and opens the SOL page with the

@@ -226,7 +226,8 @@ async def load(
 
 
 async def robot_runs(session: AsyncSession, project_id: UUID, robot_id: UUID) -> list[GraphEntity]:
-    """The robot's run records and the `.solus` documents its finished runs were filed as: what
+    """The robot's run records and every `.solus` document filed from a manifest they name (the
+    checkpoint or the saved one: the artifacts `owner_attrs` stamps a filing from): what
     Add/Remove from graph moves with the robot (SOLUSDEV-326). A record is read under its row
     lock, since a checkpoint rewrites it whole."""
     runs = list(
@@ -243,7 +244,11 @@ async def robot_runs(session: AsyncSession, project_id: UUID, robot_id: UUID) ->
             .execution_options(populate_existing=True)
         )
     )
-    filed = [run.attrs["summary"].get("artifact_id") for run in runs]
+    filed = [
+        artifact
+        for run in runs
+        for artifact in (run.attrs.get("checkpoint_id"), run.attrs["summary"].get("artifact_id"))
+    ]
     documents = await session.scalars(
         select(GraphEntity)
         .join(SolusEntry, SolusEntry.entity_id == GraphEntity.id)

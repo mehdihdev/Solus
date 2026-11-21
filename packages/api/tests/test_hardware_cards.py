@@ -27,14 +27,14 @@ from solus_api.agent.cards import authored_card, working_line
 from solus_api.agent.command_auto import AUTO_TOOLS
 from solus_api.agent.command_gate import COMMAND_TOOLS
 from solus_api.agent.confirmations import ParkedCall, decide_confirmation, request_confirmation
-from solus_api.agent.dynamic_gate import registered_tool
+from solus_api.agent.dynamic_gate import needs_card, registered_tool
 from solus_api.agent.execution_policy import (
     _BRIDGE_SCHEMAS,
     _ONSHAPE,
     BuildExecutionPolicy,
     register_owned_routine,
 )
-from solus_api.agent.modes import DIRECT_WRITE_TOOLS, ActionMode
+from solus_api.agent.modes import DIRECT_WRITE_TOOLS, ActionMode, build_mode_dispatch
 from solus_api.agent.runtime import build_sol_registry
 from solus_api.agent.tools.hardware_cards import (
     ADD_CONNECTION,
@@ -45,6 +45,8 @@ from solus_api.agent.tools.hardware_cards import (
     LINK_PART,
     SET_IN_GRAPH,
 )
+from solus_api.agent.tools.hardware_host_cards import CONNECT_HOST, HOST_CARDS
+from solus_api.agent.tools.hardware_hosts import HOST_READS
 from solus_api.agent.tools.hardware_onboarding import (
     INSPECT_DEVICE,
     LIST_PARTS,
@@ -281,8 +283,16 @@ async def _robots(db: AsyncSession, project: uuid.UUID) -> int:
 
 # ---------------------------------------------------------------------------- registration
 
+HOST_SENTENCE = (
+    "A robot computer is reached over SSH: hardware.find_hosts connects to nothing; contacting "
+    "a name only you gave, trusting a new host key, installing the agent, allowing a folder, "
+    "writing a file and restarting a service each park a card; reading a found computer's host "
+    "key, connecting to one already connected, and its survey and code reads (which record on its "
+    "robot) do not."
+)
 
-def test_the_card_tools_register_gated_beside_the_reads_with_the_apps_hub() -> None:
+
+async def test_the_card_tools_register_gated_beside_the_reads_with_the_apps_hub() -> None:
     project, person = uuid.uuid4(), uuid.uuid4()
 
     def tools(registry: ToolRegistry) -> dict[str, Any]:
@@ -291,16 +301,26 @@ def test_the_card_tools_register_gated_beside_the_reads_with_the_apps_hub() -> N
     local = _Runner()
     bound = tools(build_sol_registry(MagicMock(), project, user_id=person, hardware_local=local))
     assert not set(HARDWARE_CARDS) & set(bound)  # no hub to publish through: no writes
+    assert not set(HOST_READS) & set(bound)  # the reads travel with the connect card
     registry = build_sol_registry(
         MagicMock(), project, user_id=person, hardware_local=local, graph_hub=LiveHub()
     )
     found = tools(registry)
     assert set(HARDWARE_CARDS) <= set(found)
+    assert tuple(HOST_CARDS) == HARDWARE_CARDS[-5:]
+    assert set(HOST_CARDS) <= set(HARDWARE_CARDS) and set(HOST_READS) <= set(found)
     hosted = tools(build_sol_registry(MagicMock(), project, user_id=person, graph_hub=LiveHub()))
     assert not set(HARDWARE_CARDS) & set(hosted)
+    assert not (set(HOST_READS) | set(HOST_CARDS)) & set(hosted)
     for name in HARDWARE_CARDS:
         tool = found[name]
-        assert tool.descriptor.requires_confirmation is True, name
+        # connect_host decides per call (a card, or none for a key already the member's pin)
+        assert tool.descriptor.requires_confirmation is (name != CONNECT_HOST), name
+        if name == CONNECT_HOST:
+            assert callable(getattr(tool, "needs_confirmation", None))
+            # fails closed: no network is touched, `plan` refuses before any I/O
+            assert await needs_card(tool, {}) is True
+            assert await needs_card(tool, {"candidate_id": "c", "shown": {"case": "same"}}) is True
         assert tool.descriptor.consent_summary, name  # Solus words the person approves
         assert getattr(tool, "requires_complete_preview", False) is True, name
         assert getattr(tool, "card_resumes", False) is True, name
@@ -308,23 +328,59 @@ def test_the_card_tools_register_gated_beside_the_reads_with_the_apps_hub() -> N
         # Solus's own words: no model value reaches the working line.
         line = working_line(registry, ToolCall(tool=name, args={"inspection_id": "x`y"}))
         assert line is None or "x`y" not in line
+    ran: list[str] = []
+
+    async def inner(call: ToolCall) -> ToolResult:
+        ran.append(call.tool)
+        return ToolResult.success(call.call_id, {})
+
+    guide = build_mode_dispatch(ActionMode.GUIDE, registry.list(), inner, registry=registry)
+    for name in HOST_CARDS:
+        refused = await guide(ToolCall(tool=name, args={}, call_id="g"))
+        assert not refused.ok, name
+    assert ran == []  # Guide parks nothing and runs nothing
+
+
+def test_the_prompt_names_the_ssh_cards_only_with_card_tools() -> None:
+    from solus_api.agent.prompt import HARDWARE_NOTE, HARDWARE_READS_NOTE
+
+    assert HOST_SENTENCE in HARDWARE_NOTE
+    assert "SSH" not in HARDWARE_READS_NOTE
+    assert HARDWARE_NOTE.endswith(HOST_SENTENCE)
 
 
 async def test_no_card_tool_can_auto_run() -> None:
     """No card tool is on an auto-run list, no registry makes one an owned routine — not even a
-    call to `register_owned_routine` for any family — and Build sends every call to the gate."""
+    call to `register_owned_routine` for any family — and Build sends every call to the gate.
+    P5-T10 and P5-T12: the same holds for the Solus-owned flash and chip read,
+    `code.arduino_upload` and `code.arduino_read_chip` on a local API."""
+    from solus_api.agent.tools.board_flash import (
+        BOARD_FLASH,
+        CHIP_READ,
+        BoardFlashTool,
+        ChipReadTool,
+    )
+    from test_sol_runtime import _bridge_with, _machine_spec
+
+    bridge, (user_id, team_id, project_id) = _bridge_with(
+        _machine_spec("arduino_upload", gated=True), _machine_spec("arduino_read_chip", gated=True)
+    )
     registry = build_sol_registry(
         MagicMock(),
-        uuid.uuid4(),
-        user_id=uuid.uuid4(),
-        team_id=uuid.uuid4(),
+        project_id,
+        bridge=bridge,
+        user_id=user_id,
+        team_id=team_id,
         hardware_local=_Runner(),
         graph_hub=LiveHub(),
     )
+    assert type(registered_tool(registry, BOARD_FLASH)) is BoardFlashTool
+    assert type(registered_tool(registry, CHIP_READ)) is ChipReadTool
+    carded = (*HARDWARE_CARDS, BOARD_FLASH, CHIP_READ)
     lists = (AUTO_TOOLS, _ONSHAPE, set(_BRIDGE_SCHEMAS), DIRECT_WRITE_TOOLS, COMMAND_TOOLS)
-    assert not any(set(HARDWARE_CARDS) & set(names) for names in lists)
+    assert not any(set(carded) & set(names) for names in lists)
     policy = BuildExecutionPolicy(registry, ActionMode.DO)
-    for name in HARDWARE_CARDS:
+    for name in carded:
         tool = registered_tool(registry, name)
         assert tool is not None and getattr(tool, "_build_authority", None) is None, name
         for family in ("onshape", "machine", "command", "bridge"):
@@ -555,6 +611,234 @@ async def test_a_lone_line_stream_board_is_one_part_keyed_by_its_device(
     assert brain["protocol"]["driver_id"] == "line-demo"
 
 
+def _reflashed(names: list[str], driver: str = "frame-demo") -> dict[str, Any]:
+    """The same board after new firmware: another driver, and these channels."""
+    proposal = _line_board()
+    template = proposal["rows"][0]
+    proposal.update(
+        {
+            "driver_id": driver,
+            "params": {"baud": 57600},
+            "stream": {**proposal["stream"], "channel_count": len(names), "channel_names": names},
+            "rows": [
+                {**template, "id": f"{DEVICE_REF}/{column}", "address": str(column)}
+                for column in range(len(names))
+            ],
+        }
+    )
+    return proposal
+
+
+async def _lone(
+    engine: AsyncEngine, team: _Team, registry: ToolRegistry, user: uuid.UUID, name: str
+) -> ParkedCall:
+    """`user`'s add_parts card for the line board on its own, parked."""
+    found = INSPECTIONS.put(team.project_id, user, ProposalOut.model_validate(_line_board()))
+    args = {"inspection_id": found.id, "target": {"kind": "none", "name": name}}
+    return await _park(engine, registry, team.team, team.project_id, user, ADD_PARTS, args)
+
+
+async def _config(db: AsyncSession, part_id: str) -> SolusEntry:
+    entry = await db.scalar(
+        select(SolusEntry)
+        .where(SolusEntry.configured_entity_id == uuid.UUID(part_id))
+        .execution_options(populate_existing=True)
+    )
+    assert entry is not None and entry.payload is not None
+    return entry
+
+
+async def test_a_reflashed_lone_board_updates_its_own_part_in_place(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+    engine: AsyncEngine,
+) -> None:
+    """The board behind Alice's lone part now streams something else: the card is an Update of
+    that part, and approval rewrites its channels and driver in place — the same part id, name
+    and `external_ref`, the next config version, one `hardware.config_updated`. It parks like any
+    card (never runs on its own), and a second card shown before that save is stale after it."""
+    team = await _team(client, alice_headers, bob_headers)
+    await _consent(db)
+    runner = _Runner()
+    alice = _cards(engine, team.project_id, team.alice_id, runner)
+    first = _ran(
+        await _approve(
+            engine,
+            alice,
+            await _lone(engine, team, alice, team.alice_id, "Nano"),
+            team.project_id,
+            team.alice_id,
+        )
+    )
+    six = ["vel", "yaw", "accel", "current", "volts", "temp"]
+
+    async def park(names: list[str]) -> ParkedCall:
+        args = {
+            "inspection_id": _inspected(team, _reflashed(names)),
+            "target": {"kind": "none", "name": "Some other name"},
+        }
+        return await _park(
+            engine, alice, team.team, team.project_id, team.alice_id, ADD_PARTS, args
+        )
+
+    parked, raced = await park(six), await park(["a", "b"])
+
+    card = _offer(parked)
+    assert card["title"] == "Update Nano to what it streams now"
+    assert (card["primary"], card["receipt"], card["field"]) == ("Update", "Nano updated", None)
+    assert "now streams 6 channels" in card["body"] and "(was 4: `ax`" in card["body"]
+    assert "Live Bench" in card["more"] and "reopen" in card["more"]
+    channels = next(row for row in parked.preview if row["label"] == "Channels")
+    assert channels["before"] == "ax, ay, az, temp" and channels["after"] == ", ".join(six)
+    driver = next(row for row in parked.preview if row["label"] == "Driver")
+    assert driver["before"] == "line-demo (baud=115200)"
+    assert driver["after"] == "frame-demo (baud=57600)"
+    replaces = parked.args["shown"]["replaces"]
+    assert replaces["part_id"] == first["part_id"]
+    assert replaces["driver_before"] == {"driver_id": "line-demo", "params": {"baud": 115200}}
+    await _pure(alice, parked, runner)
+    value = _ran(await _approve(engine, alice, parked, team.project_id, team.alice_id))
+
+    assert (value["part_id"], value["part"], value["updated"]) == (first["part_id"], "Nano", True)
+    part = await db.get(GraphEntity, uuid.UUID(first["part_id"]), populate_existing=True)
+    assert part is not None and (part.name, part.external_ref) == ("Nano", DEVICE_REF)
+    assert (part.attrs["in_graph"], part.attrs["onboarded_by"]) == (False, str(team.alice_id))
+    entry = await _config(db, first["part_id"])
+    payload = entry.payload or {}
+    assert entry.config_version == 2
+    assert [channel["name"] for channel in payload["component"]["telemetry"]] == six
+    [brain] = payload["identity"]
+    assert brain["protocol"] == {"driver_id": "frame-demo", "params": {"baud": 57600}}
+    assert brain["binding"]["binding"] == "5B42134331"
+    parts = await db.scalar(
+        select(func.count()).select_from(GraphEntity).where(GraphEntity.external_ref == DEVICE_REF)
+    )
+    assert parts == 1
+    updated = {"entity_id": first["part_id"], "entry_id": str(entry.id), "version": 2}
+    assert await _events(db, "hardware.config_updated") == [("hardware.config_updated", updated)]
+    assert len(await _events(db, "hardware.entity_created")) == 1
+
+    stale = await _approve(engine, alice, raced, team.project_id, team.alice_id)
+    assert stale.error is not None and "changed" in stale.error.message
+    assert (await _config(db, first["part_id"])).config_version == 2
+
+
+async def test_a_device_a_robot_or_a_teammates_part_holds_is_never_updated_in_place(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+    engine: AsyncEngine,
+) -> None:
+    """Only the member's own lone part follows its firmware. A teammate's part out of the graph
+    is never named or touched, and a robot's device is not a lone board: each keeps the Add card
+    and the 409 at approval, with nothing written."""
+    team = await _team(client, alice_headers, bob_headers)
+    alice = _cards(engine, team.project_id, team.alice_id, _Runner())
+    bob = _cards(engine, team.project_id, _bob(team), _Runner())
+    mine = await _lone(engine, team, alice, team.alice_id, "Nano")
+    nano = _ran(await _approve(engine, alice, mine, team.project_id, team.alice_id))
+
+    theirs = await _lone(engine, team, bob, _bob(team), "Mine")
+
+    card = _offer(theirs)
+    assert card["title"] == "Add this board as a part" and "Nano" not in json.dumps(card)
+    assert "replaces" not in theirs.args["shown"]
+    refused = await _approve(engine, bob, theirs, team.project_id, _bob(team))
+    assert refused.error is not None and refused.error.code is ToolErrorCode.UNAVAILABLE
+    assert (await _config(db, nano["part_id"])).config_version == 1
+    held = select(func.count()).select_from(GraphEntity).where(GraphEntity.name == "Mine")
+    assert await db.scalar(held) == 0
+
+
+async def test_a_robots_device_keeps_the_add_card_and_its_refusal(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+    engine: AsyncEngine,
+) -> None:
+    team = await _team(client, alice_headers, bob_headers)
+    await _onboard(db, team)  # Alice's "Private arm" holds DEVICE_REF
+    alice = _cards(engine, team.project_id, team.alice_id, _Runner())
+
+    parked = await _lone(engine, team, alice, team.alice_id, "Nano")
+
+    assert _offer(parked)["title"] == "Add this board as a part"
+    assert "replaces" not in parked.args["shown"]
+    refused = await _approve(engine, alice, parked, team.project_id, team.alice_id)
+    assert refused.error is not None and refused.error.code is ToolErrorCode.UNAVAILABLE
+    held = select(func.count()).select_from(GraphEntity).where(GraphEntity.name == "Nano")
+    assert await db.scalar(held) == 0
+
+
+async def test_another_teams_lone_part_on_the_same_device_is_never_named_or_updated(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+    engine: AsyncEngine,
+) -> None:
+    """A board moves between teams: the device ref that keys a lone part in another team's
+    project (Alice's own, in its graph) finds nothing in project A. Her card here is a plain Add
+    that names nothing of the other project, and neither it nor the Update that follows in A
+    touches the other team's part."""
+    team = await _team(client, alice_headers, bob_headers)
+    other_team = await create_team(client, alice_headers)
+    other_project = await create_project(client, alice_headers, other_team["id"])
+    elsewhere = _Team(other_project["id"], other_team["id"], team.alice, team.bob)
+    there = _cards(engine, elsewhere.project_id, team.alice_id, _Runner())
+    here = _cards(engine, team.project_id, team.alice_id, _Runner())
+
+    async def run(registry: ToolRegistry, where: _Team, parked: ParkedCall) -> dict[str, Any]:
+        return _ran(await _approve(engine, registry, parked, where.project_id, team.alice_id))
+
+    foreign = await run(
+        there, elsewhere, await _lone(engine, elsewhere, there, team.alice_id, "Lab board")
+    )
+    shared = {"entity_id": foreign["part_id"], "in_graph": True}
+    await run(
+        there,
+        elsewhere,
+        await _park(
+            engine, there, elsewhere.team, elsewhere.project_id, team.alice_id, SET_IN_GRAPH, shared
+        ),
+    )
+
+    async def park_here(proposal: dict[str, Any]) -> ParkedCall:
+        args = {
+            "inspection_id": _inspected(team, proposal),
+            "target": {"kind": "none", "name": "N"},
+        }
+        return await _park(engine, here, team.team, team.project_id, team.alice_id, ADD_PARTS, args)
+
+    added = await park_here(_line_board())
+
+    assert _offer(added)["title"] == "Add this board as a part"
+    assert "replaces" not in added.args["shown"]
+    shown = json.dumps([added.card, added.preview])
+    assert "Lab board" not in shown and foreign["part_id"] not in shown
+    mine = await run(here, team, added)
+    assert mine["part_id"] != foreign["part_id"]
+
+    update = await park_here(_reflashed(["vel", "yaw"]))
+
+    assert _offer(update)["title"] == "Update N to what it streams now"
+    assert update.args["shown"]["replaces"]["part_id"] == mine["part_id"]
+    shown = json.dumps([update.card, update.preview])
+    assert "Lab board" not in shown and foreign["part_id"] not in shown
+    await run(here, team, update)
+    assert (await _config(db, mine["part_id"])).config_version == 2
+    theirs = await _config(db, foreign["part_id"])
+    assert theirs.config_version == 1 and theirs.payload is not None
+    assert theirs.payload["identity"][0]["protocol"]["driver_id"] == "line-demo"
+    part = await db.get(GraphEntity, uuid.UUID(foreign["part_id"]), populate_existing=True)
+    assert part is not None and (part.name, part.external_ref) == ("Lab board", DEVICE_REF)
+    assert part.project_id == elsewhere.project_id
+
+
 async def test_add_parts_onto_a_robot_names_it_and_its_parts_take_the_robots_keys(
     client: AsyncClient,
     alice_headers: dict[str, str],
@@ -705,9 +989,28 @@ def _longest_stored() -> dict[str, tuple[str, dict[str, Any]]]:
     parts = {"rows": picks, "proposal": heard, "repo_config_id": "repo:cfg0"}
     definition = {"name": "D" * 200, "platform": True, "parts": [["r" * 200, None, None]] * 5}
     moves = {"robot": True, "name": "N" * 200, "parts": 999, "wiring": 999, "runs": 999}
+    moves = {**moves, "survey": 999, "computer": True}  # the robot computer's rows
     return {
         "add_parts new": (ADD_PARTS, {**parts, "target": new, "shown": {"robot": None}}),
         "add_parts existing": (ADD_PARTS, {**parts, "target": onto, "shown": {"robot": robot}}),
+        "add_parts update": (
+            ADD_PARTS,
+            {
+                "rows": [{"row_id": f"{LONG_REF}/{column}"} for column in range(4)],
+                "proposal": _longest_proposal(_line_board()),
+                "target": {"kind": "none", "name": "N" * 120},
+                "shown": {
+                    "robot": None,
+                    "replaces": {
+                        "part_id": str(uuid.uuid4()),
+                        "name": "P" * 200,
+                        "channels_before": ["c" * 128] * 32,
+                        "version": 1,
+                        "in_graph": False,
+                    },
+                },
+            },
+        ),
         "add_connection": (
             ADD_CONNECTION,
             {"target": new, "proposal": silent, "shown": {"robot": None}},
@@ -771,6 +1074,25 @@ def test_every_card_tool_authors_a_card_at_its_longest_inputs(
     assert shown.resumes is True
     for text in (shown.body, shown.receipt):
         assert text.count("`") % 2 == 0, text  # no chip is cut open
+
+
+@pytest.mark.parametrize("case", ["set_in_graph add", "set_in_graph take out"])
+def test_a_graph_card_parked_before_the_survey_facts_existed_still_shows(
+    engine: AsyncEngine, case: str
+) -> None:
+    """A pending call stamped before the card counted the robot computer's survey has neither
+    fact: its card is still authored (it shows no computer rows) instead of being dropped."""
+    name, stored = _longest_stored()[case]
+    older = {
+        **stored,
+        "shown": {k: v for k, v in stored["shown"].items() if k not in ("survey", "computer")},
+    }
+    tool = registered_tool(_cards(engine, uuid.uuid4(), uuid.uuid4(), _Runner()), name)
+
+    card = authored_card(tool, older, guide=True)
+
+    assert card is not None, case
+    assert "surveyed ROS item" not in Card.model_validate(card).body
 
 
 @pytest.mark.parametrize("case", ["add_parts new", "add_parts existing"])

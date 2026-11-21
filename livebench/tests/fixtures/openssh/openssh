@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Fake OpenSSH client tools for the P6 runner: `ssh` and `ssh-keyscan` link here.
+
+It opens no socket. Its state lives in $HOME/.fake-openssh/ (HOME is in the runner's minimal
+env). Each call appends {tool, argv, env, stdin_hex, known_hosts, pid, pgid} to calls.jsonl,
+refuses (exit 254) an ssh argv without the pinned options, `-F /dev/null` first, `--`, or a
+one-line pin for its HostKeyAlias, then replays the next call recorded for its tool in
+session.json:
+{"<tool>": [{"remote": [...], "exit": n, "stdout": "...", "stderr": "...", "sleep": s}
+            | {"remote": [...], "conversation": [["<request line>", "<reply line>"], ...]}
+            | {"remote": [...], "exec_local": true, "login_cwd": "<dir>"}]}.
+exec_local runs the relay or installer words for real on this machine, from $HOME, over the
+real pipes: the REAL relay with no sshd. Each transcript (transcripts.json) says RECORDED (what
+the real OpenSSH 9.6 client printed in the P6 live run, 2026-11-21, names replaced) or AUTHORED
+(and why it was not recorded).
+"""
+
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+PINNED = (
+    "BatchMode=yes", "StrictHostKeyChecking=yes", "GlobalKnownHostsFile=/dev/null",
+    "UpdateHostKeys=no", "CheckHostIP=no", "PreferredAuthentications=publickey",
+    "PasswordAuthentication=no", "KbdInteractiveAuthentication=no", "ForwardAgent=no",
+    "ForwardX11=no", "ClearAllForwardings=yes", "PermitLocalCommand=no", "ProxyCommand=none",
+    "ControlMaster=no", "ControlPath=none", "LogLevel=ERROR", "ConnectTimeout=10",
+    "ServerAliveInterval=10", "ServerAliveCountMax=3",
+)
+ALIAS = re.compile(r"HostKeyAlias=([0-9a-f-]{36})\Z")
+LOCAL = {
+    ("/usr/bin/python3", "-I", "-S", "-"): ["-I", "-S", "-"],
+}
+
+
+def unsafe(argv):
+    if argv[:2] != ["-F", "/dev/null"] or "--" not in argv:
+        return "-F /dev/null first and -- before the destination are required"
+    given = {argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-o"}  # each follows its -o
+    missing = [o for o in PINNED if o not in given]
+    if "-T" not in argv or ["-e", "none"] != argv[3:5]:
+        missing.append("-T -e none")
+    if not any(o.startswith("HostKeyAlgorithms=") for o in given):
+        missing.append("HostKeyAlgorithms")
+    alias = next((m[1] for a in argv if (m := ALIAS.match(a))), None)
+    pin = next((a.split("=", 1)[1] for a in argv if a.startswith("UserKnownHostsFile=")), "")
+    lines = Path(pin).read_text().splitlines() if pin and Path(pin).is_file() else []
+    if missing or alias is None or len(lines) != 1 or not lines[0].startswith(alias + " "):
+        return f"missing {missing}, alias {alias}, pin lines {len(lines)}"
+    return None
+
+
+def local_words(remote):
+    if tuple(remote) in LOCAL:
+        return LOCAL[tuple(remote)]
+    if (
+        len(remote) == 6 and remote[:4] == ["/usr/bin/python3", "-I", "-S", "-B"]
+        and re.fullmatch(r"~/\.solus/agent/[0-9a-f]{64}\.pyz", remote[4])
+        and re.fullmatch(r"[0-9a-f]{32}", remote[5])
+    ):
+        # the login shell expands the constant ~/ (the fake's HOME is the account's home)
+        return ["-I", "-S", "-B", os.path.expanduser(remote[4]), remote[5]]
+    return None
+
+
+def main():
+    tool, argv = Path(sys.argv[0]).name, sys.argv[1:]
+    state = Path(os.environ["HOME"]) / ".fake-openssh"
+    session = json.loads((state / "session.json").read_text())
+    call = session[tool].pop(0) if session.get(tool) else None
+    (state / "session.json").write_text(json.dumps(session))
+    problem = None if tool == "ssh-keyscan" else unsafe(argv)
+    remote = argv[argv.index("--") + 2 :] if "--" in argv else []
+    local = call is not None and call.get("exec_local") and local_words(remote)
+    talk = call is not None and "conversation" in call
+    stdin = b"" if talk or local or tool == "ssh-keyscan" else sys.stdin.buffer.read()
+    pin = next((a.split("=", 1)[1] for a in argv if a.startswith("UserKnownHostsFile=")), "")
+    with (state / "calls.jsonl").open("a") as calls:
+        calls.write(json.dumps({
+            "tool": tool, "argv": argv, "env": dict(os.environ), "stdin_hex": stdin.hex(),
+            "known_hosts": Path(pin).read_text() if pin and Path(pin).is_file() else None,
+            "pid": os.getpid(), "pgid": os.getpgrp(),
+        }) + "\n")
+    if problem or call is None or call.get("remote", []) != remote:
+        sys.stderr.write(f"fake openssh: refused {tool}: {problem or 'unexpected call'}\n")
+        return 254
+    if local:
+        os.chdir(call.get("login_cwd", os.environ["HOME"]))  # a startup file may `cd` elsewhere
+        os.execv(sys.executable, [sys.executable, *local])
+    time.sleep(call.get("sleep", 0))
+    for expected, reply in call.get("conversation", []):
+        if sys.stdin.readline().rstrip("\n") != expected:
+            return 254
+        print(reply, flush=True)
+    sys.stdout.write(call.get("stdout", ""))
+    sys.stderr.write(call.get("stderr", ""))
+    if call.get("exit", 0) < 0:  # a negative exit means: die by that signal
+        os.kill(os.getpid(), -call["exit"])
+    return int(call.get("exit", 0))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

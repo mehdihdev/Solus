@@ -18,7 +18,7 @@ import json
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -31,13 +31,14 @@ from solus_api.core.errors import APIError
 from solus_api.graph.read_scope import IN_GRAPH
 from solus_api.hardware.config import EntityHardwareConfig, FieldProvenance
 from solus_api.hardware.ownership import current_parent
+from solus_api.hardware.ssh_host_release import stored_ssh
 from solus_api.hardware.store import (
     hardware_entity,
     put_entity_config,
     read_entity_config,
     robot_root,
 )
-from solus_api.models import GraphEntity, SolusEntry
+from solus_api.models import GraphEntity, SolusEntry, SolusEntryKind
 from solus_api.services.code_env import (
     CodeEnvironment,
     EnvironmentProvenance,
@@ -69,6 +70,27 @@ def _api_error_to_tool(exc: APIError) -> ToolException:
 def _shown(value: Any) -> str:
     text = value if isinstance(value, str) else json.dumps(value)
     return text[:_PREVIEW_CAP]
+
+
+#: Deleting a robot's config entry disconnects the robot computers it names: the card says so.
+_DISCONNECTED: Final = (
+    "disconnected: its sign-in, host key record, approved folders, found code and survey "
+    "are cleared"
+)
+
+
+def _delete_rows(entry: Any) -> list[dict[str, Any]]:
+    """What deleting `entry` does, for its card: the entry goes, and so does the connection of
+    every robot computer a hardware config names (`delete_entry` releases them)."""
+    rows: list[dict[str, Any]] = [
+        {"label": "Entry", "before": _shown(entry.text or ""), "after": None}
+    ]
+    computers = len(stored_ssh(entry)) if entry.kind == SolusEntryKind.CONFIG else 0
+    if computers:
+        rows.append(
+            {"label": "Robot computer", "before": f"{computers} connected", "after": _DISCONNECTED}
+        )
+    return rows
 
 
 # --------------------------------------------------------------- dotted paths
@@ -209,12 +231,12 @@ class _SolusWriter:
     async def delete_preview(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         async with self._sessions() as session:
             entry = await self._entry(session, args)
-        return [{"label": "Entry", "before": _shown(entry.text or ""), "after": None}]
+        return _delete_rows(entry)
 
     async def delete(self, args: dict[str, Any]) -> dict[str, Any]:
         async with self._sessions() as session:
             entry = await self._entry(session, args)
-            await delete_entry(session, self._store, entry)
+            await delete_entry(session, self._store, entry, actor_id=self._user_id)
             await session.commit()
         return {"ok": True}
 

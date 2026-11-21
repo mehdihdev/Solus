@@ -206,7 +206,9 @@ async def delete_entity(
         raise APIError(409, "conflict", "Entity version changed; reload before deleting")
     request.app.state.hardware_connections.assert_deletable(root.attrs.get("connection"))
     await request.app.state.hardware_connections.cancel_robot(ctx.project.id, entity_id)
-    removal = await PhysicalRobotService(session).delete(ctx.project.id, entity_id, int(if_match))
+    removal = await PhysicalRobotService(session).delete(
+        ctx.project.id, entity_id, int(if_match), actor_id=ctx.user.id
+    )
     # The service holds the project lock and refreshed attrs; a concurrent attempt
     # cannot be accepted between this check and the deletion commit.
     request.app.state.hardware_connections.assert_deletable(removal.root.attrs.get("connection"))

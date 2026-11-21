@@ -332,6 +332,44 @@ describe('GraphNavigator render cost', () => {
     expect(screen.getByTestId('graph-node-b')).not.toHaveClass('graph-node-highlighted')
     expect(probe).toHaveBeenCalledTimes(5)
   })
+
+  // SOLUSDEV-326 P4: the badge and the meta line reach a card as primitives, so a poll that
+  // answers the same re-renders nothing.
+  it('threads badgeFor and metaFor to each card', () => {
+    mount({
+      ...tree,
+      badgeFor: (entity) => (entity.id === 'a' ? 'live' : null),
+      metaFor: (entity) => (entity.id === 'a' ? 'robot · 1 part · connected' : undefined)
+    })
+    expect(card('a').querySelector('.graph-card-badge')).toHaveAttribute('data-badge', 'live')
+    expect(card('a').querySelector('.graph-node-meta')).toHaveTextContent(
+      'robot · 1 part · connected'
+    )
+    expect(card('b').querySelector('.graph-card-badge')).toBeNull()
+    expect(card('b').querySelector('.graph-node-meta')).toHaveTextContent('part')
+  })
+
+  it('re-renders no card when badgeFor and metaFor are new functions with the same answers', () => {
+    probe.mockClear()
+    const view = (): React.JSX.Element => (
+      <GraphNavigator
+        projectId="p1"
+        entities={tree.entities}
+        relations={tree.relations}
+        positions={positions}
+        focusedId={null}
+        onMove={onMove}
+        onSelect={onSelect}
+        renderContent={probe}
+        badgeFor={(entity) => (entity.id === 'a' ? 'live' : null)}
+        metaFor={(entity) => (entity.id === 'a' ? 'robot · 1 part · connected' : undefined)}
+      />
+    )
+    const { rerender } = render(view())
+    expect(probe).toHaveBeenCalledTimes(3)
+    rerender(view())
+    expect(probe).toHaveBeenCalledTimes(3)
+  })
 })
 
 function registerHierarchyNavigationTests(): void {
@@ -692,6 +730,42 @@ describe('GraphNavigator Escape and breadcrumb', () => {
     expect(depth()).toBe('2')
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(depth()).toBe('1')
+  })
+
+  // SOLUSDEV-326 P4: a robot's level is drawn as wired by its owner, inside the same navigator.
+  it('draws a level its owner renders instead of its cards, keeping the breadcrumb and Escape', () => {
+    mount({
+      renderLevel: (parent) => (parent.id === 'assembly' ? <p>wired assembly</p> : null)
+    })
+    fireEvent.doubleClick(selectButton('root'))
+    expect(card('assembly')).toBeInTheDocument()
+    expect(screen.queryByText('wired assembly')).toBeNull()
+    fireEvent.doubleClick(selectButton('assembly'))
+    expect(screen.getByText('wired assembly')).toBeInTheDocument()
+    expect(screen.queryByTestId('graph-node-part')).toBeNull()
+    expect(
+      within(screen.getByRole('navigation', { name: 'Graph trail' })).getByRole('button', {
+        name: 'assembly'
+      })
+    ).toHaveAttribute('aria-current', 'location')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(depth()).toBe('1')
+    expect(card('assembly')).toBeInTheDocument()
+  })
+
+  it("returns to the overview when the level's parent leaves the canvas", () => {
+    const { props, rerender } = mount()
+    fireEvent.doubleClick(selectButton('root'))
+    expect(depth()).toBe('1')
+    rerender(
+      <GraphNavigator
+        {...props}
+        entities={props.entities.map((entity) =>
+          entity.id === 'root' ? { ...entity, properties: { in_graph: false } } : entity
+        )}
+      />
+    )
+    expect(depth()).toBe('0')
   })
 
   it('shows the trail as a breadcrumb with the level stat and navigates from it', () => {

@@ -10,15 +10,17 @@ absolute PATH entries, then (5) `execute.SEARCH_ROOTS`. The deny table is checke
 on the proposed name, the resolved program and its realpath.
 """
 
+import errno
 import os
 import re
 import shutil
-from collections.abc import Callable, Sequence
+import stat
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import command_deny, execute, profiles, repl_guard, sandbox
+from . import command_deny, execute, profiles, repl_guard, ros2_env, sandbox
 from .plan import Args, Plan, Which, _echo, _refuse, _relative, venv_python
 from .workspace import resolve_inside
 
@@ -30,7 +32,8 @@ MIN_RUNTIME_SECONDS = 60
 MAX_RUNTIME_SECONDS = 14400
 DEFAULT_RUNTIME_SECONDS = 3600
 MAX_LABEL_CHARS = 64
-EXEC_KEYS = frozenset({"argv", "cwd", "environment", "profile", "timeout_seconds"})
+#: `confine` (§3.1) is `exec` only: a long-lived process outlives the thread bwrap dies with.
+EXEC_KEYS = frozenset({"argv", "cwd", "environment", "profile", "timeout_seconds", "confine"})
 PROCESS_KEYS = frozenset(
     {"argv", "cwd", "environment", "profile", "name", "max_runtime_seconds", "interactive"}
 )
@@ -39,6 +42,41 @@ _FORBIDDEN = ("\x00", "\n", "\r")
 SCRIPT_REFUSAL = "script must be an existing .sh/.bash file inside the linked folder"
 WORKSPACE_SCOPE = "workspace"
 SYSTEM_SCOPE = "system"
+#: SOLUSDEV-326 T22: not project code, but a program the user installed or can replace
+#: (under HOME, or a file or directory the user can write). Keeps the card.
+USER_SCOPE = "user"
+#: SOLUSDEV-326 T21: an argv value names a device (T22: or a FIFO, a socket, or anything
+#: under /dev or /proc). Always a card.
+DEVICE_SCOPE = "device"
+#: SOLUSDEV-326 T33 (ADR-031 amendment 2026-11-19): an argument names something that exists
+#: outside the linked folder, symlinks followed. Keeps the card.
+OUTSIDE_SCOPE = "outside"
+#: T22: every name here or beneath is the kernel's or a driver's, never a plain file.
+DEVICE_TREES = ("/dev", "/proc")
+#: Paths one plan may stat while looking for a device; past it the answer is "device".
+MAX_DEVICE_CANDIDATES = 512
+#: Devices with no hardware behind them, which any command may name.
+HARMLESS_DEVICES = ("/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom")
+#: Paths the applied profile's values may add to that; past it the answer is "device".
+MAX_PROFILE_DEVICE_CANDIDATES = 4096
+#: Symlinks one path may cross, as the kernel allows (MAXSYMLINKS).
+MAX_LINK_HOPS = 40
+#: Path components one plan may walk, over every candidate and both spellings: a committed
+#: chain of long `x/..` link targets makes one candidate cost tens of thousands of
+#: readlinks, on the server's event loop. Past it the answer is "device".
+MAX_WALK_STEPS = 20_000
+#: Nodes that mean the running process's own directory, root, descriptors or executable:
+#: the child's are not this process's, so a path through one is never judged, only refused.
+PROCESS_RELATIVE = re.compile(
+    r"/proc/(self|thread-self|[^/]+/(cwd|fd|root|exe|task))|/dev/(fd|stdin|stdout|stderr)"
+)
+#: readlink errors that mean "an ordinary or missing name", not "cannot be read".
+_NOT_A_LINK = frozenset({errno.EINVAL, errno.ENOENT, errno.ENOTDIR})
+_PATH_MAX, _NAME_MAX = 4096, 255
+#: Where a profile value may hold more than one path or an option's value.
+_VALUE_PARTS = re.compile(r"[\s:;,=]")
+#: Where glibc looks for a relative `TZ` when `TZDIR` is unset.
+DEFAULT_TZDIR = "/usr/share/zoneinfo"
 
 
 def _bounded_int(args: Args, key: str, default: int, low: int, high: int) -> int | None:
@@ -259,6 +297,33 @@ PROJECT_RUNNERS: frozenset[str] = frozenset(
         "task",
         "invoke",
         "pre-commit",
+        # SOLUSDEV-326 T22: the cloud's list (agent/command_risks.py), mirrored. rustup
+        # proxies: rust-toolchain.toml in the working directory picks the binary.
+        "rustc",
+        "rustup",
+        "rustdoc",
+        "rustfmt",
+        "cargo-fmt",
+        "cargo-clippy",
+        "clippy-driver",
+        "rust-analyzer",
+        "rust-gdb",
+        "rust-gdbgui",
+        "rust-lldb",
+        "rls",
+        "cargo-miri",
+        # Load workspace plugins or config code before they answer --version/--help.
+        "flake8",
+        "pylint",
+        "idf.py",
+        "conan",
+        "sbt",
+        "poetry",
+        "west",
+        "mix",
+        "rebar3",
+        "dotnet",
+        "fab",
     }
 )
 _CONDA = frozenset({"run", "install", "env"})
@@ -268,7 +333,6 @@ SUBCOMMAND_RUNNERS: dict[str, frozenset[str]] = {
     "bundle": frozenset({"exec"}),
     "pip": frozenset({"install", "download", "wheel"}),
     "uv": frozenset({"sync", "pip", "run", "build", "tool"}),
-    "poetry": frozenset({"install", "build", "run"}),
     "pipenv": frozenset({"run"}),
     "conda": _CONDA,
     "mamba": _CONDA,
@@ -280,42 +344,43 @@ SUBCOMMAND_RUNNERS: dict[str, frozenset[str]] = {
 INFO_FLAGS: frozenset[str] = frozenset({"--version", "-V", "-VV", "--help", "-h", "-v"})
 #: Runner invocations made only of these print a version or help (`-v` is verbose for many).
 #: Profile variables whose entries decide what code a program loads (§10.1).
-SEARCH_PATH_VARIABLES: frozenset[str] = frozenset(
-    {
-        "PATH",
-        "PYTHONPATH",
-        "LD_LIBRARY_PATH",
-        "DYLD_LIBRARY_PATH",
-        "AMENT_PREFIX_PATH",
-        "COLCON_PREFIX_PATH",
-        "CMAKE_PREFIX_PATH",
-        "ROS_PACKAGE_PATH",
-        "NODE_PATH",
-        "GEM_PATH",
-        "PERL5LIB",
-        "RUBYLIB",
-        "CLASSPATH",
-        # SOLUSDEV-321 P6 (R136): where a Python program (`ros2` is one) loads from — the user
-        # site, the prefix, the platform lib dir and the executable it reports — so a profile
-        # pointing any of them into the workspace makes the program project code.
-        "PYTHONUSERBASE",
-        "PYTHONHOME",
-        "PYTHONPLATLIBDIR",
-        "PYTHONEXECUTABLE",
-        # R137: the bytecode cache Python loads in place of a module's source, and the executable
-        # a macOS launcher reports (the pyvenv.cfg beside it picks the prefix and site-packages).
-        "PYTHONPYCACHEPREFIX",
-        "__PYVENV_LAUNCHER__",
-        # R137: configuration `ros2` loads through its DDS layer (a Cyclone file can name plugin
-        # libraries) and through libcrypto (providers and engines are libraries).
-        "FASTRTPS_DEFAULT_PROFILES_FILE",
-        "FASTDDS_DEFAULT_PROFILES_FILE",
-        "FASTDDS_ENVIRONMENT_FILE",
-        "CYCLONEDDS_URI",
-        "OPENSSL_CONF",
-        "OPENSSL_MODULES",
-        "OPENSSL_ENGINES",
-    }
+SEARCH_PATH_VARIABLES: frozenset[str] = (
+    frozenset(
+        {
+            "PATH",
+            "PYTHONPATH",
+            "LD_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+            "AMENT_PREFIX_PATH",
+            "COLCON_PREFIX_PATH",
+            "CMAKE_PREFIX_PATH",
+            "ROS_PACKAGE_PATH",
+            "NODE_PATH",
+            "GEM_PATH",
+            "PERL5LIB",
+            "RUBYLIB",
+            "CLASSPATH",
+            # SOLUSDEV-321 P6 (R136): where a Python program (`ros2` is one) loads from — the user
+            # site, the prefix, the platform lib dir and the executable it reports — so a profile
+            # pointing any of them into the workspace makes the program project code.
+            "PYTHONUSERBASE",
+            "PYTHONHOME",
+            "PYTHONPLATLIBDIR",
+            "PYTHONEXECUTABLE",
+            # R137: the bytecode cache Python loads in place of a module's source, and the
+            # executable a macOS launcher reports (the pyvenv.cfg beside it picks the prefix and
+            # site-packages).
+            "PYTHONPYCACHEPREFIX",
+            "__PYVENV_LAUNCHER__",
+            # R137: configuration `ros2` loads through libcrypto (providers and engines are
+            # libraries) and, below, through its middleware layer (a Cyclone file can name plugin
+            # libraries): the one list of those files is `ros2_env.MIDDLEWARE_CONFIG`.
+            "OPENSSL_CONF",
+            "OPENSSL_MODULES",
+            "OPENSSL_ENGINES",
+        }
+    )
+    | ros2_env.MIDDLEWARE_CONFIG
 )
 #: An absolute path anywhere in a variable's value: a list entry, an option's value
 #: (`-javaagent:/x`, `--config=/x`) or a URI's path (`file:///x`).
@@ -351,8 +416,10 @@ def _profile_reaches_workspace(root: Path, profile: profiles.Profile | None) -> 
     relative entry counts too, since it means the working directory, which is the workspace."""
     if profile is None:
         return False
+    if _profile_from_workspace(root, profile):
+        return True
     for name, value in profile.variables:
-        if any(_within(root, path) for path in ABSOLUTE_PATH.findall(value)):
+        if any(_within(root, path, unresolved=True) for path in ABSOLUTE_PATH.findall(value)):
             return True
         entries = value.split(os.pathsep)
         if name in SEARCH_PATH_VARIABLES and not all(map(os.path.isabs, entries)):
@@ -360,29 +427,240 @@ def _profile_reaches_workspace(root: Path, profile: profiles.Profile | None) -> 
     return False
 
 
-def program_scope(root: Path, planned: Plan, program: str | None) -> str:
-    """§10.1: "workspace" when what runs is project code — the program's path (before
-    or after following links) is in the workspace (any workspace venv's bin included);
-    an explicit workspace venv or a profile search path into the workspace is applied;
-    it is a §10.2 shell script, an interpreter given a script or module, a project
-    runner, or a capture of a workspace setup file. Otherwise "system"."""
+def _profile_from_workspace(root: Path, profile: profiles.Profile) -> bool:
+    """The profile, or one it was captured on top of, came from a setup file in the
+    workspace: project code wrote every value, and it can name any directory outside the
+    linked folder (a monorepo's `<repo>/tools/bin` ahead of the pinned roots), so no value
+    check clears it. An `extends` that cannot be loaded, or that loops, counts too."""
+    seen: set[str] = set()
+    current: profiles.Profile | str | None = profile
+    while current is not None:
+        if isinstance(current, str) or current.name in seen:
+            return True
+        seen.add(current.name)
+        setup = current.setup_file
+        if not os.path.isabs(setup) or _within(root, setup, unresolved=True):
+            return True
+        current = profiles.load(root, current.extends) if current.extends else None
+    return False
+
+
+def _device_candidates(argv: Sequence[str]) -> Iterator[str]:
+    """Every path an argument may hand the program: the argument, the text after its first
+    `=`, and for a single-dash cluster each suffix (getopt attaches a value to any letter,
+    as in `-n5f/dev/x`)."""
+    for arg in argv:
+        yield arg
+        _, _, value = arg.partition("=")
+        if value:
+            yield value
+        if arg.startswith("-") and not arg.startswith("--"):
+            yield from (arg[start:] for start in range(2, len(arg)))
+
+
+def _is_device(path: str) -> bool:
+    """The resolved `path` is a device, or cannot be judged (anything but not-found fails
+    closed): /dev or /proc themselves and every name beneath them but the five harmless
+    nodes (so also a board not plugged in yet, which `tail -F` opens when it appears); a
+    character or block device anywhere; a FIFO (it blocks its reader) or a socket (its
+    name can reach a daemon). stat only: nothing is ever opened."""
+    if path in DEVICE_TREES or path.startswith(tuple(f"{tree}/" for tree in DEVICE_TREES)):
+        return path not in HARMLESS_DEVICES
+    try:
+        mode = os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+    return stat.S_ISBLK(mode) or stat.S_ISCHR(mode) or stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
+
+
+def _walk(path: str, budget: Iterator[int]) -> str | None:
+    """Where the absolute `path` leads: links followed one component at a time, as open(2)
+    does (`link/..` is the target's parent), and carried on by name past a missing one, so
+    a dangling link still answers its target. None when this process cannot judge it: a
+    process-relative node on the way, more links than the kernel follows, a component
+    that cannot be read, or the plan's `budget` (one item per component) spent.
+    readlink only; never recursive."""
+    pending = path.split("/")[::-1]
+    current, hops = "/", 0
+    while pending:
+        if next(budget, None) is None:
+            return None
+        part = pending.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = os.path.dirname(current)
+            continue
+        current = os.path.join(current, part)
+        if PROCESS_RELATIVE.fullmatch(current):
+            return None
+        try:
+            target = os.readlink(current)
+        except OSError as error:
+            if error.errno in _NOT_A_LINK:
+                continue
+            return None
+        hops += 1
+        if hops > MAX_LINK_HOPS:
+            return None
+        current = "/" if target.startswith("/") else os.path.dirname(current)
+        pending.extend(reversed(target.split("/")))
+    return current
+
+
+def _leads_to_device(base: str, candidate: str, budget: Iterator[int]) -> bool:
+    """Judged twice: as open(2) walks it and as a program that normalises first would."""
+    joined = os.path.join(base, candidate)
+    for spelled in (joined, os.path.normpath(joined)):
+        resolved = _walk(spelled, budget)
+        if resolved is None or _is_device(resolved):
+            return True
+    return False
+
+
+def _openable(path: str) -> bool:
+    """No open(2) accepts a longer path or component, so it names nothing."""
+    return len(path) < _PATH_MAX and all(len(part) <= _NAME_MAX for part in path.split("/"))
+
+
+def _profile_candidates(profile: profiles.Profile) -> set[str]:
+    """Every path a variable of the applied profile may hand the child (`TZ`, which glibc
+    opens in every program, `PIP_CONFIG_FILE`, `ARDUINO_*`): each absolute path in the
+    value, each part between whitespace, `:`, `;`, `,` and `=`, and `TZ` under `TZDIR`."""
+    variables = dict(profile.variables)
+    found: set[str] = set()
+    for value in variables.values():
+        found.update(_VALUE_PARTS.split(value))
+        found.update(ABSOLUTE_PATH.findall(value))
+    if "TZ" in variables:
+        zone_dir = variables.get("TZDIR") or DEFAULT_TZDIR
+        found.add(os.path.join(zone_dir, variables["TZ"].lstrip(":")))
+    return {path for path in found if path and _openable(path)}
+
+
+def _any_device(base: str, candidates: Iterable[str], cap: int, budget: Iterator[int]) -> bool:
+    for count, candidate in enumerate(candidates):
+        if count >= cap or _leads_to_device(base, candidate, budget):
+            return True
+    return False
+
+
+def names_device(
+    root: Path,
+    cwd: str,
+    argv: Sequence[str],
+    profile: profiles.Profile | None = None,
+    budget: Iterator[int] | None = None,
+) -> bool:
+    """An argv value, or a value of the applied profile, leads from the planned cwd to a
+    device: through any spelling (`/dev/./x`, `//`) or symlink, which only the filesystem
+    can tell; to a name under /dev that is not there yet; or through a process-relative
+    node (`/proc/self/cwd`, `/dev/fd`), which is the child's and not this process's.
+    Never raises."""
+    base = os.path.join(root, cwd)
+    if budget is None:
+        budget = iter(range(MAX_WALK_STEPS))  # one per plan, spent by every walk below
+    try:
+        if _any_device(base, _device_candidates(argv), MAX_DEVICE_CANDIDATES, budget):
+            return True
+        values = sorted(_profile_candidates(profile)) if profile is not None else ()
+        return _any_device(base, values, MAX_PROFILE_DEVICE_CANDIDATES, budget)
+    except (OSError, ValueError, RecursionError):
+        return True
+
+
+def _leads_outside(root: Path, base: str, candidate: str, budget: Iterator[int]) -> bool:
+    """Judged in both spellings, as `_leads_to_device` does. A walk that cannot be judged
+    is outside; a name that does not exist is not (it names nothing to read)."""
+    joined = os.path.join(base, candidate)
+    for spelled in (joined, os.path.normpath(joined)):
+        resolved = _walk(spelled, budget)
+        if resolved is None or (os.path.lexists(resolved) and not _within(root, resolved)):
+            return True
+    return False
+
+
+def names_outside(root: Path, cwd: str, args: Sequence[str], budget: Iterator[int]) -> bool:
+    """ADR-031 amendment 2026-11-19: an argument (not the program), its `=value` or a value
+    attached to a short option leads from the planned cwd to something that exists outside
+    the linked folder, symlinks followed. Same candidates, cap and walk `budget` as the
+    device check; past either the answer is True. A hard link is not seen (§3).
+    Never raises."""
+    base = os.path.join(root, cwd)
+    try:
+        for count, candidate in enumerate(_device_candidates(args)):
+            if count >= MAX_DEVICE_CANDIDATES or _leads_outside(root, base, candidate, budget):
+                return True
+    except (OSError, ValueError, RecursionError):
+        return True
+    return False
+
+
+def _owned(path: str) -> bool:
+    return os.stat(path).st_uid == os.geteuid()
+
+
+def user_controlled(program: str | None) -> bool:
+    """§10.1 (SOLUSDEV-326 T22): the program is the user's own, not the system's. Its path
+    or realpath is under HOME, or the user can write the file or its directory (owning
+    either counts: it is one chmod away). True as well when HOME is unknown or "/", when
+    nothing resolved, and when it cannot be judged. Never raises."""
+    if program is None:
+        return True
+    try:
+        home = os.path.realpath(sandbox.default_home())
+        if not os.path.isabs(home) or home == "/":
+            return True
+        for path in {program, os.path.realpath(program)}:
+            directory = os.path.dirname(path)
+            if _within(Path(home), path, unresolved=True) or any(
+                os.access(entry, os.W_OK) or _owned(entry) for entry in (path, directory)
+            ):
+                return True
+    except (OSError, ValueError, RuntimeError, RecursionError):
+        return True
+    return False
+
+
+def _project_code(root: Path, planned: Plan, program: str | None) -> bool:
+    """What runs is project code — the program's path (before or after following links)
+    is in the workspace (any workspace venv's bin included); an explicit workspace venv
+    or a profile search path into the workspace is applied; it is a §10.2 shell script,
+    an interpreter given a script or module, a project runner, or a capture of a
+    workspace setup file."""
     argv = planned.argv
     names = [argv[0]]
     if program is not None:
         if _within(root, os.path.dirname(program)) or _within(root, program):
-            return WORKSPACE_SCOPE
+            return True
         names.append(os.path.realpath(program))
     uses_venv = planned.environment is not None and planned.action != "create_environment"
     setup = planned.setup_file
-    if (
+    return (
         uses_venv
         or _profile_reaches_workspace(root, planned.profile)
         or (setup is not None and _within(root, setup))
         or command_deny.shell_script(argv)
         or any(_runs_project_code(name, argv[1:]) for name in names)
-    ):
+    )
+
+
+def program_scope(root: Path, planned: Plan, program: str | None) -> str:
+    """§10.1: "device" when an argv value names a device (checked first: hardware keeps its
+    card whatever runs). "workspace" when what runs is project code (`_project_code`).
+    "outside" when an argument names something that exists outside the linked folder
+    (`names_outside`). "user" when the program is the user's own (`user_controlled`).
+    Otherwise "system"."""
+    budget = iter(range(MAX_WALK_STEPS))  # one per plan, spent by both walks
+    if names_device(root, planned.cwd, planned.argv, planned.profile, budget):
+        return DEVICE_SCOPE
+    if _project_code(root, planned, program):
         return WORKSPACE_SCOPE
-    return SYSTEM_SCOPE
+    if names_outside(root, planned.cwd, planned.argv[1:], budget):
+        return OUTSIDE_SCOPE
+    return USER_SCOPE if user_controlled(program) else SYSTEM_SCOPE
 
 
 def _finish(action: str, planned: Plan | str, **fields: Any) -> Plan:
@@ -397,7 +675,11 @@ def plan_exec(root: Path, args: Args, _which: Which) -> Plan:
     )
     if timeout is None:
         return _refuse("exec", "timeout_seconds must be an integer from 1 to 600")
-    return _finish("exec", _command(root, args, "exec", EXEC_KEYS), timeout_seconds=timeout)
+    confine = args.get("confine", False)
+    if not isinstance(confine, bool):
+        return _refuse("exec", "confine must be true or false")
+    planned = _command(root, args, "exec", EXEC_KEYS)
+    return _finish("exec", planned, timeout_seconds=timeout, confine=confine)
 
 
 def _label(value: object) -> str | None | bool:
@@ -472,15 +754,20 @@ COMMAND_PLANNERS: dict[str, Callable[[Path, Args, Which], Plan]] = {
 }
 
 
-def _within(root: Path, path: str) -> bool:
+def _within(root: Path, path: str, *, unresolved: bool = False) -> bool:
     """True when `path`'s realpath is the workspace or beneath it, judged by
     (st_dev, st_ino) ancestry so a case-insensitive filesystem cannot fool it.
-    Missing trailing components are skipped (their existing ancestor decides)."""
+    Missing trailing components are skipped (their existing ancestor decides).
+    `unresolved` is the answer for a path realpath cannot follow (a symlink chain past
+    the recursion limit): the caller names whichever answer is its closed one."""
     try:
         target = os.stat(root)
     except OSError:
         return False
-    current = Path(os.path.realpath(path))
+    try:
+        current = Path(os.path.realpath(path))
+    except (ValueError, RecursionError):
+        return unresolved
     for candidate in (current, *current.parents):
         try:
             info = os.stat(candidate)

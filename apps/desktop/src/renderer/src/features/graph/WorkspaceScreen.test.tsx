@@ -34,6 +34,9 @@ vi.mock('../../lib/api/edges', () => ({
 
 vi.mock('../../lib/api/findings', () => ({ listFindings: vi.fn() }))
 
+// SOLUSDEV-326 P4: the canvas asks what streams while a robot is on it; never in a test.
+vi.mock('../bench/useExternalBenchDevices', () => ({ useExternalBenchDevices: vi.fn(() => []) }))
+
 vi.mock('../../lib/api/workspace', () => ({
   listAllRelations: vi.fn(),
   getWorkspaceLayout: vi.fn(),
@@ -137,6 +140,7 @@ describe('WorkspaceScreen — unlinked (dev bypass)', () => {
 
 describe('WorkspaceScreen — linked', () => {
   registerRobotDeletionTests()
+  registerRobotBenchTests()
 
   registerContainmentFocusTests()
 })
@@ -478,6 +482,40 @@ function registerRobotDeletionTests(): void {
       vi.mocked(resources.getGraphNeighborhood).mock.calls.filter((args) => args[1] === 'sensors')
     ).toHaveLength(categoryReads)
     expect(useFocusStore.getState().status).toBe('idle')
+  })
+}
+
+function registerRobotBenchTests(): void {
+  it("opens Live Bench from a robot's panel with that robot as the focus", async () => {
+    useAuthStore.setState({
+      status: 'authenticated',
+      user: { email: 'robot-qa@example.invalid' },
+      accessToken: 'robot-qa'
+    })
+    linkProject()
+    const robot: resources.Entity = {
+      ...entity('robot', 'Leader'),
+      type: 'physical_robot',
+      domain: 'project',
+      project_id: 'p1',
+      origin: 'manual',
+      source_id: null,
+      version: 1
+    }
+    vi.mocked(resources.getProject).mockResolvedValue(detailWith(1, 0))
+    vi.mocked(resources.listAllEntities).mockResolvedValue([robot])
+    vi.mocked(resources.getGraphNeighborhood).mockResolvedValue({
+      entities: [robot],
+      edges: [],
+      truncated: false
+    })
+    const openBench = vi.fn()
+    render(<WorkspaceScreen onOpenBench={openBench} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Select Leader' }))
+    const sidebar = within(await screen.findByRole('complementary', { name: 'Sidebar' }))
+    await userEvent.click(await sidebar.findByRole('button', { name: 'Show on Live Bench' }))
+    expect(openBench).toHaveBeenCalledOnce()
+    expect(useFocusStore.getState().focusedEntityId).toBe('robot')
   })
 }
 

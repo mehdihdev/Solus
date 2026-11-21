@@ -73,11 +73,21 @@ tools:
     files_errors: true
     timeout_seconds: 150
     reason: compiles a verified workspace snapshot offline in an isolated job and publishes immutable artifacts after a complete preview
+  # SOLUSDEV-326 P5, ratified by the user in the SOLUSDEV-326 spec: "opening the execution path of
+  # code.arduino_upload behind an API-issued ownership token". Execution refuses unless the call carries
+  # the single-use token the Solus API registered with a dry run of the same plan while it held the port.
   - name: arduino_upload
     requires_confirmation: true
     files_errors: true
     timeout_seconds: 150
     reason: uploads one immutable application build to an explicitly identified USB device after complete human approval, with verification and no automatic retry
+  # SOLUSDEV-326 P5, ratified by the user in the SOLUSDEV-326 spec: "one new code fork entry,
+  # code.arduino_read_chip (gated)".
+  - name: arduino_read_chip
+    requires_confirmation: true
+    files_errors: true
+    timeout_seconds: 330
+    reason: restarts one explicitly identified USB board and reads its chip signature and flash with the pinned avrdude, writing nothing to the board, then compares the application region with offline sandboxed builds of the named workspace sketch (its working copy when it differs from HEAD, HEAD, and up to five earlier commits)
   # SOLUSDEV-317 (ADR-031 amendment 2026-10-18; entries human-approved in-chat 2026-10-18).
   # Contract: docs/api/code-command-execution.md. Every executing tool is OS-sandboxed.
   - name: exec
@@ -125,3 +135,17 @@ tools:
     requires_confirmation: false
     timeout_seconds: 30
     reason: read-only list of the live ROS 2 topics and their types through the fixed argv `ros2 topic list --no-daemon -t`, inside the OS sandbox, with ros2 resolved only through a captured profile the fork judges SYSTEM scope (a profile that reaches the linked folder is refused, so code.exec keeps its card; no daemon starts and nothing outlives the call); its names are grammar-checked and bounded, and the cloud only raises existing inferred publishes/subscribes edges with them, never creating one; widens this allowlist, so it needs a human's ratification (integrations/mcp/CLAUDE.md rule 2)
+  # SOLUSDEV-326 P5, ratified by the user in-chat 2026-11-18:
+  # three fixed-argv ROS 2 reads beside ros2_nodes/ros2_topics.
+  - name: ros2_node_info
+    requires_confirmation: false
+    timeout_seconds: 30
+    reason: read-only publishers, subscribers, services and actions of one live ROS 2 node through the fixed argv `ros2 node info <node> --no-daemon`, the name grammar-checked; inside the OS sandbox, from an empty private directory, with the middleware configuration variables unset and ROS_DOMAIN_ID / RMW_IMPLEMENTATION taken from Solus settings; ros2 resolved only through a captured SYSTEM-scope profile; nothing outlives the call
+  - name: ros2_param_get
+    requires_confirmation: false
+    timeout_seconds: 30
+    reason: read-only value of one parameter of one live ROS 2 node through the fixed argv `ros2 param get <node> <parameter> --no-daemon --timeout 5`, both names grammar-checked; same directory, environment and profile rules as ros2_node_info
+  - name: ros2_topic_echo
+    requires_confirmation: false
+    timeout_seconds: 30
+    reason: read-only first message on one live ROS 2 topic through the fixed argv `ros2 topic echo <topic> --once --timeout 10 --no-arr --truncate-length 64 --no-daemon`, never --filter, output bounded and redacted; same directory, environment and profile rules as ros2_node_info

@@ -484,12 +484,17 @@ function useProjectWorkspace(callbacks: WorkspaceScreenProps) {
   )
   // A ⌘K node pick (SOLUSDEV-317) rides the same reveal once this graph is loaded.
   useGraphJump(projectId, summary.entities, onReveal)
+  // The panel's robot is already the shared focus the bench reads (BenchScreen), so showing it
+  // there is only going there. The Live Bench branch replaces this one handler.
+  const { onOpenBench } = callbacks
+  const onShowOnBench = useCallback(() => onOpenBench?.(), [onOpenBench])
   const robots = usePhysicalRobots(
     projectId,
     onGraphChanged,
     onReveal,
     summary.entities,
-    summary.relations
+    summary.relations,
+    onOpenBench ? onShowOnBench : undefined
   )
   const nodes = useSolusNodes(projectId, onGraphChanged)
   const { renderContent, toolbar } = useWorkspaceContent(
@@ -582,7 +587,8 @@ function ProjectWorkspace(callbacks: WorkspaceScreenProps): React.JSX.Element {
     return true
   }
   return (
-    <div style={{ flex: 1, display: 'flex', minWidth: 0, minHeight: 0 }}>
+    // Relative: under 900 px the side panel is a sheet over this Workspace, not the SOL sidebar.
+    <div style={{ flex: 1, display: 'flex', minWidth: 0, minHeight: 0, position: 'relative' }}>
       {nodes.overlays}
       <div
         style={{

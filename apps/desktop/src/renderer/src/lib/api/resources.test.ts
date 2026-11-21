@@ -298,6 +298,15 @@ describe('project management', () => {
     expect(calls[0].options).toMatchObject({ method: 'PATCH', body: { name: 'Rover MK2' } })
   })
 
+  it('sends a project’s ROS 2 settings via PATCH, null clearing a key', async () => {
+    const { updateProject } = await import('./resources')
+    const { client, calls } = stubClient({ id: 'p1' })
+    const settings = { ros_domain_id: 42, ros_middleware: null }
+    await updateProject('p1', { settings }, client)
+    expect(calls[0].path).toBe('/projects/p1')
+    expect(calls[0].options).toEqual({ method: 'PATCH', body: { settings } })
+  })
+
   it('archives and unarchives a project', async () => {
     const { archiveProject, unarchiveProject } = await import('./resources')
     const { client, calls } = stubClient({ id: 'p1' })
@@ -598,8 +607,9 @@ function teamSettingsAndNotificationsTests(): void {
   })
 
   it('fetches team detail, activity, and notifications', async () => {
-    const { getTeamDetail, listNotifications, markNotificationRead, updateTeam } =
-      await import('./resources')
+    const { getTeamDetail, listNotifications, markNotificationRead, updateTeam } = await import(
+      './resources'
+    )
     const { client, calls } = stubClient([])
     await getTeamDetail('t1', client)
     await listNotifications(client)

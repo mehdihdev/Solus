@@ -25,7 +25,8 @@ const PREFIX: Record<TransportBinding['kind'], string> = {
   bt_classic: 'bt',
   wifi: 'ip',
   ethernet: 'ip',
-  ros2: 'ros2'
+  ros2: 'ros2',
+  ssh: 'ssh'
 }
 
 /** The device a bus row sits behind: the brain it names, else the robot's only identity. */

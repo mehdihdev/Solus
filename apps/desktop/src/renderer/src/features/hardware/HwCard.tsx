@@ -12,7 +12,11 @@ export type CardButton = 'primary' | 'secondary'
 
 export interface HwCardProps {
   card: Card
-  /** A step's live line. The Card contract carries none yet, so card data alone draws none. */
+  /** The open card's stored rows (`OpenCard.preview`), shown behind "more" in Expert and Guide
+   *  alike. Narrowed here: what is not a row is not drawn. */
+  rows?: unknown
+  /** A live line: a step's, or the newest output line of a pressed card that is running. The
+   *  Card contract carries none, so card data alone draws none. */
   status?: string | null
   /** 0 to 1, beside the status line. */
   progress?: number | null
@@ -36,7 +40,45 @@ const KICKERS: Partial<Record<CardKind, string>> = {
   problem: 'PROBLEM'
 }
 
-function Body({ card }: { card: Card }): React.JSX.Element {
+interface StoredRow {
+  label: string
+  before: string | null
+  after: string | null
+}
+
+const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null)
+
+/** The rows as the contract's `DiffRow`s. They cross a process boundary unnarrowed (the open-card
+ *  read checks the card only), so anything that is not a row is not drawn. */
+function storedRows(rows: unknown): StoredRow[] {
+  if (!Array.isArray(rows)) return []
+  return rows.flatMap((row: unknown) => {
+    if (typeof row !== 'object' || row === null) return []
+    const { label, before, after } = row as Record<string, unknown>
+    if (typeof label !== 'string') return []
+    return [{ label, before: textOrNull(before), after: textOrNull(after) }]
+  })
+}
+
+/** The complete action: each stored row's label, then before → after. Tool- and model-authored
+ *  text, printed as text nodes. A bounded scroll region, so the keyboard can reach it. */
+function Rows({ rows }: { rows: readonly StoredRow[] }): React.JSX.Element {
+  return (
+    <ul className="hw-card__rows" aria-label="The complete action" tabIndex={0}>
+      {rows.map((row, index) => (
+        <li key={index}>
+          <b>{row.label}</b>
+          <span>
+            {row.before === null ? null : `${row.before} → `}
+            {row.after}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function Body({ card, rows }: { card: Card; rows: readonly StoredRow[] }): React.JSX.Element {
   const ref = useRef<HTMLParagraphElement>(null)
   const [expanded, setExpanded] = useState(false)
   const [clamped, setClamped] = useState(false)
@@ -59,7 +101,8 @@ function Body({ card }: { card: Card }): React.JSX.Element {
         )}
       </p>
       {expanded && card.more ? <p className="hw-card__body">{card.more}</p> : null}
-      {clamped || expanded || card.more ? (
+      {expanded && rows.length > 0 ? <Rows rows={rows} /> : null}
+      {clamped || expanded || card.more || rows.length > 0 ? (
         <button
           type="button"
           className="hw-card__more interactive"
@@ -76,7 +119,9 @@ function Body({ card }: { card: Card }): React.JSX.Element {
 function Status({ status, progress }: Pick<HwCardProps, 'status' | 'progress'>): React.JSX.Element {
   const percent = Math.round(Math.min(1, Math.max(0, progress ?? 0)) * 100)
   return (
-    <div className="hw-card__status">
+    // Not announced: the slot is a live region, and a line that changes every second would
+    // never stop talking.
+    <div className="hw-card__status" aria-live="off">
       <span>
         <span className="hw-card__dot sol-pulse" aria-hidden="true" />
         {status}
@@ -186,7 +231,7 @@ export function HwCard(props: HwCardProps): React.JSX.Element {
       <div className="hw-card__content">
         {KICKERS[card.kind] ? <span className="hw-card__kicker">{KICKERS[card.kind]}</span> : null}
         <h3 className="hw-card__title">{card.title}</h3>
-        <Body card={card} />
+        <Body card={card} rows={storedRows(props.rows)} />
         {card.field ? (
           <Field
             field={card.field}

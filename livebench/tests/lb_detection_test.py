@@ -630,6 +630,61 @@ def test_the_print_order_clause_follows_the_flag_not_the_config_id_prefix() -> N
     assert "matches your sketch:cfg config" in summary
 
 
+@pytest.mark.parametrize(
+    ("heard", "sketch", "hz", "clause"),
+    [
+        (115200, 115200, 0.0, "your sketch names them a, b at your sketch's baud"),
+        (115200, 115200, 50.0, "your sketch names them a, b at your sketch's rate and baud"),
+        (115200, 9600, 50.0, "your sketch names them a, b at your sketch's rate"),
+        (115200, 9600, 0.0, "your sketch names them a, b"),
+        (115200, None, 0.0, "your sketch names them a, b"),
+        (None, 9600, 0.0, "your sketch names them a, b"),
+        (115200, "115200", 0.0, "your sketch names them a, b"),  # repo text is never a rate
+        (True, True, 0.0, "your sketch names them a, b"),
+    ],
+)
+def test_the_print_order_clause_names_the_baud_only_when_the_sketch_and_the_wire_agree(
+    heard: Any, sketch: Any, hz: float, clause: str
+) -> None:
+    params = {
+        **({"baud": sketch} if sketch is not None else {}),
+        **({"declared_hz": hz} if hz else {}),
+    }
+    match = dataclasses.replace(
+        _repo_match("cfg", ("a", "b")), names_by_print_order=True, params=params
+    )
+    listened = dataclasses.replace(
+        _line_interrogation(), params={"baud": heard} if heard is not None else {}
+    )
+    summary = propose(_bridge_device(), [listened], repo_matches=[match]).summary
+    assert summary.endswith(" · " + clause)
+
+
+def test_a_supplied_sketch_source_is_parsed_into_a_print_order_match() -> None:
+    from livebench.hardware.repo_config import parse_repo_sources
+
+    registry = RepoParserRegistry()
+    load_all(Registries(TransportRegistry(), DriverRegistry(), InterrogatorRegistry(), registry))
+    content = (
+        b"void setup() { Serial.begin(115200); }\n"
+        b"void loop() { Serial.print(a); Serial.print(','); Serial.println(b); delay(20); }\n"
+    )
+    source = {"source_ref": "rover.ino", "suffix": ".ino", "content": content}
+    (match,) = parse_repo_sources([source], registry)
+    assert match.parser_id == "sketch-print-order" and match.names_by_print_order
+    assert match.config_id.startswith("repo:") and match.label == match.source == "rover.ino"
+    assert [(p.name, p.address) for p in match.parts] == [("a", "0"), ("b", "1")]
+    line = dataclasses.replace(
+        _line_interrogation(),
+        params={"baud": 115200},
+        bus_map=[BusMapEntry(protocol="raw-lines", address=str(i), model=None) for i in range(2)],
+    )
+    matched = match_configs(line.bus_map, [match])
+    proposal = propose(_bridge_device(), [line], repo_matches=matched)
+    assert proposal.stream is not None and proposal.stream.channel_names == ["a", "b"]
+    assert proposal.summary.endswith("your sketch names them a, b at your sketch's rate and baud")
+
+
 def test_repo_derived_fragments_in_the_summary_are_clipped() -> None:
     long_name, long_label, long_source = "n" * 200, "x" * 200, "/cal/" + "c" * 200
     match = _repo_match(long_label, (long_name, "b"), long_source)

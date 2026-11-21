@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from solus_api.core.errors import APIError
 from solus_api.graph import kinds
 from solus_api.graph.edges import retire_edge, write_edge
-from solus_api.graph.read_scope import current_scope
+from solus_api.graph.read_scope import IN_GRAPH, current_scope, flags_of
 from solus_api.hardware.config import EntityHardwareConfig, upgrade_identity
 from solus_api.models import (
     Artifact,
@@ -38,6 +38,7 @@ from solus_api.models import (
     utcnow,
 )
 from solus_api.services.activity import record_activity
+from solus_api.services.artifacts import owner_attrs
 from solus_api.services.solus_graph import (
     DOCUMENT_KIND,
     ORIGIN,
@@ -228,6 +229,15 @@ async def add_artifact_entry(
     )
     if artifact is None:
         raise APIError(404, "not_found", "Artifact not found")
+    # A document its run or plan hides from the viewer is not theirs to file, and a copy anyone
+    # files is as visible as that run or plan (hardware.md §1a): the owner's keys go on the node
+    # over the caller's, one kept out of the graph first. Add/Remove re-stamps it with the robot.
+    owners = await owner_attrs(session, project_id, artifact)
+    scope = current_scope(project_id)
+    if any(scope.hides(owner) for owner in owners):
+        raise APIError(404, "not_found", "Artifact not found")
+    owners.sort(key=lambda owner: owner.get(IN_GRAPH) is not False)
+    attrs = {**(attrs or {}), **(flags_of(owners[0]) if owners else {})}
     await _section_full(session, project_id, section)
     artifact.retained = True
     document = GraphEntity(
@@ -237,7 +247,7 @@ async def add_artifact_entry(
         name=name,
         origin=ORIGIN,
         attrs={
-            **(attrs or {}),
+            **attrs,
             "artifact_id": str(artifact.id),
             "media_type": artifact.media_type,
             "size_bytes": artifact.size_bytes,
@@ -505,8 +515,16 @@ async def put_config_entry(
     return entry
 
 
-async def delete_entry(session: AsyncSession, store: ArtifactStore, entry: SolusEntry) -> None:
-    """Remove this entry identity and edges; only artifact entries remove bytes."""
+async def delete_entry(
+    session: AsyncSession,
+    store: ArtifactStore,
+    entry: SolusEntry,
+    *,
+    actor_id: uuid.UUID | None = None,
+) -> None:
+    """Remove this entry identity and edges; only artifact entries remove bytes. A robot's config
+    entry goes like a config write that drops its computers: the robot stops holding them and
+    each one no robot holds is released (as `actor_id`), in this transaction."""
     graph = await SolusGraph.ensure(session, entry.project_id)
     node = graph.attach_entry(entry)
     now = utcnow()
@@ -533,6 +551,41 @@ async def delete_entry(session: AsyncSession, store: ArtifactStore, entry: Solus
             await store.delete(str(artifact.id))
             artifact.deleted_at = now
     await session.flush()
+    await _release_config_computers(session, entry, actor_id)
+
+
+async def _release_config_computers(
+    session: AsyncSession, entry: SolusEntry, actor_id: uuid.UUID | None
+) -> None:
+    from solus_api.hardware.ssh_host_release import release_dropped, release_unheld, stored_ssh
+    from solus_api.hardware.topology import endpoint_id, sync_topology
+
+    held = stored_ssh(entry)
+    if actor_id is None:  # the bound read scope's viewer is the member acting
+        actor_id = current_scope(entry.project_id).viewer_id
+    if entry.kind != SolusEntryKind.CONFIG or entry.configured_entity_id is None or not held:
+        return
+    project_id = entry.project_id
+    robot = await session.get(GraphEntity, entry.configured_entity_id)
+    if robot is None or robot.deleted_at is not None:
+        # the robot is gone (its delete already released these): nothing to bring in line, and
+        # sync_topology would answer 404 for it and strand the entry undeletable
+        await release_unheld(
+            session,
+            project_id,
+            [endpoint_id(project_id, f"ssh:{fp}") for fp in sorted(held)],
+            reason="identity_removed",
+            actor_id=actor_id,
+        )
+        return
+    await sync_topology(session, project_id, entry.configured_entity_id)
+    await release_dropped(
+        session,
+        project_id,
+        held,
+        EntityHardwareConfig(entity_id=entry.configured_entity_id),
+        actor_id,
+    )
 
 
 def serialize_entry(entry: SolusEntry, artifact: Artifact | None = None) -> dict[str, Any]:

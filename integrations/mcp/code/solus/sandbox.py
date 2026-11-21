@@ -11,7 +11,6 @@ platform, or a failed probe, refuses to run anything.
 """
 
 import functools
-import glob
 import os
 import stat
 import subprocess
@@ -69,11 +68,14 @@ MACOS_PROFILE = (
     '(subpath (param "WORKSPACE"))(subpath (param "TMP"))'
     '(subpath "/private/tmp")(subpath (param "USER_CACHE"))'
     '(literal "/dev/null")(literal "/dev/zero")(literal "/dev/tty")'
-    '(regex #"^/dev/fd/")(regex #"^/dev/cu\\.")(regex #"^/dev/tty\\.")'
+    '(regex #"^/dev/fd/")'
     f"{_HOME_RULES})"
     "(deny file-write*"
     '(literal (param "DOTGIT"))(subpath (param "GIT_DIR"))(subpath (param "GIT_COMMON"))'
     '(subpath (string-append (param "HOME") "/.solus")))'
+    # Serial devices (§3): no sandboxed command opens a board, so none can become the
+    # controlling terminal and the literal /dev/tty stays (Linux drops it).
+    '(deny file-read* file-write*(regex #"^/dev/cu\\.")(regex #"^/dev/tty\\."))'
     "(deny process-exec" + "".join(f'(literal "{program}")' for program in MACOS_DENIED_EXEC) + ")"
     "(deny mach-lookup"
     '(global-name "com.apple.coreservices.appleevents")'
@@ -81,8 +83,11 @@ MACOS_PROFILE = (
     '(global-name-regex #"^com\\.apple\\.lsd\\."))'
 )
 LINUX_TMP: tuple[str, ...] = ("/tmp", "/var/tmp")  # noqa: S108 - the declared writable set
-LINUX_DEVICES: tuple[str, ...] = ("/dev/null", "/dev/zero", "/dev/tty")
-LINUX_SERIAL_GLOBS: tuple[str, ...] = ("/dev/ttyUSB*", "/dev/ttyACM*")
+#: No serial node (`/dev/ttyUSB*`, `/dev/ttyACM*`) is ever granted (§3). Nor is
+#: `/dev/tty`: every sandboxed command is a session leader with no controlling
+#: terminal, so a read-only open of a port makes it one, and a write grant on
+#: `/dev/tty` would then reopen that port for writing.
+LINUX_DEVICES: tuple[str, ...] = ("/dev/null", "/dev/zero")
 SMOKE_TIMEOUT_SECONDS = 10
 
 Probe = tuple[str | None, str]
@@ -211,8 +216,6 @@ def linux_writable(workspace: Path, home: Path, tmpdir: Path) -> list[str]:
     """The existing writable paths, realpath'd and deduplicated (missing ones grant
     nothing). A temp root that contains HOME is never granted (§9.4)."""
     candidates = [_real(workspace), _real(tmpdir), *LINUX_TMP, *LINUX_DEVICES]
-    for pattern in LINUX_SERIAL_GLOBS:
-        candidates.extend(sorted(glob.glob(pattern)))
     candidates.extend(_real(home / cache) for cache in HOME_CACHES)
     unique: list[str] = []
     for path in candidates:
@@ -306,8 +309,16 @@ def wrap(
         grants.extend(("--home", _real(home)))
         for path in linux_writable(workspace, home, tmpdir):
             grants.extend(("--rw", path))
-        return [sys.executable, "-I", str(LANDLOCK_HELPER), *grants, "--", *argv]
+        return [*helper_argv(sys.executable), *grants, "--", *argv]
     raise ValueError(f"sandbox unavailable: {kind!r}")
+
+
+def helper_argv(python: str) -> list[str]:
+    """How every run starts the Landlock helper under `python` (approved runs here, confined
+    runs in confine.py, Git operations in git_execution.py). -I and -S: no user site, and no
+    `site` at all, so no .pth file or sitecustomize in the env's site-packages runs before the
+    helper applies Landlock. The helper imports only the standard library."""
+    return [python, "-I", "-S", str(LANDLOCK_HELPER)]
 
 
 def limitations(kind: str | None) -> list[str]:
@@ -322,11 +333,29 @@ def limitations(kind: str | None) -> list[str]:
         return [
             *gaps,
             "launchd job submission not blocked",
+            # The profile allows unix-socket connects, so the card must say so.
+            "user-session IPC (docker, tmux) not blocked: starts unsandboxed processes",
             "a descendant that double-forks between process-table snapshots can survive a stop",
             "a copied launchctl/osascript binary is not covered by the exec denial",
         ]
     abi = int(kind.rsplit("abi", 1)[-1]) if kind.rsplit("abi", 1)[-1].isdigit() else 0
     gaps.append("file metadata (chmod/chown/utimes) not confined")
+    # Every ABI: a connect to a pathname socket is not mediated. Remove only once the
+    # helper hides the user bus, the docker socket and tmux servers from the command.
+    gaps.append(
+        "user-session IPC (systemd/D-Bus, docker, tmux) not blocked: starts unsandboxed processes"
+    )
+    # One short card row per fact. From ABI 5 the ruleset refuses device ioctls.
+    gaps.append("serial ports: a read-only open resets an auto-reset board and reads its bytes")
+    # flock is no ioctl, and merely holding the descriptor makes the port busy.
+    gaps.append(
+        "serial ports: a held read-only open or its flock keeps Live Bench and uploads off the port"
+    )
+    if abi < 5:
+        gaps.append(
+            "serial ports: ioctls on a read-only open inject bytes, stop output and lock others out"
+        )
+    gaps.append("serial ports: a command exiting with a port as controlling terminal hangs it up")
     gaps.append(
         "git metadata protected by detection only; descendants that leave the process group"
         " are not tracked"

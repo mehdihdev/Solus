@@ -258,7 +258,8 @@ manual. No model/fork-supplied metadata can opt into routine execution.
 
 Approved in-session on 2026-11-16 (the P2 approval checkpoint); items 4 and 5 amended in-session on
 2026-11-17 (the P3 push point: the notice debounce, an answer's conversation, and an edit answering
-its card). Additive and optional; the decision
+its card); item 3 amended in-session on 2026-11-17 (the P5 checkpoint: `OpenCard.preview`). Additive
+and optional; the decision
 body, `ConfirmationStatus`, approval with the STORED arguments, `invoke_stored` and the STALE
 check are unchanged. Twins: `action-gate.ts`, `solus_api/contracts/action_gate.py`, the fixtures
 `pending-with-card.json` and `open-card.json`, and `_fields.json`.
@@ -274,10 +275,13 @@ check are unchanged. Twins: `action-gate.ts`, `solus_api/contracts/action_gate.p
 2. **`card` on the existing surfaces** — optional on the `tool_confirmation` frame and on each row
    of `GET /sol/conversations/{id}/confirmations`.
 3. **`GET /api/v1/projects/{project_id}/sol/cards/open`** → `{data: {card: OpenCard | null,
-queued}}`. `OpenCard` is `{confirmation_id, conversation_id, tool, card, expires_at}`: the
+queued}}`. `OpenCard` is `{confirmation_id, conversation_id, tool, card, expires_at, preview}`: the
    caller's oldest PENDING, unexpired row with a non-null `card` in this project, across their
    non-deleted conversations; `queued` counts the rest. Member role; another user's rows never; a
-   row with no card (Onshape, `code.exec`, drive) never reaches the slot.
+   row with no card (Onshape, `code.exec`, drive) never reaches the slot. `preview` (optional,
+   default empty) is the row's stored, redacted `DiffRow[]` — the same bounded rows the gate kept
+   at park time — shown behind the card's "more" so a card that flashes, writes or adds names its
+   complete action; presentation only, never part of consent or the stale check.
 4. **`MessageCreate.notice`** — `{kind: "device", device_ref}`, exclusive with `content`,
    `screenshot`, `resume_confirmation_id`, `process_prompt` and `answer`. The server checks the
    device is enumerated on the caller's own machine now (422 otherwise), writes the turn text itself

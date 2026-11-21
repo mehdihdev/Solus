@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -508,3 +509,112 @@ async def test_the_set_in_graph_card_names_the_wired_parts_that_join_with_it(
     await db.commit()
     message = _refused(await park(), ToolErrorCode.UNAVAILABLE)
     assert "Her encoder" not in message and "teammate" in message
+
+
+async def _with_surveyed_computer(db: AsyncSession, team: _Team, robot: GraphEntity) -> int:
+    """An ssh robot computer on `robot` with 3 surveyed ROS rows; returns how many."""
+    from solus_api.graph.read_scope import GraphReadScope, bind_scope
+    from solus_api.hardware.config import (
+        FieldProvenance,
+        PortableTransportBinding,
+        ProvenanceRecord,
+        TransportKind,
+    )
+    from solus_api.hardware.ssh_host_facts import HostKeyFacts, SshFacts
+    from solus_api.hardware.topology import BrainFacts, upsert_onboard_brain
+
+    facts = BrainFacts(
+        ssh=SshFacts(
+            host="pi.local", address="10.0.0.5", user="pi-secret", port=22, by=team.alice_id
+        ),
+        host_key=HostKeyFacts(
+            key_type="ssh-ed25519", fingerprint="SHA256:" + "A" * 43, pinned_at=_NOW
+        ),
+        approved_folders=["/home/pi/private_ws"],
+    )
+    with bind_scope(GraphReadScope(team.project_id, viewer_id=team.alice_id)):
+        brain = await upsert_onboard_brain(
+            db,
+            team.project_id,
+            robot.id,
+            PortableTransportBinding(kind=TransportKind.SSH, binding="A" * 43),
+            record=ProvenanceRecord(by=FieldProvenance.USER),
+            facts=facts,
+            created_by=team.alice_id,
+            allow_ssh_identity=True,
+        )
+    stamp = {
+        "managed_by": "onboard_survey",
+        "brain_id": str(brain),
+        "robot_id": str(robot.id),
+        "in_graph": False,
+        "onboarded_by": str(team.alice_id),
+    }
+    for kind, name in (("ros_node", "/drive"), ("ros_topic", "/odom"), ("ros_topic", "/cmd")):
+        db.add(
+            GraphEntity(
+                project_id=team.project_id,
+                kind=kind,
+                domain=Domain.CODE,
+                origin="manual",
+                name=name,
+                attrs=stamp,
+            )
+        )
+    await db.commit()
+    return 3
+
+
+_NOW = datetime(2026, 11, 21, tzinfo=UTC)
+
+
+async def test_the_add_card_counts_the_survey_and_says_what_the_computer_shares(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+    engine: AsyncEngine,
+) -> None:
+    """Phase review (critic 6): the one consent point where what P6 kept hidden becomes shared."""
+    team = await _team(client, alice_headers, bob_headers)
+    robot = (await _onboard(db, team)).robot
+    surveyed = await _with_surveyed_computer(db, team, robot)
+    runner = _Runner()
+    alice = _cards(engine, team.project_id, team.alice_id, runner)
+    add = {"entity_id": str(robot.id), "in_graph": True}
+
+    parked = await _park(
+        engine, alice, team.team, team.project_id, team.alice_id, SET_IN_GRAPH, add
+    )
+
+    assert parked.args["shown"]["survey"] == surveyed and parked.args["shown"]["computer"] is True
+    rows = {row["label"]: row["after"] for row in parked.preview}
+    assert rows["ROS nodes and topics seen on its computer"] == str(surveyed)
+    assert "address" in rows["Robot computer"] and "approved folders" in rows["Robot computer"]
+    assert "sign-in name" in rows["Robot computer"] and "code" in rows["Robot computer"]
+    assert "host key" in rows["Robot computer"] and "software" in rows["Robot computer"]
+    assert "3 surveyed ROS items" in _offer(parked)["body"]
+    shown = json.dumps(parked.card) + json.dumps(parked.preview)
+    assert "pi-secret" not in shown and "10.0.0.5" not in shown and "private_ws" not in shown
+    await _pure(alice, parked, runner)
+    _ran(await _approve(engine, alice, parked, team.project_id, team.alice_id))
+
+
+async def test_the_add_card_of_a_robot_without_a_computer_adds_no_computer_row(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+    engine: AsyncEngine,
+) -> None:
+    team = await _team(client, alice_headers, bob_headers)
+    robot = (await _onboard(db, team)).robot
+    alice = _cards(engine, team.project_id, team.alice_id, _Runner())
+    add = {"entity_id": str(robot.id), "in_graph": True}
+    parked = await _park(
+        engine, alice, team.team, team.project_id, team.alice_id, SET_IN_GRAPH, add
+    )
+    labels = {row["label"] for row in parked.preview}
+    assert parked.args["shown"]["computer"] is False and parked.args["shown"]["survey"] == 0
+    assert "Robot computer" not in labels
+    assert "ROS nodes and topics seen on its computer" not in labels

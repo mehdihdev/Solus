@@ -32,3 +32,133 @@
 .robot-node-editor [role='alert'] {
   color: var(--err);
 }
+
+/* SOLUSDEV-326 P4 (Design B1): the opened robot, as wired. Tokens only. The 56px on top clears
+   the navigator's corner toolbar. */
+.robot-wired {
+  flex: none;
+  margin: auto;
+  padding: 56px 22px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.robot-wired-legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 11.5px;
+}
+.robot-wired-legend span {
+  margin-left: auto;
+  font: 10.5px var(--font-mono);
+  color: var(--mut);
+}
+.robot-wired-diagram {
+  position: relative;
+}
+.robot-wired-diagram svg {
+  position: absolute;
+  inset: 0;
+}
+.robot-wired-diagram path {
+  fill: none;
+  stroke: var(--mut);
+  stroke-opacity: 0.4;
+  stroke-width: 1.2;
+}
+.robot-wired-node {
+  position: absolute;
+  box-sizing: border-box;
+  width: 170px;
+  height: 40px;
+  padding: 5px 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--sur);
+  color: var(--tx);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.robot-wired-node[aria-pressed='true'] {
+  background: var(--sur2);
+  border-color: var(--acc);
+}
+.robot-wired-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.robot-wired-title b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: inherit;
+}
+.robot-wired-title .graph-card-badge {
+  margin-left: auto;
+}
+.robot-wired-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rt);
+}
+[data-column='1'] .robot-wired-dot {
+  background: var(--tx);
+}
+[data-column='2'] .robot-wired-dot {
+  background: var(--mut);
+}
+.robot-wired-sub {
+  padding-left: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 9.5px var(--font-mono);
+  color: var(--mut);
+}
+.robot-wired-links h3 {
+  margin: 6px 0 8px;
+  font: 500 10.5px var(--font-mono);
+  color: var(--mut);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.robot-wired-links > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  max-width: 758px;
+}
+.robot-wired-links button {
+  flex: 1 1 0;
+  min-width: 200px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--sur);
+  color: var(--tx);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.robot-wired-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--mut);
+}

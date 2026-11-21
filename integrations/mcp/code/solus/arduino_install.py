@@ -528,8 +528,13 @@ def _verify_runtime_layout(root: Path) -> None:
     for name in expected_top - {"arduino-cli.json", "ready.json"}:
         directory = open_directory(root / name)
         os.close(directory)
-    if {p.name for p in root.iterdir()} - expected_top:
+    # A chip read keeps its readbacks beside the builds: read-only data, optional, never
+    # mounted into a sandbox. Like every directory here it must be a real one.
+    extra = {p.name for p in root.iterdir()} - expected_top
+    if extra - {"readbacks"}:
         raise ArduinoError("integrity_mismatch")
+    for name in extra:
+        os.close(open_directory(root / name))
     if {p.name for p in (root / "data").iterdir()} != {
         "packages",
         "inventory.yaml",

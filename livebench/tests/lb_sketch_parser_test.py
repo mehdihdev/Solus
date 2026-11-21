@@ -9,7 +9,7 @@ from livebench.hardware.channel import TransportRegistry
 from livebench.hardware.driver import DriverRegistry
 from livebench.hardware.interrogator import InterrogatorRegistry
 from livebench.hardware.registries import Registries
-from livebench.hardware.repo_config import RepoParserRegistry, scan_repo
+from livebench.hardware.repo_config import RepoConfigMatch, RepoParserRegistry, scan_repo
 from livebench.plugins import load_all
 from livebench.plugins.arduino.sketch_parser import SketchConfigParser
 
@@ -128,3 +128,114 @@ def test_a_config_id_past_the_bound_is_refused_not_truncated(tmp_path: Path) -> 
     deep.mkdir(parents=True)
     (deep / "s.ino").write_text(GOOD_SKETCH)
     assert _scan(tmp_path) == []
+
+
+# ── SOLUSDEV-326 P5: supplied bytes (a workspace sketch read through the companion) ──
+
+NANO_SENSORS = (
+    b"float temp_c = 0, light = 0, pot = 0;\n"
+    b"void setup() { Serial.begin(57600); }\n"
+    b"void loop() {\n"
+    b"  Serial.print(temp_c); Serial.print(',');\n"
+    b"  Serial.print(light); Serial.print(',');\n"
+    b"  Serial.println(pot);\n"
+    b"  delay(100);\n"
+    b"}\n"
+)
+
+
+def _bytes(
+    source: bytes, *, suffix: str = ".ino", ref: str = "nano_sensors.ino"
+) -> list[RepoConfigMatch]:
+    return SketchConfigParser().extract_bytes(source, suffix=suffix, source_ref=ref)
+
+
+def test_supplied_sketch_bytes_name_the_channels_in_print_order() -> None:
+    (match,) = _bytes(NANO_SENSORS)
+    assert match.config_id == "sketch:nano_sensors.ino"
+    assert match.label == match.source == "nano_sensors.ino"
+    assert match.parser_id == "sketch-print-order" and match.names_by_print_order
+    assert match.protocol_hint == "raw-lines"
+    assert [(p.name, p.address) for p in match.parts] == [
+        ("temp_c", "0"),
+        ("light", "1"),
+        ("pot", "2"),
+    ]
+    assert match.params == {"baud": 57600, "declared_hz": pytest.approx(10.0)}
+
+
+def test_the_api_knows_the_parser_by_its_own_id() -> None:
+    """The lone-board card says a sketch named the channels by this id on the wire."""
+    from solus_api.hardware.sketch_sources import PRINT_ORDER_PARSER
+
+    assert PRINT_ORDER_PARSER == SketchConfigParser.parser_id
+
+
+def test_supplied_micropython_bytes_are_read_by_their_suffix() -> None:
+    (match,) = _bytes(b"while True:\n    print(a, b)\n", suffix=".py", ref="main.py")
+    assert [p.name for p in match.parts] == ["a", "b"]
+
+
+def test_supplied_bytes_that_print_under_a_branch_give_nothing() -> None:
+    branchy = b"void loop() { if (x) { Serial.println(x); } Serial.println(y); }\n"
+    assert _bytes(branchy) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "suffix"),
+    [
+        (b"//" + b"x" * (512 * 1024) + b"\n" + NANO_SENSORS, ".ino"),  # past the byte bound
+        (b"void loop() { Serial.println(\xff\xfe); }\n", ".ino"),  # not UTF-8
+        (NANO_SENSORS, ".json"),  # not a sketch suffix
+        (NANO_SENSORS, ".INO"),
+        ("void loop() { Serial.println(x); }", ".ino"),  # text, not bytes
+        (b"void loop() { " + b"{" * 3000 + b"Serial.println(x);" + b"}" * 3000 + b" }\n", ".ino"),
+        (NANO_SENSORS.replace(b"57600", b"1e999"), ".ino"),  # a baud no integer holds
+        (NANO_SENSORS.replace(b"57600", b"inf"), ".ino"),
+        (NANO_SENSORS.replace(b"57600", b"infinity"), ".ino"),
+    ],
+    ids=[
+        "oversized",
+        "undecodable",
+        "other suffix",
+        "upper suffix",
+        "not bytes",
+        "nested",
+        "1e999 baud",
+        "inf baud",
+        "infinity baud",
+    ],
+)
+def test_supplied_bytes_the_parser_cannot_read_give_nothing_and_never_raise(
+    source: bytes, suffix: str
+) -> None:
+    assert _bytes(source, suffix=suffix) == []
+
+
+def test_a_sketch_with_an_infinite_baud_skips_only_itself_on_a_members_inspection() -> None:
+    """P5-T11 review: `Serial.begin(inf)` raised OverflowError out of the parser, so one
+    workspace sketch failed every inspection of its member."""
+    from livebench.hardware.repo_config import parse_repo_sources
+
+    from livebench import local
+
+    registry = RepoParserRegistry()
+    registry.register(SketchConfigParser)
+    hostile = {
+        "source_ref": "hostile.ino",
+        "suffix": ".ino",
+        "content": NANO_SENSORS.replace(b"57600", b"inf"),
+    }
+    good = {"source_ref": "nano_sensors.ino", "suffix": ".ino", "content": NANO_SENSORS}
+
+    for matches in (
+        parse_repo_sources([hostile, good], registry),
+        local._repo_configs(None, [hostile, good], registry, member="member"),
+    ):
+        assert [match.label for match in matches] == ["nano_sensors.ino"]
+        assert [part.name for part in matches[0].parts] == ["temp_c", "light", "pot"]
+
+
+def test_a_supplied_config_id_past_the_bound_is_refused_not_truncated() -> None:
+    assert _bytes(NANO_SENSORS, ref="s" * 250 + ".ino") == []
+    assert len(_bytes(NANO_SENSORS, ref="s" * 245 + ".ino")) == 1

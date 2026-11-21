@@ -28,30 +28,32 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from solus_api.agent.cards import chip, single_line
 from solus_api.agent.confirmations import _canonical
-from solus_api.agent.tools.hardware_cards import (
-    _ID,
+from solus_api.agent.tools.hardware_card_words import (
     _KEPT_OUT,
-    _NAME,
     _ON_ROBOT,
     _ONLY_YOU,
     _YOUR_TEAM,
+    _chips,
+    _clipped,
+    _counted,
+    _line_row,
+    _offer,
+    _refusal_of,
+    _stored_name,
+    _uuid,
+    _Written,
+)
+from solus_api.agent.tools.hardware_cards import (
+    _ID,
+    _NAME,
     ADD_PARTS,
     APPLY_EVIDENCE,
     IMPORT_DEFINITION,
     LINK_PART,
     MAX_CARD_ROWS,
     SET_IN_GRAPH,
-    _chips,
-    _clipped,
-    _counted,
     _HardwareCard,
-    _line_row,
-    _offer,
-    _refusal_of,
     _robot_shown,
-    _stored_name,
-    _uuid,
-    _Written,
 )
 from solus_api.agent.tools.hardware_onboarding import SEARCH_LIBRARY, _tool_refusal
 from solus_api.agent.tools.shapes import ToolErrorCode
@@ -60,6 +62,7 @@ from solus_api.core.errors import APIError
 from solus_api.graph import kinds
 from solus_api.graph.edges import write_edge
 from solus_api.graph.read_scope import IN_GRAPH, ONBOARDED_BY, bind_scope
+from solus_api.hardware.config import TransportKind
 from solus_api.hardware.in_graph import (
     ONLY_ONBOARDER,
     _members,
@@ -600,9 +603,21 @@ class ImportDefinition(_HardwareCard):
 def _moved_kind(row: GraphEntity) -> str:
     if row.kind in PART_KINDS:
         return "part"
+    if row.kind in (kinds.ROS_NODE, kinds.ROS_TOPIC):
+        return "survey"  # what a survey saw on the robot's computer
     if row.kind in _WIRING:
         return "wiring"
     return "run" if row.kind == kinds.BENCH_RUN else "other"
+
+
+def _is_computer(row: GraphEntity) -> bool:
+    return row.kind == kinds.HARDWARE_BRAIN and row.attrs.get("channel") == TransportKind.SSH.value
+
+
+_COMPUTER_SHARED: Final = (
+    "Its address, sign-in name, host key, software versions, approved folders and the code "
+    "found on it become visible to your team"
+)
 
 
 def _in_words(items: Sequence[str]) -> str:
@@ -614,6 +629,8 @@ def _what_moves(shown: Mapping[str, Any]) -> str:
         (shown["parts"], "part"),
         (shown["wiring"], "wiring node"),
         (shown["runs"], "bench run"),
+        # a call parked before the survey facts existed has neither `survey` nor `computer`
+        (shown.get("survey", 0), "surveyed ROS item"),
     )
     named = [_counted(number, noun) for number, noun in counts if number]
     return _in_words(named) if named else ""
@@ -655,6 +672,8 @@ class SetInGraph(_HardwareCard):
             "wiring": moved["wiring"]
             + (await self._shared(session, target.id) if robot and wanted else 0),
             "runs": moved["run"],
+            "survey": moved["survey"],
+            "computer": any(_is_computer(row) for row in members),
             "wired": await self._wired(session, members) if wanted else [],
         }
 
@@ -681,6 +700,16 @@ class SetInGraph(_HardwareCard):
                 before=_ONLY_YOU if wanted else _YOUR_TEAM,
             ),
             _line_row("Moves with it", _what_moves(shown) or "nothing else"),
+            *(
+                [_line_row("ROS nodes and topics seen on its computer", shown["survey"])]
+                if shown.get("survey")
+                else []
+            ),
+            *(
+                [_line_row("Robot computer", _COMPUTER_SHARED)]
+                if shown.get("computer") and wanted
+                else []
+            ),
             *(
                 _line_row("Wired part on other hardware", name, before=_ONLY_YOU)
                 for name in shown["wired"]

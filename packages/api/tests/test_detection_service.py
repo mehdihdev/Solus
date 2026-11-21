@@ -7,6 +7,7 @@ and new hardware is in the graph with no onboarder unless a Solus caller says ot
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -17,19 +18,29 @@ from httpx import AsyncClient
 from solus_api.core.errors import APIError
 from solus_api.graph.read_scope import GraphReadScope, bind_scope
 from solus_api.hardware import detection_service
-from solus_api.hardware.detect import ConfirmIn, ProposeIn
+from solus_api.hardware.config import EntityHardwareConfig
+from solus_api.hardware.detect import ConfirmIn, ProposalOut, ProposeIn
 from solus_api.hardware.links import LinkSuggestion, LinkTier, persist_suggestions
 from solus_api.hardware.proposal_cache import PROPOSALS
-from solus_api.models import Domain, GraphEntity, HardwareSuggestion, SuggestionStatus
+from solus_api.hardware.store import put_entity_config, read_entity_config
+from solus_api.models import (
+    Domain,
+    GraphEntity,
+    HardwareSuggestion,
+    SolusEntry,
+    SuggestionStatus,
+)
 from solus_api.services.physical_robots import PhysicalRobotService
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from test_hardware_bind_refusal import _offered, _Runner
+from test_hardware_cards import _line_board, _reflashed
 from test_hardware_detect import DEVICE_REF, _DetectLocal
 from test_in_graph import _Team, _team
 from test_mcu_connection import silent
 
 STAMPED_KEYS = ("in_graph", "onboarded_by")
+USER = {"by": "user"}
 
 
 class _Connections:
@@ -471,3 +482,222 @@ async def test_deciding_a_suggestion_naming_a_robot_its_member_cannot_see_is_404
         .execution_options(populate_existing=True)
     )
     assert status is SuggestionStatus.PENDING and manager.starts == []
+
+
+# ---------------------------------------------------------------------------- a reflashed board
+
+
+async def _nano(
+    db: AsyncSession, team: _Team, local: Any, edit: Callable[[dict[str, Any]], None]
+) -> GraphEntity:
+    """Alice's lone "Nano" on the line board, its config then saved once more (version 2) as
+    `edit` leaves the stored document. Called under her bound read scope."""
+    response, _ = await detection_service.add_inspected_board(
+        db,
+        local,
+        project_id=team.project_id,
+        user_id=team.alice_id,
+        proposal=ProposalOut.model_validate(_line_board()),
+        name="Nano",
+        channels=["ax", "ay", "az", "temp"],
+        key=uuid.uuid4(),
+    )
+    part = await db.get(GraphEntity, response["entity"]["id"])
+    assert part is not None
+    _, stored = await read_entity_config(db, team.project_id, part.id)
+    assert stored is not None
+    document = stored.model_dump(mode="json")
+    edit(document)
+    await put_entity_config(
+        db,
+        team.project_id,
+        part,
+        EntityHardwareConfig.model_validate(document),
+        expected_version=1,
+        created_by=team.alice_id,
+    )
+    await db.commit()
+    return part
+
+
+def _noted(document: dict[str, Any]) -> None:
+    document["component"]["firmware"] = {"build": "r7"}
+    document["provenance"]["component.firmware"] = {"by": "user"}
+
+
+def _second_brain(document: dict[str, Any]) -> None:
+    other = {"kind": "usb_serial", "binding": "OTHER"}
+    document["identity"].append({"binding": other})
+
+
+def _bus_row(document: dict[str, Any]) -> None:
+    document["bus_map"] = [{"protocol": "demo-bus", "address": "1"}]
+    document["provenance"]["bus_map"] = {"by": "user"}
+
+
+def _tuned(document: dict[str, Any]) -> None:
+    """What the member set since: `temp`'s unit, range and display, the lifecycle, the brain's
+    kind — each recorded as theirs."""
+    document["component"]["telemetry"][3] = {
+        "name": "temp",
+        "unit": "degC",
+        "range": {"min": 0.0, "max": 80.0},
+        "display": "angle",
+    }
+    document["component"]["lifecycle"] = "installed"
+    document["identity"][0]["kind"] = "mcu"
+    theirs = ("component.telemetry.3", "component.lifecycle", "identity.0.kind")
+    document["provenance"].update({path: {"by": "user"} for path in theirs})
+
+
+@pytest.mark.parametrize("edit", [_second_brain, _bus_row])
+async def test_a_lone_part_with_more_wiring_than_its_one_device_is_never_replaceable(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+    edit: Callable[[dict[str, Any]], None],
+) -> None:
+    """An update replaces the identity whole with the one brain heard: a part with a second
+    brain, or bus rows behind its brain, would lose them, so it is no Update card's part."""
+    team = await _team(client, alice_headers, bob_headers)
+    with bind_scope(GraphReadScope(team.project_id, viewer_id=team.alice_id)):
+        await _nano(db, team, _DetectLocal(), edit)
+
+        assert await detection_service.replaceable_board(db, team.project_id, DEVICE_REF) is None
+
+
+async def test_updating_a_lone_board_changes_only_what_its_card_shows(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+) -> None:
+    """A channel whose name survives keeps its unit, range and display and who set them, at its
+    new position; the part's lifecycle and the brain's kind stay. The board names the driver it
+    replaces, for the card's Driver row."""
+    team = await _team(client, alice_headers, bob_headers)
+    local = _DetectLocal()
+    with bind_scope(GraphReadScope(team.project_id, viewer_id=team.alice_id)):
+        part = await _nano(db, team, local, _tuned)
+        board = await detection_service.replaceable_board(db, team.project_id, DEVICE_REF)
+        assert board is not None
+        assert board.driver == {"driver_id": "line-demo", "params": {"baud": 115200}}
+
+        entry = await detection_service.update_inspected_board(
+            db,
+            local,
+            project_id=team.project_id,
+            user_id=team.alice_id,
+            part=part,
+            proposal=ProposalOut.model_validate(_reflashed(["temp", "vel"])),
+            channels=["temp", "vel"],
+            expected_version=2,
+        )
+
+    config = EntityHardwareConfig.model_validate(entry.payload)
+    assert config.model_dump(mode="json")["component"]["telemetry"] == [
+        {"name": "temp", "unit": "degC", "range": {"min": 0.0, "max": 80.0}, "display": "angle"},
+        {"name": "vel", "unit": None},
+    ]
+    assert config.component is not None and config.component.lifecycle == "installed"
+    [brain] = config.identity
+    assert brain.kind == "mcu" and brain.protocol is not None
+    assert brain.protocol.driver_id == "frame-demo"
+    who = {
+        path: config.provenance_of(path).by.value
+        for path in (
+            "component.telemetry.0.name",
+            "component.telemetry.0.unit",
+            "component.telemetry.0.range.min",
+            "component.telemetry.0.display",
+            "component.telemetry.1.name",
+            "component.lifecycle",
+            "identity.0.kind",
+            "identity.0.protocol.driver_id",
+        )
+    }
+    assert who == {
+        "component.telemetry.0.name": "detected",
+        "component.telemetry.0.unit": "user",
+        "component.telemetry.0.range.min": "user",
+        "component.telemetry.0.display": "user",
+        "component.telemetry.1.name": "detected",
+        "component.lifecycle": "user",
+        "identity.0.kind": "user",
+        "identity.0.protocol.driver_id": "detected",
+    }
+    assert "component.telemetry.3" not in config.provenance
+
+
+def test_a_part_with_no_component_yet_follows_its_board_at_the_default_lifecycle() -> None:
+    """A lone part that is only its connection has no lifecycle on record: following its board
+    gives it channels and leaves the lifecycle the default it already read as."""
+    brain = {"binding": {"kind": "usb_serial", "binding": "5B42134331"}}
+    current = EntityHardwareConfig.model_validate(
+        {"entity_id": str(uuid.uuid4()), "identity": [brain], "provenance": {"identity": USER}}
+    )
+    draft = detection_service.board_config_draft(
+        ProposalOut.model_validate(_reflashed(["vel"])), ["vel"]
+    )
+
+    config = EntityHardwareConfig.model_validate(
+        detection_service._following(current, draft.model_dump(mode="json"))
+    )
+
+    assert config.component is not None and config.component.lifecycle == "planned"
+    assert [channel.name for channel in config.component.telemetry] == ["vel"]
+    assert config.provenance_of("identity.0.kind").by.value == "user"
+
+
+async def test_updating_a_lone_board_replaces_its_channels_and_driver_at_the_version_reviewed(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+) -> None:
+    """SOLUSDEV-326 P5: only the telemetry and the brain change; what the member set since (a
+    firmware note) and who set it stay. Another version than the one reviewed is refused, and
+    the part is no one's to update but a member who sees it."""
+    team = await _team(client, alice_headers, bob_headers)
+    local, mine = _DetectLocal(), GraphReadScope(team.project_id, viewer_id=team.alice_id)
+    with bind_scope(mine):
+        part = await _nano(db, team, local, _noted)
+        board = await detection_service.replaceable_board(db, team.project_id, DEVICE_REF)
+    with bind_scope(GraphReadScope(team.project_id, viewer_id=_bob(team))):
+        assert await detection_service.replaceable_board(db, team.project_id, DEVICE_REF) is None
+    assert board is not None and board.part.id == part.id
+    assert (board.version, board.channels) == (2, ["ax", "ay", "az", "temp"])
+    reflashed = ProposalOut.model_validate(_reflashed(["vel", "yaw"]))
+
+    async def update(version: int) -> SolusEntry:
+        with bind_scope(mine):
+            return await detection_service.update_inspected_board(
+                db,
+                local,
+                project_id=team.project_id,
+                user_id=team.alice_id,
+                part=part,
+                proposal=reflashed,
+                channels=["vel", "yaw"],
+                expected_version=version,
+            )
+
+    with pytest.raises(APIError) as refused:
+        await update(1)
+    assert (refused.value.status_code, refused.value.code) == (409, "config_conflict")
+    entry = await update(2)
+    await db.commit()
+
+    payload = entry.payload or {}
+    assert entry.config_version == 3 and entry.configured_entity_id == part.id
+    assert [channel["name"] for channel in payload["component"]["telemetry"]] == ["vel", "yaw"]
+    assert payload["component"]["firmware"] == {"build": "r7"}
+    assert payload["provenance"]["component.firmware"]["by"] == "user"
+    assert payload["provenance"]["component.telemetry"]["by"] == "detected"
+    assert payload["identity"][0]["protocol"]["driver_id"] == "frame-demo"
+
+    local.devices = []
+    with pytest.raises(APIError) as gone:
+        await update(3)
+    assert gone.value.code == "device_not_found"

@@ -5,6 +5,7 @@ import type { Point } from '../../../lib/api/workspace'
 import { markSafely } from '../../../lib/perf/marks'
 import { integrationLogo } from '../../onboarding/integrationLogos'
 import type { FindingBadge } from '../useFindings'
+import type { CardBadge } from './cardBadge'
 import { boundedPoint, CARD_HEIGHT, CARD_WIDTH } from './layout'
 import './GraphCard.css'
 
@@ -120,6 +121,10 @@ interface GraphCardProps {
   childPreviews?: readonly { entity: Entity; childCount: number }[]
   /** Open findings touching this entity (SOLUSDEV-320); absent → no badge. */
   finding?: FindingBadge | null
+  /** Design B5: this node's one badge, last in the title row. */
+  badge?: CardBadge | null
+  /** An owner's meta line; it stands in for the child chips (a robot card is one line, B1). */
+  meta?: string
   onSelect: (entity: Entity) => void
   onEnter: (entity: Entity) => void
   onBack: () => void
@@ -187,6 +192,7 @@ export const GraphCard = memo(function GraphCard(props: GraphCardProps): React.J
             {entity.name}
           </strong>
         </button>
+        <CardBadgeMark badge={props.badge} />
         <NodeDrag entity={entity} point={point} onPreview={onPreview} onMove={onMove} />
       </div>
       <CardBody {...props} previews={previews} content={content} unlessDragged={unlessDragged} />
@@ -210,16 +216,18 @@ export const GraphCard = memo(function GraphCard(props: GraphCardProps): React.J
 
 type Guard = (action: () => void) => (event: React.MouseEvent) => void
 
-/** Child chips (up to four) or, for a leaf, the mono meta line; then any embedded content. */
+/** Child chips (up to four) or, for a leaf or an owner with its own line, the mono meta line;
+ *  then any embedded content. */
 function CardBody({
   entity,
+  meta,
   previews,
   content,
   unlessDragged,
   onRevealChild,
   onSelect,
   onEnter
-}: Pick<GraphCardProps, 'entity' | 'onRevealChild' | 'onSelect' | 'onEnter'> & {
+}: Pick<GraphCardProps, 'entity' | 'meta' | 'onRevealChild' | 'onSelect' | 'onEnter'> & {
   previews: readonly { entity: Entity; childCount: number }[]
   content: ReactNode
   unlessDragged: Guard
@@ -233,7 +241,7 @@ function CardBody({
   }
   return (
     <div className="graph-node-body">
-      {previews.length > 0 ? (
+      {previews.length > 0 && !meta ? (
         <div className="graph-child-previews">
           {previews.map(({ entity: child, childCount: inside }) => (
             <button
@@ -254,7 +262,7 @@ function CardBody({
           ))}
         </div>
       ) : (
-        <span className="graph-node-meta">{cardMeta(entity)}</span>
+        <span className="graph-node-meta">{meta ?? cardMeta(entity)}</span>
       )}
       {content != null && <div className="graph-node-content">{content}</div>}
     </div>
@@ -352,8 +360,9 @@ function NodeDrag({
   )
 }
 
-/** Arrow keys walk levels; Escape belongs to the navigator (panel first, then up). */
-function navigateCardKey(
+/** Arrow keys walk levels, on a card or a wired node; Escape belongs to the navigator (panel
+ *  first, then up). */
+export function navigateCardKey(
   event: React.KeyboardEvent,
   onEnter: () => void,
   onBack: () => void
@@ -378,6 +387,16 @@ function FindingMark({ finding }: { finding?: FindingBadge | null }): React.JSX.
       title={`${count} open finding${count === 1 ? '' : 's'}, worst: ${severity}`}
     >
       {count}
+    </span>
+  )
+}
+
+/** The B5 badge. Separate from the finding count, which rides with the name. */
+function CardBadgeMark({ badge }: { badge?: CardBadge | null }): React.JSX.Element | null {
+  if (!badge) return null
+  return (
+    <span className="graph-card-badge" data-badge={badge}>
+      {badge}
     </span>
   )
 }

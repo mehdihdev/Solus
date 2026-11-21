@@ -81,7 +81,11 @@ it('keys each mapped part to the brain its bus row sits behind', async () => {
   )
 })
 
-it('keys a row without a brain to the robot’s one identity', async () => {
+const SSH_FP = 'a7QVqQJ0asocsRtIO-xrhlTxmUkjQHw7OtA5y3qy8lM'
+it.each([
+  [{ kind: 'usb_can', binding: 'AAA' }, 'wrist · can:AAA/2'],
+  [{ kind: 'ssh', binding: SSH_FP }, `wrist · ssh:${SSH_FP}/2`]
+])('keys a row without a brain to the robot’s one identity (%#)', async (identity, option) => {
   const joint = {
     name: 'elbow',
     type: 'revolute' as const,
@@ -99,7 +103,7 @@ it('keys a row without a brain to the robot’s one identity', async () => {
     config: {
       schema_version: 1,
       robot_entity_id: 'robot',
-      identity: { kind: 'usb_can', binding: 'AAA' },
+      identity,
       bus_map: [{ protocol: 'bus', address: '2', part_entity_id: 'wrist' }]
     } as HardwareConfigOut['config']
   })
@@ -113,6 +117,6 @@ it('keys a row without a brain to the robot’s one identity', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Review joint mapping for Arm' }))
   const select = screen.getByRole('combobox', { name: 'elbow hardware part' })
   await waitFor(() =>
-    expect(within(select).getByRole('option', { name: 'wrist · can:AAA/2' })).toBeInTheDocument()
+    expect(within(select).getByRole('option', { name: option })).toBeInTheDocument()
   )
 })

@@ -8,9 +8,11 @@ from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from solus_api.agent.cards import chip
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import Tool, ToolException
 from solus_api.bridge.tool import _diff_rows
+from solus_api.contracts.action_gate import Card
 
 _FINGERPRINT = re.compile(r"(?:[0-9a-f]{16}:){3}[0-9a-f]{16}")
 #: A write card's ceiling (SOLUSDEV-321 P6): the bridge keeps at most CARD_ROWS preview rows of at
@@ -20,6 +22,9 @@ CARD_ROWS: Final = 40
 ROW_CHARS: Final = 400
 _PAST_CEILING: Final = "exceed preview limits"
 _MASK: Final = "[REDACTED]"
+#: A card's chips: the file name fits the 80-character title, the path the 400-character body.
+_NAME_CHARS: Final = 60
+_PATH_CHARS: Final = 240
 
 
 def card_rows(old: str, new: str) -> int:
@@ -57,8 +62,14 @@ class _Ticket:
     consumed: bool = False
 
 
+def _file_chip(path: str) -> str:
+    return chip(path.rsplit("/", 1)[-1], _NAME_CHARS)
+
+
 class MachineWriteTool:
     requires_complete_preview = True
+    #: SOL continues after any decision on a write's card, as after a hardware card.
+    card_resumes = True
 
     def __init__(self, raw: Tool) -> None:
         if raw.descriptor.name != "machine.write_file":
@@ -151,6 +162,28 @@ class MachineWriteTool:
         if _MASK in text:
             raise _refuse("Part of the current file is masked by sensitive-data filtering.")
         return text
+
+    def card(self, stored_args: dict[str, Any]) -> Card:
+        """SOLUSDEV-326 P5: every parked write carries a card, so it reaches the Hardware slot
+        (a call parked without one never does). The whole change is on its preview rows."""
+        path, content = str(stored_args["path"]), str(stored_args["content"])
+        name = _file_chip(path)
+        lines, size = len(content.splitlines()), len(content.encode("utf-8"))
+        return Card(
+            kind="offer",
+            title=f"Edit {name}",
+            body=(
+                f"Writes {chip(path, _PATH_CHARS)} ({lines} line{'s' * (lines != 1)}, "
+                f"{size} byte{'s' * (size != 1)}). Review the whole change under more before "
+                "saving."
+            ),
+            primary="Save the edit",
+            secondary="Not now",
+            receipt=f"{name} edited",
+        )
+
+    def working(self, args: dict[str, Any]) -> str:
+        return f"Preparing the edit to {_file_chip(str(args['path']))}"
 
     async def preview(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         self._clear()

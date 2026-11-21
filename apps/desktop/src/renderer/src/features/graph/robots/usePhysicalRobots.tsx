@@ -20,7 +20,9 @@ export function usePhysicalRobots(
    *  Must be the snapshot's own array: the sidebar caches its reads by this identity. */
   entities: readonly Entity[] | null = null,
   /** The snapshot's edges — the sidebar's category tree is read from `contains` only. */
-  relations: readonly Relation[] = NO_RELATIONS
+  relations: readonly Relation[] = NO_RELATIONS,
+  /** The robot panel's "Show on Live Bench"; absent, the panel draws no Live Bench section. */
+  onShowOnBench?: (robot: Entity) => void
 ): {
   renderContent: (entity: Entity) => ReactNode
   /** The robot / category sidebar (SOLUSDEV-250 P4) — no modals, no overlays. */
@@ -51,9 +53,21 @@ export function usePhysicalRobots(
         relations={relations}
         onChanged={onChanged}
         onReveal={onReveal}
+        onShowOnBench={onShowOnBench}
       />
     ),
-    [generation, session, state, online, mode, entities, relations, onChanged, onReveal]
+    [
+      generation,
+      session,
+      state,
+      online,
+      mode,
+      entities,
+      relations,
+      onChanged,
+      onReveal,
+      onShowOnBench
+    ]
   )
   return { renderContent, renderSidebar }
 }

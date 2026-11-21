@@ -293,7 +293,12 @@ async def put_entity_config(
     *,
     expected_version: int,
     created_by: uuid.UUID | None,
+    allow_ssh_identity: bool = False,
 ) -> SolusEntry:
+    """Persist `config` as the next version of `subject`'s. A robot computer (an ssh identity) is
+    connected by the Trust and pin card alone: only that path passes `allow_ssh_identity`; every
+    other writer may keep or remove one but never add one (422, before any other check)."""
+    from solus_api.hardware import ssh_host_release as release
     from solus_api.hardware.bindings import synchronize_bindings
 
     await lock_project(session, project_id)
@@ -321,6 +326,9 @@ async def put_entity_config(
         if {part.id for part in named} != targets:
             raise APIError(404, "not_found", "A configured part was not found in this project")
     entry = await _find_entry(session, project_id, subject.id)
+    held = release.stored_ssh(entry)
+    if not allow_ssh_identity:
+        release.refuse_added(held, config)
     version = entry.config_version if entry else 0
     if version != expected_version:
         raise APIError(
@@ -354,6 +362,7 @@ async def put_entity_config(
         entity_ids=[subject.id],
     )
     await _derive(session, project_id, subject, entry, config)
+    await release.release_dropped(session, project_id, held, config, created_by)
     return entry
 
 

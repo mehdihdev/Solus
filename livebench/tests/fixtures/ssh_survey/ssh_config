@@ -1,0 +1,26 @@
+# comment
+Host robot jetson-?
+    HostName 192.168.1.50
+    User ubuntu
+    Port 2222
+
+Host *
+    User nobody
+
+Host viajump
+    HostName 10.0.0.9
+    ProxyJump bastion
+
+Host inc
+    Include other.conf
+    HostName 10.0.0.10
+
+Match host foo exec "touch /tmp/x"
+    HostName 10.0.0.11
+
+Host after-match
+    hostname=10.0.0.12
+    user = pi
+
+Host bad%h
+    HostName 10.0.0.13

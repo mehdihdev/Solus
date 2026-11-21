@@ -41,10 +41,13 @@ class ArduinoCliRunner:
         await run_cli(self.upload_argv(artifact))
 
 
-async def run_cli(argv: list[str], *, timeout: float = 120, output_limit: int = 65536) -> bytes:
-    """Supervise a pinned tool with bounded output and cleanup on every exit path."""
+async def run_cli(
+    argv: list[str], *, timeout: float = 120, output_limit: int = 65536, tool: str = "arduino-cli"
+) -> bytes:
+    """Supervise a pinned tool with bounded output and cleanup on every exit path. `tool` is the
+    caller's own constant naming it in the errors."""
     if not argv or not Path(argv[0]).is_absolute():
-        raise FlashError("compiler binary must be an absolute pinned path")
+        raise FlashError(f"{tool} binary must be an absolute pinned path")
     if timeout <= 0 or output_limit <= 0:
         raise ValueError("positive supervision limits required")
     process = await asyncio.create_subprocess_exec(
@@ -59,15 +62,15 @@ async def run_cli(argv: list[str], *, timeout: float = 120, output_limit: int = 
             assert process.stdout is not None
             while chunk := await process.stdout.read(4096):
                 if len(output) + len(chunk) > output_limit:
-                    raise FlashError("arduino-cli exceeded output limit")
+                    raise FlashError(f"{tool} exceeded output limit")
                 output.extend(chunk)
             await process.wait()
         if process.returncode != 0:
             # Tool output can contain local paths or project source: never echo it into errors.
-            raise FlashError(f"arduino-cli exited {process.returncode}")
+            raise FlashError(f"{tool} exited {process.returncode}")
         return bytes(output)
     except TimeoutError as exc:
-        raise FlashError("arduino-cli timed out; device state may be unknown") from exc
+        raise FlashError(f"{tool} timed out; device state may be unknown") from exc
     finally:
         # The compiler launches children; terminate the private process group as well.
         import os

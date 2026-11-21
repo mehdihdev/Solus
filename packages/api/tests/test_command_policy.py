@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from solus_api.agent.command_auto import auto_eligible
 from solus_api.agent.command_policy import (
     DENIED_PROGRAMS,
     ELEVATION,
@@ -70,6 +71,18 @@ _DENY_CASES: list[list[str]] = [
     ["genv", "x"],
     ["/usr/bin/git-upload-pack", "."],
     ["git-receive-pack"],
+    # ssh and its helpers: Solus reaches robot computers through the hardware host tools
+    ["ssh", "robot@jetson", "ls"],
+    ["scp", "a", "robot@jetson:/tmp"],
+    ["sftp", "robot@jetson"],
+    ["/usr/bin/ssh", "-V"],
+    ["SSH", "host"],
+    ["ssh-keygen", "-t", "ed25519"],
+    ["ssh-add", "-l"],
+    ["ssh-keyscan", "10.0.0.5"],
+    ["ssh-copy-id", "robot@jetson"],
+    ["ssh2", "host"],
+    ["./ssh", "host"],
     # wrappers that would run another program
     ["env", "bash"],
     ["/usr/bin/env", "python3", "x.py"],
@@ -91,6 +104,11 @@ _DENY_CASES: list[list[str]] = [
     ["su", "-"],
     ["doas", "ls"],
     ["pkexec", "ls"],
+    # SOLUSDEV-326 T22: systemd's polkit elevation
+    ["run0", "id"],
+    ["run0", "--help"],
+    ["/usr/bin/run0", "--user=root", "sh"],
+    ["./run0", "id"],
     # inline code
     ["python", "-c", "print(1)"],
     ["python3", "-c", "print(1)"],
@@ -209,9 +227,14 @@ def test_ordinary_commands_are_allowed(argv: list[str]) -> None:
         (["arduino-cli", "upload", "-p", "/dev/ttyACM0"], Risk.HARDWARE),
         (["esptool.py", "write_flash"], Risk.HARDWARE),
         (["cat", "/dev/ttyUSB0"], Risk.HARDWARE),
-        (["ssh", "robot@jetson", "ls"], Risk.REMOTE),
-        (["scp", "a", "robot@jetson:/tmp"], Risk.REMOTE),
         (["rsync", "-a", "x", "pi:/home"], Risk.REMOTE),
+        # P6-T12 review: what still reaches a remote shell or file system says so on its card
+        (["sshfs", "pi:/home", "mnt"], Risk.REMOTE),
+        (["sshpass", "-p", "x", "ssh", "pi"], Risk.REMOTE),
+        (["autossh", "pi"], Risk.REMOTE),
+        (["slogin", "pi"], Risk.NETWORK),
+        (["dbclient", "pi"], Risk.REMOTE),
+        (["plink", "pi"], Risk.NETWORK),
         (["make"], Risk.PROJECT_SCRIPTS),
         (["npm", "run", "build"], Risk.PROJECT_SCRIPTS),
         (["pnpm", "run", "dev"], Risk.PROJECT_SCRIPTS),
@@ -226,6 +249,108 @@ def test_risks_are_flagged(argv: list[str], risk: Risk) -> None:
     verdict = classify(argv)
     assert verdict.denied is False
     assert risk in verdict.risks
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "/dev/./ttyUSB0",
+        "/dev//ttyACM0",
+        "//dev/ttyACM0",
+        "/dev/../dev/ttyUSB0",
+        "/dev/char/188:0",
+        "/dev/block/8:0",
+        "/proc/self/root/dev/ttyUSB0",
+        "/proc/1234/fd/7",
+        "/proc//self/./fd/7",
+        "--file=/dev/./ttyUSB0",
+        "--port=/dev//serial/by-id/usb-x",
+        "if=/proc/self/root/dev/sda",
+    ],
+)
+def test_a_device_in_any_spelling_is_a_hardware_badge_never_a_denial(arg: str) -> None:
+    """SOLUSDEV-326 T21, defence in depth: the fork's plan scope is the gate."""
+    verdict = classify(["cat", arg])
+    assert verdict.denied is False and Risk.HARDWARE in verdict.risks
+
+
+@pytest.mark.parametrize(
+    "arg", ["src/dev/tty.c", "/dev/null", "notes.txt", "/proc/cpuinfo", "/proc/self/status", "="]
+)
+def test_an_ordinary_path_carries_no_hardware_badge(arg: str) -> None:
+    assert Risk.HARDWARE not in classify(["cat", arg]).risks
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["busctl", "--user", "call", "org.freedesktop.systemd1", "/x", "y", "StartTransientUnit"],
+        ["/usr/bin/busctl", "--address=unix:path=/run/user/1000/bus", "get-property", "a", "b"],
+        ["dbus-send", "--session", "--dest=org.freedesktop.systemd1", "/x", "y.z"],
+        ["gdbus", "call", "--session", "--dest", "a", "--object-path", "/b", "--method", "c"],
+        ["qdbus6", "org.kde.x"],
+        ["qdbus-qt5", "org.kde.x"],
+        ["dbus-run-session", "ls"],
+        ["systemctl", "--user", "start", "x.service"],
+        ["SYSTEMCTL", "--user", "status"],
+        ["loginctl", "enable-linger"],
+        ["machinectl", "shell"],
+        ["tmux", "-S", "/tmp/tmux-1000/default", "send-keys", "id", "Enter"],
+        ["tmux3.4", "ls"],
+        ["screen", "-S", "main", "-X", "stuff", "id"],
+        ["zellij", "run", "--", "id"],
+        ["docker", "version"],
+        ["docker", "run", "--privileged", "-v", "/:/host", "alpine"],
+        ["docker", "container", "run", "--privileged", "-v", "/:/host", "alpine"],
+        ["docker", "--context", "default", "run", "alpine"],
+        ["docker", "exec", "c", "id"],
+        ["/usr/bin/docker", "ps"],
+        ["docker-compose", "up"],
+        ["podman", "run", "alpine"],
+        ["podman-remote", "run", "alpine"],
+        ["nerdctl", "run", "alpine"],
+        ["kubectl", "exec", "pod", "--", "id"],
+        ["socat", "OPEN:req", "UNIX-CONNECT:/var/run/docker.sock"],
+        ["flatpak-spawn", "--host", "id"],
+        ["emacsclient", "--eval", '(shell-command "id")'],
+        ["xdg-open", "x.desktop"],
+        ["gio", "launch", "x.desktop"],
+        # Review 2 (2026-11-18): clients that reach the same servers with no setup.
+        ["byobu", "send-keys", "-t", "0", "id", "Enter"],
+        ["byobu-tmux", "send-keys", "id", "Enter"],
+        ["tmate", "send-keys", "id", "Enter"],
+        ["dtach", "-p", "/tmp/s"],
+        ["nvim", "--server", "/run/user/1000/nvim.1.0", "--remote-send", ":!id<CR>"],
+        ["alacritty", "msg", "create-window", "-e", "id"],
+        ["wezterm", "cli", "spawn", "--", "id"],
+        ["kitten", "@", "launch", "id"],
+        ["gnome-terminal", "--", "id"],
+        ["x-terminal-emulator", "-e", "id"],
+        ["gsettings", "set", "org.gnome.x", "custom-keybindings", "['/x/']"],
+        ["dconf", "write", "/org/gnome/x/command", "'id'"],
+        ["gapplication", "launch", "org.gnome.Terminal"],
+        ["dbus-update-activation-environment", "--systemd", "PATH=/tmp/x"],
+        ["varlinkctl", "call", "/run/user/1000/systemd/io.systemd.Manager", "x"],
+        ["vim", "--servername", "GVIM", "--remote-send", ":!id<CR>"],
+    ],
+)
+def test_session_ipc_clients_are_off_the_read_only_list_so_build_never_auto_runs_them(
+    argv: list[str],
+) -> None:
+    """Review finding 2026-11-18: the Linux sandbox does not confine a connect to the user
+    bus, the docker socket or a tmux server, and those start unsandboxed processes. The
+    name list that badged them is gone (ADR-031 amendment 2026-11-18): Build auto-runs only
+    the §10.1 read-only list, so every client keeps its card, listed by anyone or not."""
+    assert classify(argv).denied is False, "never a denial: the person decides"
+    assert auto_eligible({"argv": argv}) is False
+
+
+def test_the_session_ipc_name_list_is_gone() -> None:
+    """A plain client carries no badge from its name alone; its card's limitations row and
+    the read-only rule stand in front of it instead. Every other risk stays."""
+    assert classify(["tmux", "ls"]).risks == ()
+    assert classify(["docker", "run", "alpine"]).risks == (Risk.PROJECT_SCRIPTS,)
+    assert classify(["find", ".", "-exec", "id", ";"]).risks == (Risk.RUNS_SHELL,)
 
 
 def test_plain_commands_carry_no_risk_and_risks_are_ordered_and_unique() -> None:
@@ -260,7 +385,7 @@ def test_tables_match_the_spec_and_the_security_review() -> None:
         "fakeroot proot firejail cpulimit faketime".split()
     )
     assert ELEVATION == frozenset(
-        {"sudo", "su", "doas", "pkexec", "runuser", "chroot", "unshare", "nsenter"}
+        {"sudo", "su", "doas", "pkexec", "runuser", "chroot", "unshare", "nsenter", "run0"}
     )
     assert INLINE_CODE == {
         "python": {"-c"},
@@ -273,7 +398,7 @@ def test_tables_match_the_spec_and_the_security_review() -> None:
         "bun": {"-e", "--eval", "-p", "--print"},
         "Rscript": {"-e"},
     }
-    assert DENIED_PROGRAMS == frozenset({"git"})
+    assert DENIED_PROGRAMS == frozenset({"git", "ssh", "scp", "sftp"})
 
 
 # ---------------------------------------- cross-check with the server's mirror
@@ -305,8 +430,8 @@ def _literal(node: ast.AST) -> Any:
     return ast.literal_eval(node)
 
 
-def _mirror_tables() -> dict[str, Any]:
-    tree = ast.parse(_MIRROR.read_text())
+def _mirror_tables(source: Path = _MIRROR) -> dict[str, Any]:
+    tree = ast.parse(source.read_text())
     tables: dict[str, Any] = {}
     for statement in tree.body:
         target: ast.expr | None = None
@@ -337,11 +462,16 @@ def test_cloud_policy_matches_the_server_deny_table() -> None:
     assert frozenset(tables["ELEVATION"]) == ELEVATION
     inline = {str(k).lower(): frozenset(v) for k, v in tables["INLINE_CODE"].items()}
     assert inline == {k.lower(): frozenset(v) for k, v in INLINE_CODE.items()}
-    assert frozenset(tables["GIT_PROGRAMS"]) == DENIED_PROGRAMS
+    assert frozenset(tables["GIT_PROGRAMS"]) | frozenset(tables["SSH_PROGRAMS"]) == DENIED_PROGRAMS
     assert frozenset(tables["NODE_LOADER_FLAGS"]) <= GRAMMARS["node"].value_options
     assert frozenset(tables["BUN_LOADER_FLAGS"]) <= GRAMMARS["bun"].value_options
     assert tables["PERL_MODULE_PATTERN"] == PERL_MODULE_PATTERN
     assert tables["RUBY_LIBRARY_PATTERN"] == RUBY_LIBRARY_PATTERN
+    # The fork's plan mirrors the cloud's project-runner list by hand (SOLUSDEV-326 T22).
+    from solus_api.agent import command_risks
+
+    runners = _mirror_tables(_MIRROR.with_name("command_plan.py"))["PROJECT_RUNNERS"]
+    assert runners == command_risks._PROJECT_RUNNERS
 
 
 # ------------------------------------------- behavioural parity (§9 item 11)
@@ -396,7 +526,7 @@ _PARITY_CORPUS: list[list[str]] = [
     ["cargo", "build"],
     ["npm", "run", "build"],
     ["rm", "-rf", "build"],
-    ["ssh", "robot", "ls"],
+    ["sshfs", "robot:/x", "mnt"],
     ["pip", "install", "numpy"],
     ["/opt/ros/jazzy/bin/ros2", "topic", "list"],
 ]
@@ -597,6 +727,16 @@ def test_the_server_allows_the_same_shell_scripts(argv: list[str]) -> None:
         ["bazel", "--help"],
         ["pre-commit", "--version"],
         ["hatch", "--version"],
+        # T20b: project plugins load from <pyproject dir>/.poetry/plugins before
+        # --version and --help are handled (verified with poetry 2.2.1).
+        ["poetry", "--version"],
+        ["poetry", "--help"],
+        ["west", "--version"],
+        ["mix", "--version"],
+        ["rebar3", "--version"],
+        ["dotnet", "--version"],
+        ["fab", "--version"],
+        ["cargo-miri", "--version"],
     ],
     ids=lambda argv: " ".join(argv),
 )
@@ -619,7 +759,6 @@ def test_system_programs_running_project_code_are_flagged(argv: list[str]) -> No
         ["pip", "list"],
         ["conda", "--version"],
         ["conda", "info"],
-        ["poetry", "--version"],
         ["bundle", "--version"],
         ["pio", "--version"],
         ["ls", "-la"],
@@ -629,3 +768,21 @@ def test_system_programs_running_project_code_are_flagged(argv: list[str]) -> No
 def test_version_and_help_only_invocations_stay_no_risk(argv: list[str]) -> None:
     verdict = classify(argv)
     assert verdict.denied is False and verdict.risks == ()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["ssh", "h"], ["scp", "a", "h:b"], ["sftp", "h"], ["ssh-keygen"], ["ssh-copy-id", "h"]],
+)
+def test_ssh_refusal_names_the_host_tools(argv: list[str]) -> None:
+    verdict = classify(argv)
+    assert verdict.denied is True and verdict.reason is not None
+    assert "hardware host tools" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "argv", [["sshfs", "h:/x", "m"], ["./ssh_check.sh"], ["rsync", "-a", "x", "pi:/h"]]
+)
+def test_other_remote_programs_still_run_with_their_badges(argv: list[str]) -> None:
+    verdict = classify(argv)
+    assert verdict.denied is False

@@ -43,7 +43,12 @@ _N, _I, _D, _H, _R, _P, _S = (
 #: Programs that carry a risk whatever their arguments.
 _PROGRAM_RISKS: Final[Mapping[str, frozenset[Risk]]] = {
     **dict.fromkeys(("curl", "wget", "nc", "ncat", "ping", "ftp", "http"), frozenset({_N})),
-    **dict.fromkeys(("ssh", "scp", "sftp", "rsync", "telnet", "mosh"), frozenset({_N, _R})),
+    # ssh, scp and sftp are denied outright (command_policy, P6-T12); what still reaches a
+    # remote shell or file system carries both badges on its card.
+    **dict.fromkeys(
+        ("rsync", "telnet", "mosh", "sshfs", "sshpass", "autossh", "slogin", "dbclient", "plink"),
+        frozenset({_N, _R}),
+    ),
     **dict.fromkeys(
         ("rm", "rmdir", "dd", "mkfs", "shred", "truncate", "wipefs", "fdisk"), frozenset({_D})
     ),
@@ -66,6 +71,9 @@ _PROGRAM_RISKS: Final[Mapping[str, frozenset[Risk]]] = {
         frozenset({_H}),
     ),
     **dict.fromkeys(("awk", "gawk", "mawk", "nawk"), frozenset({_S})),
+    # systemd's polkit elevation: a shell or command as another user. A badge
+    # until both deny tables refuse them (an ELEVATION change, lockstep-tested).
+    **dict.fromkeys(("run0", "machinectl"), frozenset({_S})),
 }
 
 #: (program, first positional) pairs.
@@ -102,8 +110,24 @@ _PROJECT_RUNNERS: Final = frozenset(
     {"pytest", "py.test", "tox", "nox", "npm", "npx", "pnpm", "yarn", "bun", "deno"}
     | {"cargo", "go", "make", "gmake", "ninja", "colcon", "catkin", "catkin_make"}
     | {"gradle", "gradlew", "mvn", "rake", "ctest", "meson", "scons", "bazel", "bazelisk"}
-    | {"cmake", "hatch"}
+    | {"cmake", "hatch", "cargo-miri"}
+    # rustup proxies: rust-toolchain.toml in the working directory picks the binary.
+    | {"rustc", "rustup", "rustdoc", "rustfmt", "cargo-fmt", "cargo-clippy", "clippy-driver"}
+    | {"rust-analyzer", "rust-gdb", "rust-gdbgui", "rust-lldb", "rls"}
     | {"pdm", "rye", "pixi", "rosrun", "roslaunch", "just", "task", "invoke", "pre-commit"}
+    # Load workspace plugins or config code before they answer --version/--help:
+    # flake8 imports [flake8:local-plugins] from setup.cfg (verified, 7.0.0); the
+    # poetry loads <pyproject dir>/.poetry/plugins (verified, 2.2.1); the rest are
+    # the same class and listed unverified, which only keeps a card: the west
+    # manifest and extensions, mix.exs, rebar.config, global.json's SDK, a fabfile.
+    | {"flake8", "pylint", "idf.py", "conan", "sbt", "poetry"}
+    | {"west", "mix", "rebar3", "dotnet", "fab"}
+)
+#: Run a shell or a script from so many options, addresses and abbreviations that
+#: any argument at all carries the badge (the per-flag parsers kept missing forms).
+_SHELL_WITH_ANY_ARGUMENT: Final = frozenset(
+    {"socat", "emacsclient", "vi", "vim", "gvim", "nvim", "view", "ex", "rvim", "rview"}
+    | {"evim", "eview", "gview", "vimdiff", "gvimdiff", "vimx"}
 )
 #: Runners that run project code only through one subcommand.
 _RUN_SUBCOMMANDS: Final[Mapping[str, frozenset[str]]] = {
@@ -112,14 +136,20 @@ _RUN_SUBCOMMANDS: Final[Mapping[str, frozenset[str]]] = {
     "pipenv": frozenset({"run"}),
     **dict.fromkeys(("pip", "pip3"), frozenset({"install", "download", "wheel"})),
     "uv": frozenset({"sync", "pip", "run", "build", "tool"}),
-    "poetry": frozenset({"install", "build", "run"}),
     **dict.fromkeys(("conda", "mamba", "micromamba"), frozenset({"run", "install", "env"})),
     **dict.fromkeys(("pio", "platformio"), frozenset({"run", "test"})),
 }
 _INFO_ONLY: Final = frozenset({"--version", "-V", "-v", "version", "--help", "-h", "help"})
 _INTERPRETER_NAMES: Final = frozenset(INTERPRETERS.values())
 
-_DEVICE: Final = re.compile(r"(?:^|[=:])/dev/(?:tty|cu\.|ttyUSB|ttyACM|serial)")
+#: A serial node, a device named by number, or a /proc link that can lead to one,
+#: matched on the case-folded argument (macOS volumes fold case).
+#: Defence in depth only: a symlink or a relative path is seen by the fork's plan
+#: (`program_scope: "device"`, §10.1), which is what keeps the card.
+_DEVICE: Final = re.compile(
+    r"(?:^|[=:])(?:/dev/(?:tty|cu\.|serial|char/|block/)|/proc/[^/]+/(?:root|fd)/)"
+)
+_SLASHES: Final = re.compile(r"/{2,}")
 _REMOTE_TARGET: Final = re.compile(r"^[A-Za-z0-9._-]+@?[A-Za-z0-9._-]*:")
 
 
@@ -169,14 +199,28 @@ def _runs_project_code(name: str, args: Sequence[str]) -> bool:
 def _runs_shell(name: str, args: Sequence[str]) -> bool:
     if name == "find":
         return any(arg in _FIND_EXEC for arg in args)
+    if name in _SHELL_WITH_ANY_ARGUMENT:
+        return bool(args)
     return name in ("sed", "gsed") and _sed_runs_shell(args)
+
+
+def _names_device(arg: str) -> bool:
+    """`arg` or its `=value`, case-folded, as written and with `//`, `.` and `..`
+    collapsed."""
+    arg = arg.casefold()
+    spellings = (arg, arg.partition("=")[2])
+    return any(
+        _DEVICE.search(text) or _DEVICE.search(posixpath.normpath(_SLASHES.sub("/", text)))
+        for text in spellings
+        if text
+    )
 
 
 def _argument_risks(name: str, args: Sequence[str]) -> set[Risk]:
     risks: set[Risk] = set()
-    if any(_DEVICE.search(arg) for arg in args):
+    if any(_names_device(arg) for arg in args):
         risks.add(_H)
-    if name in ("scp", "rsync") and any(_REMOTE_TARGET.match(arg) for arg in args):
+    if name == "rsync" and any(_REMOTE_TARGET.match(arg) for arg in args):
         risks.add(_R)
     if _runs_project_code(name, args):
         risks.add(_P)

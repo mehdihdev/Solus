@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from time import monotonic
 from typing import Any, Final
@@ -27,7 +27,12 @@ from solus_api.hardware.detect import (
     exclude_bound,
     propose_via_local,
 )
-from solus_api.hardware.local_sources import LocalHardwareSources, LocalSourceError
+from solus_api.hardware.local_sources import (
+    MAX_SOURCE_REFS,
+    LocalHardwareSources,
+    LocalSourceError,
+)
+from solus_api.hardware.ssh_host_devices import RemoteTarget, regate
 from solus_api.models import Project, User
 from solus_api.services.events import emit_event
 
@@ -53,6 +58,8 @@ class Inspection:
     at: float
     #: Made before anyone asked (a plug-in's) and not yet answered to its member.
     unasked: bool = False
+    #: The robot computer's brain id when its device was heard over SSH (SOLUSDEV-326 P6).
+    host: uuid.UUID | None = None
 
 
 class InspectionStore:
@@ -76,6 +83,7 @@ class InspectionStore:
         proposal: ProposalOut,
         *,
         unasked: bool = False,
+        host: uuid.UUID | None = None,
     ) -> Inspection:
         inspection = Inspection(
             str(uuid.uuid4()),
@@ -85,6 +93,7 @@ class InspectionStore:
             proposal,
             self._clock(),
             unasked,
+            host,
         )
         self._entries[inspection.id] = inspection
         while len(self._entries) > self._max_entries:
@@ -104,14 +113,18 @@ class InspectionStore:
         device_ref: str,
         *,
         within_s: float | None = None,
+        host: uuid.UUID | None = None,
     ) -> Inspection | None:
         """The member's newest inspection of `device_ref` here, while it lasts — with
-        `within_s`, only one made that recently."""
+        `within_s`, only one made that recently. `host` names a robot computer's brain; none is
+        this computer's own."""
         found = next(
             (
                 found
                 for found in reversed(self._entries.values())
-                if found.device_ref == device_ref and self._theirs(found, project_id, user_id)
+                if found.device_ref == device_ref
+                and found.host == host
+                and self._theirs(found, project_id, user_id)
             ),
             None,
         )
@@ -176,6 +189,29 @@ def authorized_sources(
     return sources
 
 
+async def listen_device(
+    local: Any,
+    *,
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+    device_ref: str,
+    extra_sources: Sequence[Mapping[str, Any]] = (),
+    remote: RemoteTarget | None = None,
+) -> ProposalOut:
+    """The listening half of `inspect_device`: no session, so a robot computer's wait holds no
+    database connection."""
+    authorized = await asyncio.to_thread(authorized_sources, local, project_id, user_id)
+    sources = [*authorized, *(dict(source) for source in extra_sources)][:MAX_SOURCE_REFS]
+    return await propose_via_local(
+        local if remote is None else remote.host,
+        device_ref,
+        repo_root=None,
+        budget_s=LISTEN_BUDGET_S,
+        repo_sources=sources,
+        listener=(project_id, user_id),  # unreadable sources are skipped, as on the laptop
+    )
+
+
 async def inspect_device(
     session: AsyncSession,
     local: Any,
@@ -185,22 +221,56 @@ async def inspect_device(
     device_ref: str,
     unasked: bool = False,
     store: InspectionStore = INSPECTIONS,
+    extra_sources: Sequence[Mapping[str, Any]] = (),
 ) -> Inspection:
     """Listen to `device_ref` for `user_id` in `project_id` and keep what was found for them —
     `unasked` when no one asked (a plug-in): it then answers their first `inspect_device` call.
-    Raises the proposal's `APIError`s (404 not here, 409 `device_busy`, 422, 503). Adds the data
-    event; the caller commits."""
-    sources = await asyncio.to_thread(authorized_sources, local, project_id, user_id)
-    proposal = await propose_via_local(
+    `extra_sources` (the member's workspace sketches, `sketch_sources`) follow the authorized
+    ones, `MAX_SOURCE_REFS` in all. This machine's own devices only: a robot computer goes through
+    `ssh_host_devices.inspect_on_host`. Raises the proposal's `APIError`s (404 not here, 409
+    `device_busy`, 422, 503). Adds the data event; the caller commits."""
+    proposal = await listen_device(
         local,
-        device_ref,
-        repo_root=None,
-        budget_s=LISTEN_BUDGET_S,
-        repo_sources=sources,
-        listener=(project_id, user_id),
+        project_id=project_id,
+        user_id=user_id,
+        device_ref=device_ref,
+        extra_sources=extra_sources,
     )
+    return await record_inspection(
+        session,
+        local,
+        proposal,
+        project_id=project_id,
+        user_id=user_id,
+        unasked=unasked,
+        store=store,
+    )
+
+
+async def record_inspection(
+    session: AsyncSession,
+    local: Any,
+    proposal: ProposalOut,
+    *,
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+    unasked: bool = False,
+    store: InspectionStore = INSPECTIONS,
+    remote: RemoteTarget | None = None,
+) -> Inspection:
+    """The recording half: keep what was heard for the member and add the data event. With
+    `remote` the owner gate runs again first: a record never outlives the gate. The caller
+    commits."""
     bound = await bound_repo_config_ids(session, project_id)
-    inspection = store.put(project_id, user_id, exclude_bound(proposal, bound), unasked=unasked)
+    if remote is not None:  # a record never outlives the gate: the owner gate, again
+        await regate(session, project_id, user_id, local, remote)
+    inspection = store.put(
+        project_id,
+        user_id,
+        exclude_bound(proposal, bound),
+        unasked=unasked,
+        host=remote.brain_id if remote is not None else None,
+    )
     user = await session.get(User, user_id)
     project = await session.get(Project, project_id)
     if user is not None and project is not None:
@@ -216,6 +286,7 @@ async def inspect_device(
                 "level": inspection.proposal.level,
                 "rows": len(inspection.proposal.rows),
                 "repo_matches": len(inspection.proposal.repo_matches),
+                **({"host_id": str(inspection.host)} if inspection.host is not None else {}),
             },
         )
     return inspection

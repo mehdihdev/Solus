@@ -136,3 +136,17 @@ def test_workspace_upload_requires_complete_human_preview() -> None:
 
     assert requires_complete_preview("code.arduino_upload")
     assert supports_dry_run("code.arduino_upload")
+
+
+def test_the_chip_read_requires_the_complete_preview_as_compile_and_upload_do() -> None:
+    """SOLUSDEV-326 P5-C1: the real `code` allowlist, as the API loads it. A raw
+    `code.arduino_read_chip` bridge tool can never park on argument rows alone."""
+    from solus_api.bridge.allowlist import requires_complete_preview, supports_dry_run
+
+    loaded = load_allowlist(Path(__file__).resolve().parents[3] / "integrations" / "mcp")
+    for name in ("arduino_compile", "arduino_upload", "arduino_read_chip"):
+        entry = loaded.get("code", name)
+        assert entry is not None and entry.requires_confirmation, name
+        assert entry.supports_dry_run is True, name
+        assert supports_dry_run(f"code.{name}"), name
+        assert requires_complete_preview(f"code.{name}"), name

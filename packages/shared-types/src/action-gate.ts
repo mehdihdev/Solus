@@ -179,6 +179,11 @@ export interface OpenCard {
   readonly card: Card;
   /** ISO 8601; an expired card becomes a Problem with "Ask again". */
   readonly expires_at: string;
+  /**
+   * The row's stored, redacted rows, shown behind the card's "more". Optional (absent reads as
+   * none); presentation only, never part of consent or the stale check.
+   */
+  readonly preview?: readonly DiffRow[];
 }
 
 /** `GET …/sol/cards/open`: the caller's oldest open card here, and how many more wait. */
@@ -261,6 +266,7 @@ const OC_FIELDS = [
   "tool",
   "card",
   "expires_at",
+  "preview",
 ] as const;
 export const OPEN_CARD_FIELDS: CompleteKeysOf<OpenCard, typeof OC_FIELDS> =
   OC_FIELDS;

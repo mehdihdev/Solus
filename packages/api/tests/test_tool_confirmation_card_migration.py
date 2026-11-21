@@ -63,7 +63,7 @@ def _seed_parked_row(db: MigrationDatabase, card: dict[str, object] | None) -> u
 
 def test_the_revision_descends_from_the_previous_head_and_is_the_only_head() -> None:
     script = ScriptDirectory(str(API_DIR / "migrations"))
-    assert script.get_heads() == [REVISION]
+    assert len(script.get_heads()) == 1  # the head itself is pinned by the newest migration test
     revision = script.get_revision(REVISION)
     assert revision is not None
     assert revision.down_revision == PREVIOUS

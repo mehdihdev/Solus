@@ -1,5 +1,5 @@
 .node-sidebar {
-  width: 380px;
+  width: 400px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -319,4 +319,108 @@
 }
 .node-panel-footer > * {
   justify-content: center;
+}
+
+/* The robot side panel (SOLUSDEV-326 P4, Design B1). The negative margin undoes the body's
+   padding so the section dividers run edge to edge. */
+.robot-panel {
+  margin: -16px;
+  display: flex;
+  flex-direction: column;
+}
+.robot-panel-head {
+  padding: 18px 18px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.node-sidebar .robot-panel-head h2 {
+  font-size: 17px;
+}
+.node-sidebar .robot-panel-head p {
+  margin: 0;
+}
+.robot-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.robot-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 99px;
+  background: var(--sur2);
+  color: var(--tx);
+}
+.robot-chip[data-status] {
+  background: transparent;
+  border-color: currentColor;
+  color: var(--mut);
+}
+.robot-chip:is([data-status='connected'], [data-status='streaming']) {
+  color: var(--ok);
+}
+.robot-chip[data-status='not_connected'] {
+  color: var(--err);
+}
+.robot-chip[data-status='identifying'] {
+  color: var(--acc);
+}
+.robot-facts {
+  font: 10.5px var(--font-mono);
+  color: var(--mut);
+}
+.robot-sec {
+  padding: 14px 18px;
+  border-top: 1px solid var(--bd);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.node-sidebar .robot-sec h3 {
+  margin: 0;
+  font-size: 12.5px;
+}
+.robot-sec h3 span {
+  color: var(--mut);
+  font-weight: 400;
+}
+.node-sidebar .robot-sec :is(p, ul) {
+  margin: 0;
+}
+.node-sidebar .robot-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  font-size: 12px;
+}
+.robot-row b {
+  font: 600 11.5px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.robot-row > :last-child:not(:only-child) {
+  margin-left: auto;
+}
+.robot-row > span:last-child {
+  color: var(--mut);
+  font-size: 11.5px;
+  text-align: right;
+}
+.robot-ref {
+  font: 10.5px var(--font-mono);
+  color: var(--tx);
+}
+
+/* Narrow widths: the side panel is a full-height sheet over the canvas; its ✕ closes it. */
+@media (max-width: 899px) {
+  .node-sidebar {
+    position: absolute;
+    inset: 0;
+    width: auto;
+    z-index: 30;
+  }
 }

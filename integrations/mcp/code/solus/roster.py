@@ -15,6 +15,10 @@ READ_TOOLS: frozenset[str] = frozenset(
         # SOLUSDEV-321 P6: ungated only under a SYSTEM profile, judged by the fork itself.
         "ros2_nodes",
         "ros2_topics",
+        # SOLUSDEV-326 P5, ratified 2026-11-18: the same rule, one node / parameter / topic.
+        "ros2_node_info",
+        "ros2_param_get",
+        "ros2_topic_echo",
     }
 )
 GATED_TOOLS: frozenset[str] = frozenset(
@@ -28,6 +32,7 @@ GATED_TOOLS: frozenset[str] = frozenset(
         "arduino_prepare",
         "arduino_compile",
         "arduino_upload",
+        "arduino_read_chip",
         "exec",
         "process_start",
         "process_stop",

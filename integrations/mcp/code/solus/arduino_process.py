@@ -21,6 +21,8 @@ from .progress import OUTPUT_CALLBACK, LineOutput
 HARD_OUTPUT_BYTES = 1024 * 1024
 TAIL_BYTES = 16 * 1024
 BWRAP = Path("/usr/bin/bwrap")
+# Where the sealed avrdude appears inside the sandbox: outside every writable mount.
+AVRDUDE_IMAGE = "/usr/libexec/solus/avrdude"
 _CLI_IMAGES: dict[str, int] = {}
 _CLI_IMAGE_LOCK = Lock()
 CANCEL_EVENT: ContextVar[Event | None] = ContextVar("arduino_cancel_event", default=None)
@@ -46,6 +48,16 @@ def closed_environment(root: Path) -> dict[str, str]:
     }
 
 
+def trusted_bwrap() -> bool:
+    """`BWRAP` is a regular, root-owned, executable file nobody else can write."""
+    try:
+        info = BWRAP.lstat()
+    except OSError:
+        return False
+    trusted = stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+    return trusted and os.access(BWRAP, os.X_OK)
+
+
 def sandbox_argv(
     cli: Path,
     writable: Path,
@@ -57,15 +69,10 @@ def sandbox_argv(
     device_fd: int | None = None,
     upload: bool = False,
     preview: bool = False,
+    images: tuple[tuple[str, int | None], ...] = (),
 ) -> tuple[str, ...]:
-    try:
-        info = BWRAP.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-            raise ArduinoError("toolchain_unavailable")
-        if not os.access(BWRAP, os.X_OK):
-            raise ArduinoError("toolchain_unavailable")
-    except OSError:
-        raise ArduinoError("toolchain_unavailable") from None
+    if not trusted_bwrap():
+        raise ArduinoError("toolchain_unavailable")
     if not preview and writable_fd is None:
         raise ArduinoError("toolchain_unavailable")
     descriptor = "<verified-cli-fd>" if preview else str(sealed_cli(cli))
@@ -106,6 +113,7 @@ def sandbox_argv(
         "--ro-bind-data",
         descriptor,
         str(cli),
+        *_image_binds(images, preview),
         "--bind-fd",
         writable_source,
         str(writable),
@@ -126,22 +134,42 @@ def sandbox_argv(
     return tuple(command)
 
 
+def _image_binds(images: tuple[tuple[str, int | None], ...], preview: bool) -> list[str]:
+    """(destination, sealed descriptor) pairs; the destinations are a closed set of one."""
+    if len(images) > 1 or any(destination != AVRDUDE_IMAGE for destination, _ in images):
+        raise ArduinoError("invalid_arguments")
+    binds: list[str] = []
+    for destination, descriptor in images:
+        if not preview and descriptor is None:
+            raise ArduinoError("toolchain_unavailable")
+        source = "<verified-avrdude-fd>" if preview else str(descriptor)
+        binds += ["--dir", str(Path(destination).parent)]
+        binds += ["--perms", "0555", "--ro-bind-data", source, destination]
+    return binds
+
+
 def sealed_cli(cli: Path) -> int:
+    from .arduino_toolchain import CLI_SHA256
+
+    return sealed_image(cli, CLI_SHA256)
+
+
+def sealed_image(path: Path, digest: str) -> int:
     """Bind execution to immutable verified bytes, not a replaceable filesystem path."""
     import fcntl
 
     from .arduino_install import read_bounded
-    from .arduino_toolchain import CLI_SHA256, _regular_digest
+    from .arduino_toolchain import _regular_digest
 
-    if _regular_digest(cli) != CLI_SHA256:
+    if _regular_digest(path) != digest:
         raise ArduinoError("cli_unavailable")
     with _CLI_IMAGE_LOCK:
-        if CLI_SHA256 in _CLI_IMAGES:
-            return _CLI_IMAGES[CLI_SHA256]
+        if digest in _CLI_IMAGES:
+            return _CLI_IMAGES[digest]
         if len(_CLI_IMAGES) >= 4:
             raise ArduinoError("resource_limit")
-        body = read_bounded(cli, 64 * 1024**2)
-        if hashlib.sha256(body).hexdigest() != CLI_SHA256:
+        body = read_bounded(path, 64 * 1024**2)
+        if hashlib.sha256(body).hexdigest() != digest:
             raise ArduinoError("cli_unavailable")
         if not hasattr(os, "memfd_create"):  # memfd sealing is Linux-only (bubblewrap path)
             raise ArduinoError("cli_unavailable")
@@ -161,7 +189,7 @@ def sealed_cli(cli: Path) -> int:
                 seals.F_ADD_SEALS,
                 seals.F_SEAL_SEAL | seals.F_SEAL_WRITE | seals.F_SEAL_GROW | seals.F_SEAL_SHRINK,
             )
-            _CLI_IMAGES[CLI_SHA256] = descriptor
+            _CLI_IMAGES[digest] = descriptor
             return descriptor
         except BaseException:
             os.close(descriptor)

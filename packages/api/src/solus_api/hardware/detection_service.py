@@ -30,6 +30,7 @@ from solus_api.hardware.cad_suggestions import (
 from solus_api.hardware.config import (
     BrainIdentity,
     ConfigDraft,
+    EntityHardwareConfig,
     FieldProvenance,
     LifecycleState,
     PartConfig,
@@ -37,6 +38,8 @@ from solus_api.hardware.config import (
     ProtocolBinding,
     ProvenanceRecord,
     TelemetryChannel,
+    _leaf_items,
+    lookup,
 )
 from solus_api.hardware.connections import connection_state
 from solus_api.hardware.detect import (
@@ -53,13 +56,22 @@ from solus_api.hardware.detect import (
     reconcile_device,
     validated_repo_root,
 )
+from solus_api.hardware.device_memory import device_context
 from solus_api.hardware.links import decide_suggestion, serialize_suggestion
 from solus_api.hardware.local_runtime import plan_session, prepare_session
 from solus_api.hardware.operations import HardwareEntityCreate, ReviewedHardwareOperations
+from solus_api.hardware.ownership import current_parent
 from solus_api.hardware.proposal_cache import PROPOSALS
 from solus_api.hardware.repo_evidence import read_repo_evidence
-from solus_api.hardware.store import robot_root
-from solus_api.models import GraphEntity, HardwareSuggestion
+from solus_api.hardware.ssh_host_devices import set_via
+from solus_api.hardware.store import (
+    PART_KINDS,
+    hardware_entity,
+    put_entity_config,
+    read_entity_config,
+    robot_root,
+)
+from solus_api.models import GraphEntity, HardwareSuggestion, SolusEntry
 
 if TYPE_CHECKING:
     from solus_api.hardware.connections import HardwareConnections
@@ -225,14 +237,18 @@ async def confirm_inspected(
     body: ConfirmIn,
     in_graph: bool,
     onboarded_by: uuid.UUID | None,
+    host: uuid.UUID | None = None,
 ) -> ConfirmResult:
     """SOL's add_parts and add_connection (SOLUSDEV-326 P2): the member's inspection, stamped on
     the card they approved, written as they saw it. The device must still be here — a bare
-    connection the very one inspected — and nothing listens to it again; no session starts."""
+    connection the very one inspected — and nothing listens to it again; no session starts.
+    For a device heard on a robot computer (P6), `local` is that computer's RemoteHost and
+    `host` its brain: the device's identity item is then reached `via` it, on the robot that owns
+    it alone."""
     matching = await _still_here(local, proposal.device_ref)
     if body.connection_only:
         _same_connection(matching, proposal)
-    return await confirm_proposal(
+    result = await confirm_proposal(
         session,
         project_id=project_id,
         proposal=proposal,
@@ -241,6 +257,9 @@ async def confirm_inspected(
         in_graph=in_graph,
         onboarded_by=onboarded_by,
     )
+    if host is not None:
+        await set_via(session, project_id, user_id, result.robot.id, proposal.device_ref, host)
+    return result
 
 
 async def add_inspected_board(
@@ -260,12 +279,26 @@ async def add_inspected_board(
     nothing listens to it again. Through the reviewed creator: the response, and whether it was
     a replay of `key`."""
     await _still_here(local, proposal.device_ref)
+    return await ReviewedHardwareOperations(session, project_id, user_id).create(
+        key,
+        HardwareEntityCreate(kind="part", name=name, config=board_config_draft(proposal, channels)),
+        in_graph=False,
+        onboarded_by=user_id,
+        external_ref=proposal.device_ref,
+    )
+
+
+_DETECTED = ProvenanceRecord(by=FieldProvenance.DETECTED)
+
+
+def board_config_draft(proposal: ProposalOut, channels: list[str]) -> ConfigDraft:
+    """A lone board's config as inspected: one live telemetry channel per column, and the one
+    brain that reaches it with the driver that was heard."""
     identity = proposal.identity
     if identity is None or proposal.driver_id is None or proposal.stream is None:
         raise APIError(422, "validation_error", "Only a board that streams lines is added alone")
-    detected = ProvenanceRecord(by=FieldProvenance.DETECTED)
     try:
-        draft = ConfigDraft(
+        return ConfigDraft(
             component=PartConfig(
                 telemetry=[TelemetryChannel(name=channel) for channel in channels],
                 lifecycle=LifecycleState.LIVE,
@@ -281,16 +314,125 @@ async def add_inspected_board(
                     protocol=ProtocolBinding(driver_id=proposal.driver_id, params=proposal.params),
                 )
             ],
-            provenance={"component": detected, "identity": detected},
+            provenance={"component": _DETECTED, "identity": _DETECTED},
         )
     except ValidationError:
         raise APIError(422, "validation_error", "The board's channels cannot be stored") from None
-    return await ReviewedHardwareOperations(session, project_id, user_id).create(
-        key,
-        HardwareEntityCreate(kind="part", name=name, config=draft),
-        in_graph=False,
-        onboarded_by=user_id,
-        external_ref=proposal.device_ref,
+
+
+@dataclass(frozen=True)
+class ReplaceableBoard:
+    """The lone part whose own device an inspection heard, as its Update card names it."""
+
+    part: GraphEntity
+    version: int
+    channels: list[str]
+    driver: dict[str, Any] | None  # the brain's `{driver_id, params}` an update replaces
+
+
+async def replaceable_board(
+    session: AsyncSession, project_id: uuid.UUID, device_ref: str
+) -> ReplaceableBoard | None:
+    """The part add_parts updates in place instead of adding a second one: the device's ONLY
+    holder, a part on no robot the bound read scope's member can see, whose config is this one
+    device and nothing wired behind it. Anything else is None: the add keeps its 409."""
+    context = await device_context(session, project_id, [{"device_ref": device_ref}], None)
+    holders = {held for held, _ in context.holders.get(device_ref, ())}
+    if len(holders) != 1:
+        return None
+    try:
+        part = await hardware_entity(session, project_id, holders.pop())
+        if part.kind not in PART_KINDS or await current_parent(session, project_id, part.id):
+            return None
+        entry, config = await read_entity_config(session, project_id, part.id)
+    except APIError:  # hidden from this member, several owners, or a config to migrate first
+        return None
+    if entry is None or config is None or config.bus_map:
+        return None
+    if [brain.device_ref for brain in config.identity] != [device_ref]:
+        return None
+    telemetry = config.component.telemetry if config.component is not None else []
+    protocol = config.identity[0].protocol
+    return ReplaceableBoard(
+        part,
+        entry.config_version,
+        [channel.name for channel in telemetry],
+        protocol.model_dump(mode="json") if protocol is not None else None,
+    )
+
+
+def _under(path: str, *roots: str) -> bool:
+    return any(path == root or path.startswith(f"{root}.") for root in roots)
+
+
+def _following(current: EntityHardwareConfig, draft: dict[str, Any]) -> dict[str, Any]:
+    """`current` (one brain) following the draft's channels and driver, and nothing its Update
+    card does not show: a channel whose name survives keeps its unit, range and display, the
+    brain its kind and the part its lifecycle, each with the record of who set it."""
+    kept = current.model_dump(mode="json")
+    component = kept["component"] or {}
+    before = component.get("telemetry", [])
+    position = {channel["name"]: index for index, channel in enumerate(before)}
+    detected = _DETECTED.model_dump(mode="json")
+    records = {"identity": detected, "component.telemetry": detected}
+    telemetry = []
+    for index, channel in enumerate(draft["component"]["telemetry"]):
+        was = position.get(channel["name"])
+        telemetry.append(channel if was is None else before[was])
+        if was is None:
+            continue
+        old = f"component.telemetry.{was}."
+        for path, _ in _leaf_items(before[was], old):
+            if path != f"{old}name":
+                record = current.provenance_of(path).model_dump(mode="json")
+                records[f"component.telemetry.{index}.{path.removeprefix(old)}"] = record
+    records["identity.0.kind"] = current.provenance_of("identity.0.kind").model_dump(mode="json")
+    if lookup(current.provenance, "component.lifecycle") is None:
+        records["component.lifecycle"] = detected  # no component before: the default, unchanged
+    replaced = ("identity", "component.telemetry")
+    return {
+        **kept,
+        "component": {**component, "telemetry": telemetry},
+        "identity": [{**draft["identity"][0], "kind": current.identity[0].kind}],
+        "provenance": {
+            **{k: v for k, v in kept["provenance"].items() if not _under(k, *replaced)},
+            **records,
+        },
+    }
+
+
+async def update_inspected_board(
+    session: AsyncSession,
+    local: Any,
+    *,
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+    part: GraphEntity,
+    proposal: ProposalOut,
+    channels: list[str],
+    expected_version: int,
+) -> SolusEntry:
+    """SOL's add_parts on a lone part's own device (SOLUSDEV-326 P5): the part follows what its
+    board streams now. Only its telemetry channel list and its one brain's driver and params are
+    replaced (`_following`), at `expected_version` (else 409 `config_conflict`, as is a config
+    that is no longer that one brain alone); its id, name, `external_ref` and every other config
+    field stay. The device must still be here; nothing listens to it again."""
+    await _still_here(local, proposal.device_ref)
+    draft = board_config_draft(proposal, channels).model_dump(mode="json")
+    _, current = await read_entity_config(session, project_id, part.id)
+    if current is None or len(current.identity) != 1 or current.bus_map:
+        raise APIError(409, "config_conflict", "Configuration changed; review the current version")
+    try:
+        config = EntityHardwareConfig.model_validate(_following(current, draft))
+    except ValidationError:
+        raise APIError(422, "validation_error", "The board's channels cannot be stored") from None
+    return await put_entity_config(
+        session,
+        project_id,
+        part,
+        config,
+        expected_version=expected_version,
+        created_by=user_id,
     )
 
 

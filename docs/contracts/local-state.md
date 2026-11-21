@@ -1,10 +1,11 @@
 # Local State — machine-local files under `~/.solus`
 
-**Last updated:** 2026-11-19. `config.json` documented (`sol`, `mcp_runtime`) for SOLUSDEV-329 (ADR-034 amendment 2026-11-19).
+**Last updated:** 2026-11-21. SOLUSDEV-326 P6 adds `ssh/known_hosts` and the robot-side agent (ADR-034 amendment 2026-11-15); the 2026-11-21 wording states the agent's launch path from the home directory, the survey's temporary directory, the refused-key command's read of the pin file, and what a release clears. `config.json` documented (`sol`, `mcp_runtime`) for SOLUSDEV-329 (ADR-034 amendment 2026-11-19).
 
 **Ratified:** in-session at the SOLUSDEV-166 MR (ADR-034). Design: `docs/architecture/solus-folder.md`.
 **Shapes:** `packages/shared-types/src/local-state.ts` (TypeScript) ·
-`packages/contracts/python/solus_contracts/local_state.py` (Python).
+`packages/contracts/python/solus_contracts/local_state.py` (Python). `ssh/known_hosts` is a line
+format with a Python shape only: `packages/contracts/python/solus_contracts/ssh_known_hosts.py`.
 **Fixtures:** `packages/shared-types/fixtures/local-state/` — validated by BOTH suites; the
 `_fields.json` manifest is regenerated from the pydantic serialization aliases
 (`packages/companion/tests/test_local_state_contract.py`) and checked by the TS field lists.
@@ -16,16 +17,17 @@ computer. The team-shared repo `.solus/` layer (TOML) is a separate, later contr
 **project-level `.solus`** (SOLUSDEV-240) is server-stored — see `docs/api/solus.md`; it never
 touches this directory.
 
-| Path                                  | Contents                                                                                                                                                                                                                                                                                                                                                                                                          | Writer               | Readers                               |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------------------------------------- |
-| `~/.solus/companion_id`               | 32-hex machine identity (pre-dates this)                                                                                                                                                                                                                                                                                                                                                                          | companion            | companion                             |
-| `~/.solus/projects.json`              | `ProjectRegistry` — project→working-copy                                                                                                                                                                                                                                                                                                                                                                          | desktop MAIN process | desktop main, companion               |
-| `~/.solus/config.json`                | machine prefs. File-level `schema_version` 1, 64 KiB cap, 0600, atomic writes; unknown keys preserved by every writer, a newer `schema_version` leaves the file read-only. Keys: `sol` `{screenIntelligence, hotkeys, drive}` (SOLUSDEV-252, `docs/architecture/sol-window.md` §7); `mcp_runtime` `{schema_version: 1, python: {mode: auto\|path\|managed, path?}}` — this machine's base interpreter for MCP fork environments (ADR-034 amendment 2026-11-19, `docs/architecture/mcp-fork-runtime.md` §8) | desktop MAIN process | desktop main (passes the choice to the companion CLI as `--python`) |
-| `~/.solus/projects/<id>/`             | `sol/<conversationId>.json` — SOL chat cache (`{schema_version: 1, items: [{role, content}]}`, 0600, atomic writes, 2 MB byte cap; ADR-034 amendment 2026-09-01). `hardware.json` is specified below; other content **reserved**                                                                                                                                                                                  | desktop MAIN process | desktop main/renderer                 |
-| `~/.solus/preferences.json`           | `EngineeringPreferences` — the user's engineering conventions (`schema_version` 1; `freeText` ≤ 2,400 chars, `codeStyle`/`mechanical`/`electrical`/`documentation`/`unitsStandards` ≤ 800 chars each, `updatedAt`); the one Layer-1 file the USER authors. 0600, atomic writes, 64 KiB byte cap; attached to each SOL turn by the desktop, never stored server-side (ADR-034 amendment 2026-09-06 / SOLUSDEV-244) | desktop MAIN process | desktop main/renderer                 |
-| `~/.solus/logs/`                      | log files — **reserved** (Ticket E)                                                                                                                                                                                                                                                                                                                                                                               | —                    | —                                     |
-| `~/.solus/extensions/<id>/<version>/` | extracted extension bundle — `extension.toml`, assets, entry HTML/JS (a machine-local CACHE of an installed version; the registry is the source of truth). 0600 files under 0700 dirs; content-hash verified before first use; **never executed by main** — served read-only to sandboxed frames via `solus-ext://`; deletable at any time (ADR-034 amendment 2026-09-03 / ADR-035)                               | desktop MAIN process | desktop main (`solus-ext://` handler) |
-| `~/.solus/extensions/index.json`      | `ExtensionIndex` — installed extension id → `{ version, contentHash, installedAt, source, devPath? }` (`schema_version` 1, 1 MiB cap, atomic writes)                                                                                                                                                                                                                                                              | desktop MAIN process | desktop main                          |
+| Path                                  | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Writer                 | Readers                                                             |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------- |
+| `~/.solus/companion_id`               | 32-hex machine identity (pre-dates this)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | companion              | companion                                                           |
+| `~/.solus/projects.json`              | `ProjectRegistry` — project→working-copy                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | desktop MAIN process   | desktop main, companion                                             |
+| `~/.solus/config.json`                | machine prefs. File-level `schema_version` 1, 64 KiB cap, 0600, atomic writes; unknown keys preserved by every writer, a newer `schema_version` leaves the file read-only. Keys: `sol` `{screenIntelligence, hotkeys, drive}` (SOLUSDEV-252, `docs/architecture/sol-window.md` §7); `mcp_runtime` `{schema_version: 1, python: {mode: auto\|path\|managed, path?}}` — this machine's base interpreter for MCP fork environments (ADR-034 amendment 2026-11-19, `docs/architecture/mcp-fork-runtime.md` §8) | desktop MAIN process   | desktop main (passes the choice to the companion CLI as `--python`) |
+| `~/.solus/projects/<id>/`             | `sol/<conversationId>.json` — SOL chat cache (`{schema_version: 1, items: [{role, content}]}`, 0600, atomic writes, 2 MB byte cap; ADR-034 amendment 2026-09-01). `hardware.json` is specified below; other content **reserved**                                                                                                                                                                                                                                                                           | desktop MAIN process   | desktop main/renderer                                               |
+| `~/.solus/preferences.json`           | `EngineeringPreferences` — the user's engineering conventions (`schema_version` 1; `freeText` ≤ 2,400 chars, `codeStyle`/`mechanical`/`electrical`/`documentation`/`unitsStandards` ≤ 800 chars each, `updatedAt`); the one Layer-1 file the USER authors. 0600, atomic writes, 64 KiB byte cap; attached to each SOL turn by the desktop, never stored server-side (ADR-034 amendment 2026-09-06 / SOLUSDEV-244)                                                                                          | desktop MAIN process   | desktop main/renderer                                               |
+| `~/.solus/logs/`                      | log files — **reserved** (Ticket E)                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | —                      | —                                                                   |
+| `~/.solus/extensions/<id>/<version>/` | extracted extension bundle — `extension.toml`, assets, entry HTML/JS (a machine-local CACHE of an installed version; the registry is the source of truth). 0600 files under 0700 dirs; content-hash verified before first use; **never executed by main** — served read-only to sandboxed frames via `solus-ext://`; deletable at any time (ADR-034 amendment 2026-09-03 / ADR-035)                                                                                                                        | desktop MAIN process   | desktop main (`solus-ext://` handler)                               |
+| `~/.solus/extensions/index.json`      | `ExtensionIndex` — installed extension id → `{ version, contentHash, installedAt, source, devPath? }` (`schema_version` 1, 1 MiB cap, atomic writes)                                                                                                                                                                                                                                                                                                                                                       | desktop MAIN process   | desktop main                                                        |
+| `~/.solus/ssh/known_hosts`            | Solus's own pinned robot host keys: OpenSSH known_hosts cut down to `<brain id> <key type> <base64>` lines, specified below. 0600 under a 0700 `ssh/`; written only after an approved "Trust and pin" card; never synced (ADR-034 amendment 2026-11-15 / SOLUSDEV-326)                                                                                                                                                                                                                                     | local API (SSH runner) | local API; ssh(1) read-only, in the two ways below                  |
 
 Reserved entries are named by ADR-034 but carry no schema yet; a schema lands here (and in both
 packages) before the first byte is written to them.
@@ -234,10 +236,114 @@ Portable configuration records the opaque source reference and verified values; 
 is not provenance in the shared document. A saved port hint never establishes device identity,
 and detachment expires serial-less or duplicate-device selection.
 
+## `ssh/known_hosts` — pinned robot host keys
+
+**Status:** ADR-034 amendment 2026-11-15 (SOLUSDEV-326 P6). The one Layer-1 file that is not
+JSON: ssh(1) reads it, so it is OpenSSH known_hosts format, cut down to one line shape.
+
+    0b6f1c2e-3d4a-4b5c-8d9e-0f1a2b3c4d5e ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB+Ry4Od7kOQPFhw1Fg9A6KJ6LGyfSMQCunE3zfb8PpN
+
+| Part         | Contract                                                                                                                                                                                                                                                                 |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| line         | `<brain id> <key type> <key>` and LF, matched whole: single spaces, no tab, CR or other text.                                                                                                                                                                            |
+| `<brain id>` | The onboard brain's graph UUID, canonical lower-case `8-4-4-4-12`. ssh gets it as `HostKeyAlias`, so no line names a hostname, address or port. A robot computer is identified by its pinned key (device ref `ssh:<fingerprint>`), so a brain id names one key for life. |
+| `<key type>` | `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521` or `ssh-rsa`. No DSA, certificate or security-key types.                                                                                                                              |
+| `<key>`      | Canonical base64 (at most 4,096 characters plus padding) of the public key blob: length-prefixed strings, the first equal to `<key type>`, then exactly that type's fields (ed25519 one, ECDSA two, RSA two) and no trailing bytes.                                      |
+
+- **Rejected anywhere in the file:** markers (`@cert-authority`, `@revoked`), hashed hosts
+  (`|1|…`), wildcards and negations, `[host]:port`, comma lists, hostnames, comments, blank
+  lines, a missing final LF, non-ASCII bytes, and a brain id pinned twice.
+- **Bounds:** at most **256 KiB** (`KNOWN_HOSTS_MAX_BYTES`) and **256** lines
+  (`KNOWN_HOSTS_MAX_ENTRIES`). The empty file is valid; it and an absent file pin nothing.
+- **One pin per host:** the key the card showed, ed25519 first, then ECDSA, then RSA. ssh is
+  offered that type only (`HostKeyAlgorithms`; `ssh-rsa` means `rsa-sha2-512,rsa-sha2-256`).
+- **Modes:** `~/.solus` 0700, `ssh/` 0700, `known_hosts` 0600, all owned by the user. The
+  writer creates and tightens the two directories (ground rule 4); it never loosens or
+  re-owns anything.
+- **Reading fails closed.** A symlink at `ssh/` or `known_hosts`, another owner, a file that
+  is not regular, any group or other permission bit, or one line outside the grammar makes
+  the whole file unreadable. No host is then trusted: every SSH tool refuses with
+  `host_keys_unreadable`, a Problem card that names the file. Solus never repairs,
+  truncates, deletes or rewrites an unreadable file, and writes no pin while it is
+  unreadable; the user fixes or moves it by hand.
+- **Writing.** Only the local API writes, and only the pin an approved "Trust and pin" card
+  names (its SHA256 fingerprint is on the card). Lines are added, never replaced: under an
+  exclusive `flock` on `ssh/`, a brain id with no line gains one, a brain id that already holds
+  exactly that key writes nothing, and a brain id that holds any other key refuses the write. The
+  whole file is re-validated, written to `.known_hosts.<random>.tmp` in `ssh/`
+  (`O_CREAT|O_EXCL|O_NOFOLLOW`, 0600), fsynced and renamed over `known_hosts`.
+- **The brain records the consent.** Each approved pin's key type and SHA256 fingerprint are
+  also recorded on its brain in the graph. Before every call the runner compares the file's
+  pin with that record; a file pin that differs from it is treated as a changed key. The
+  file is what ssh reads; the brain is the record of what the person approved.
+- **A release clears the record and keeps the line.** When no robot holds the computer any
+  more (its robot was deleted, or the robot's configuration no longer names it), the brain's
+  record of the pin is removed and this file is left as it is. A line whose brain holds no
+  record trusts nothing: connecting that computer again takes a new "Trust and pin" card,
+  which records the pin on the brain again and, since the line already holds that key, writes
+  nothing here.
+- **A changed key never changes this file.** ssh refuses it (`StrictHostKeyChecking=yes`), and
+  Solus stops every call to that brain (`host_key_changed`). The computer answering with the new
+  key is a new identity: only its own "Trust and pin" card pins it, under a new brain id, and
+  when the address it answers at was last another brain's, that card shows both fingerprints.
+  The old line stays.
+- **What ssh sees.** Per call, the runner copies the one validated line for the target brain
+  into a private temporary file and passes `-F /dev/null`, `UserKnownHostsFile=<that copy>`,
+  `GlobalKnownHostsFile=/dev/null`, `HostKeyAlias=<brain id>`, `StrictHostKeyChecking=yes`,
+  `UpdateHostKeys=no`, `CheckHostIP=no` and `BatchMode=yes`. An ssh that Solus starts never
+  opens `known_hosts` itself.
+- **The person's own ssh reads it in one case.** When a robot computer refuses the person's
+  key, the card gives them an `ssh-copy-id` command for their own terminal that names this
+  file: `UserKnownHostsFile=~/.solus/ssh/known_hosts`, `HostKeyAlias=<brain id>`,
+  `StrictHostKeyChecking=yes`, `CheckHostIP=no` and `UpdateHostKeys=no`. Their ssh checks the
+  server against the pin before it asks for a password. With those options it only reads the
+  file: it adds, changes and removes no line.
+- **No secrets.** Public host keys only. ssh authenticates with the user's own agent and
+  default identities; Solus never asks for, sees or stores a password, passphrase or private
+  key.
+- **Never synced**, never sent to the API as configuration, never in model context. One file
+  per machine and OS user; Solus accounts on that machine share it (a pin vouches for a
+  host's key, not for who may use the host). A pin is per project, because a brain id is:
+  the same computer in two projects is pinned twice, each through its own card.
+- **Contract twin: Python only.**
+  `packages/contracts/python/solus_contracts/ssh_known_hosts.py` exports `SSH_DIRNAME`,
+  `KNOWN_HOSTS_FILENAME`, `SSH_DIR_MODE`, `KNOWN_HOSTS_FILE_MODE`, `KNOWN_HOSTS_MAX_BYTES`,
+  `KNOWN_HOSTS_MAX_ENTRIES`, `KEY_TYPES`, `HostKeyPin`, `KnownHostsError`, `valid_key`,
+  `fingerprint`, `parse_known_hosts` and `format_known_hosts`. There is no TypeScript twin:
+  no TypeScript process reads or writes the file (SSH runs only in the local API). There is
+  no `_fields.json` entry, since a line grammar has no JSON fields to keep in step. Its test
+  is `packages/companion/tests/test_ssh_known_hosts_contract.py`, beside the other Layer-1
+  contract tests.
+- **Forward rule:** a line written by a later Solus that this build cannot parse makes the
+  file unreadable here (fail closed), which also keeps this build from rewriting it (ground
+  rule 6).
+
+## On a robot computer: `~/.solus/agent/<sha256>.pyz`
+
+ADR-034 amendment 2026-11-15. On a robot computer reached over SSH, Solus writes only
+`~/.solus/agent/<sha256>.pyz`: the standard-library relay agent (Python 3.8 or later), named
+by the SHA-256 of its bytes, with `~/.solus` and `agent/` 0700 and the file 0600, owned by
+the SSH user. An upload lands under a temporary name inside `agent/` and is renamed once its
+digest checks; an older `<sha256>.pyz` in `agent/` is removed then. It runs as that user
+over the SSH channel's stdio (`/usr/bin/python3 -I -S -B ~/.solus/agent/<sha256>.pyz
+<nonce>`) and checks its own digest against its name before it answers: no root, no
+service, no open port, no site packages, nothing written outside `agent/`. The launch names
+the file from the home directory (`~/`), never by a path relative to where the session
+starts, so a login shell whose startup files change directory cannot make it name another
+file.
+
+One thing more is written and removed again (ADR-034, clarified 2026-11-21): a survey's ROS
+commands write their log files into a temporary directory that the survey creates and removes
+before it ends, and ROS's middleware may hold short-lived shared-memory files under `/dev/shm`
+while a command runs. A survey that ends normally leaves nothing on the robot computer.
+
 ## Ground rules (all `~/.solus` files)
 
-1. **JSON only** for machine-written files (the companion's zero-YAML posture stands).
-2. **Every file carries `schema_version`.**
+1. **JSON only** for machine-written files (the companion's zero-YAML posture stands). The
+   one exception is `ssh/known_hosts`: ssh(1) reads it, so it is OpenSSH format cut down to
+   the grammar above.
+2. **Every file carries `schema_version`**, except `ssh/known_hosts`, whose grammar is its
+   version: a line outside it makes the file unreadable (rule 7).
 3. **Atomic writes**: write a temp file in the same directory, then rename.
 4. **`~/.solus` is 0700** (`SOLUS_HOME_MODE`); creation and takeover both enforce it.
 5. **Never secrets.** `HOME` survives the companion's `env -i` scrub, so MCP fork processes can
@@ -247,8 +353,10 @@ and detachment expires serial-less or duplicate-device selection.
    (TS: `{ ok: false, reason: "newer" }`; Python: `ValidationError`) must leave the file
    untouched — rewriting it would turn a downgrade into data loss.
 7. **Corrupt files never crash a reader**. Registry/cache parse failures degrade as specified
-   above. The hardware source/hint file is an exception: corruption requires explicit relinking
-   and must not be automatically overwritten. Newer files are always protected.
+   above. The hardware source/hint file and `ssh/known_hosts` are exceptions: corruption
+   requires explicit relinking (hardware) or a fix by hand while every SSH host stays stopped
+   (`ssh/known_hosts`), and neither file is ever automatically overwritten. Newer files are
+   always protected.
 
 ## The registry file is untrusted input
 
@@ -268,6 +376,9 @@ side is the real trust boundary for the companion sink:
   renderer: http(s) userinfo (including a bare `token@host`) is removed, an ssh `git@` username is
   kept (it is required to clone), and a credential-bearing opaque value is dropped entirely. Legacy
   files are cleaned on read.
+- **`ssh/known_hosts`** is held to its grammar on every read and write. A fork could still
+  write a well-formed line, so each pin is checked against the fingerprint its brain recorded
+  when the card was approved.
 
 ## Consumers
 
@@ -279,11 +390,20 @@ side is the real trust boundary for the companion sink:
   touches these paths directly (ADR-035 §1, §4).
 - **Companion**: today only `companion_id`; later tickets may read `projects.json` via
   `solus_contracts.local_state`.
+- **Local API, SSH runner** (`livebench/src/livebench/deploy/`, SOLUSDEV-326 P6): the only
+  writer of `ssh/known_hosts` and the only reader inside Solus. Nothing else in Solus opens
+  it; the person's own ssh reads it only through the refused-key command above.
 
 ## `config.json` → `mcp_runtime` — the MCP fork interpreter choice
 
 ```json
-{ "schema_version": 1, "mcp_runtime": { "schema_version": 1, "python": { "mode": "path", "path": "/opt/homebrew/bin/python3.12" } } }
+{
+  "schema_version": 1,
+  "mcp_runtime": {
+    "schema_version": 1,
+    "python": { "mode": "path", "path": "/opt/homebrew/bin/python3.12" }
+  }
+}
 ```
 
 - `mcp_runtime.schema_version` (required, integer). Currently `1`; a newer value is read-only to

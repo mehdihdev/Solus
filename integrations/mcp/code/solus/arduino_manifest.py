@@ -11,6 +11,10 @@ SOURCE_SHA256 = "8b1dc76b3cd2420680db6e9f8ecfea6386a86fe16f0a7af47a966649625df50
 SOURCE_RETRIEVED_AT = "2026-09-12T21:04:04Z"
 CLI_VERSION = "1.5.1"
 CLI_SHA256 = "b878632298958d61fd1eb19e70ac5d2e803d83db8930bc72dc6915eee6e8f433"
+# The executable inside the pinned arduino/avrdude archive, pinned again by its own
+# digest; its path is relative to the isolated data/packages directory.
+AVRDUDE_SHA256 = "93adc25e4553adc7ddabe226469a0a0b650583ccb27b581d24689b481b5c4aac"
+AVRDUDE_PATH = "arduino/tools/avrdude/8.0.0-arduino1/bin/avrdude"
 
 
 @dataclass(frozen=True, slots=True)

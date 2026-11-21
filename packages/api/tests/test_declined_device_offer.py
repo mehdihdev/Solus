@@ -147,6 +147,9 @@ async def test_approving_a_device_offer_dismisses_nothing(
         ("hardware.add_parts", {"proposal": {}}),
         ("hardware.inspect_device", {"device_ref": "usb:a/b\nApprove"}),
         ("hardware.inspect_device", {"device_ref": ["usb:A"]}),
+        # P6: a device behind a robot computer is not the laptop's: machine memory stays its own.
+        ("hardware.inspect_device", {**INSPECT[1], "host_id": str(uuid.uuid4())}),
+        ("hardware.add_parts", {**ADD_PARTS[1], "host": str(uuid.uuid4())}),
     ],
 )
 async def test_only_a_device_offers_own_well_formed_device_is_dismissed(

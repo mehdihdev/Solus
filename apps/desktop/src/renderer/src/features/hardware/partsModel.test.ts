@@ -1,6 +1,6 @@
 // SOLUSDEV-326 P3: the parts list's groups, counts and order.
 import { describe, expect, it } from 'vitest'
-import { expectedKeys, groupParts } from './partsModel'
+import { expectedKeys, groupParts, robotRows } from './partsModel'
 import { device } from './testing/fixtures'
 import { machine, part, robot } from './testing/parts'
 
@@ -153,6 +153,32 @@ describe('groupParts', () => {
     const { groups } = groupParts(data, [], left)
     expect(groups[0].rows[0].status).toEqual({ kind: 'last_seen', at: '2026-11-16T10:00:00.000Z' })
     expect(groups[1].rows[0].status).toEqual({ kind: 'last_seen', at: '2026-11-16T10:00:01.000Z' })
+  })
+})
+
+// SOLUSDEV-326 P4: the Workspace reads a robot's status with this page's derivation.
+describe('robotRows', () => {
+  const arm = robot('r1', 'Arm')
+  const imu = { ...part('p1', 'imu', { device_ref: 'usb:a', model: 'BNO055' }) }
+  const motor = part('p2', 'motor', { created_at: '2026-11-02T00:00:00Z' })
+
+  it('reads a robot in the Workspace as the Hardware page does', () => {
+    const plugged = robotRows(arm, [motor, imu], [], [device('usb:a')])
+    expect(plugged.rows.map((row) => row.name)).toEqual(['imu', 'motor'])
+    expect(plugged.rows[0]).toMatchObject({ what: 'BNO055', status: { kind: 'connected' } })
+    expect(plugged.status).toEqual({ kind: 'connected' })
+
+    const keyed = { ...arm, source_key: 'usb:arm' }
+    const remembered = machine([{ device_ref: 'usb:arm', last_seen: '2026-11-14T00:00:00Z' }])
+    expect(robotRows(keyed, [motor, imu], [remembered], []).status).toEqual({
+      kind: 'last_seen',
+      at: '2026-11-14T00:00:00Z'
+    })
+  })
+
+  it('calls a robot with no parts a plain connection', () => {
+    const plain = robot('r2', 'Plain', { connection: { status: 'connected' } })
+    expect(robotRows(plain, [], [], []).status).toEqual({ kind: 'streaming' })
   })
 })
 

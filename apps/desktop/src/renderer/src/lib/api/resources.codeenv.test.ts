@@ -6,6 +6,7 @@ import type { ApiClient } from './client'
 import type { Source } from './resources'
 import {
   EMPTY_CODE_ENVIRONMENT_VIEW,
+  checkCodeEnvironmentVersions,
   getCodeEnvironment,
   type CodeEnvironmentView
 } from './resources.codeenv'
@@ -83,6 +84,30 @@ const FULL: CodeEnvironmentView = {
     split: true
   }
 }
+
+describe('checkCodeEnvironmentVersions', () => {
+  // SOLUSDEV-326 (T34c): docs/api/code-environment.md §2.1.
+  it('POSTs the check-versions route with the machine id, and widens the answer', async () => {
+    const calls: unknown[][] = []
+    const client: ApiClient = {
+      request: vi.fn(async (...args: unknown[]) => {
+        calls.push(args)
+        return { source: SOURCE, probe: FULL.probe } as never
+      }),
+      requestPage: vi.fn(async () => {
+        throw new Error('unused')
+      })
+    }
+
+    const out = await checkCodeEnvironmentVersions('p 1', 'm/1', client)
+
+    expect(calls).toEqual([
+      ['/projects/p%201/code-environment/check-versions?machine_id=m%2F1', { method: 'POST' }]
+    ])
+    expect(out.probe).toEqual(FULL.probe)
+    expect(out.conflicts).toEqual([])
+  })
+})
 
 describe('getCodeEnvironment', () => {
   it('GETs the project route with the machine id as a query parameter, encoded', async () => {

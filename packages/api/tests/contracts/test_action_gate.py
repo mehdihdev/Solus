@@ -200,6 +200,15 @@ def test_the_open_card_fixture_validates() -> None:
     opened = OpenCards.model_validate(load("open-card"))
     assert opened.card is not None and opened.card.card.resumes
     assert OpenCards.model_validate({"card": None, "queued": 0}).card is None
+    # §Cards 3: the stored rows ride along, optional and bounded like the frame's.
+    assert [row.label for row in opened.card.preview] == ["Host", "Expects"]
+    card = load("open-card")["card"]
+    row = {"label": "x", "before": None, "after": "y"}
+    without = {key: value for key, value in card.items() if key != "preview"}
+    assert OpenCards.model_validate({"card": without, "queued": 0}).card.preview == []  # type: ignore[union-attr]
+    for bad in ([row] * 51, [{**row, "after": "y" * 501}], [{**row, "extra": 1}]):
+        with pytest.raises(ValidationError):
+            OpenCards.model_validate({"card": {**card, "preview": bad}, "queued": 0})
     assert OPEN_CARDS_ROUTE == "/api/v1/projects/{project_id}/sol/cards/open"
 
 

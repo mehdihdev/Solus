@@ -66,6 +66,24 @@ async def test_generic_json_lines_get_the_port_identity() -> None:
     assert received[1].values == {"volt": 12.1}
 
 
+async def test_generic_json_lines_carry_the_topic_they_are_given() -> None:
+    """SOLUSDEV-326: a reader that knows its device ref names its generic lines by it, never by
+    the tty path, which moves when the device re-enumerates."""
+    master, slave = os.openpty()
+    port = pyserial.Serial(os.ttyname(slave), baudrate=115200, timeout=0.2)
+    os.write(master, b'{"volt": 12.1}\n')
+
+    source = SerialPacketSource(port, topic="usb:port-5-1.2.3", clock=clock)
+    received = []
+    async for p in source:
+        received.append(p)
+        await source.aclose()
+    os.close(master)
+    os.close(slave)
+
+    assert [p.device_id for p in received] == ["usb:port-5-1.2.3"]
+
+
 def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:

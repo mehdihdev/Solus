@@ -83,8 +83,9 @@ export function ProjectMenu({
         <ProjectEditModal
           initialName={project.name}
           initialDescription={project.description ?? ''}
+          initialSettings={project.settings}
           onClose={() => setRenaming(false)}
-          onSubmit={(name, description) => actions.editProject(project.id, name, description)}
+          onSubmit={(...edit) => actions.editProject(project.id, ...edit)}
         />
       )}
       {deleting && (

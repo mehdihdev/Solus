@@ -50,6 +50,10 @@ NEVER_REPLAYED_CODE_TOOLS: frozenset[str] = frozenset(
         "profile_delete",
         "install",
         "create_environment",
+        # A board that may already have restarted is never restarted again by a retry
+        # (code-command-execution.md §5.4).
+        "arduino_upload",
+        "arduino_read_chip",
     }
 )
 

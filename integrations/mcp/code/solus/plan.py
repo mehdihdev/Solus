@@ -14,7 +14,7 @@ against its pinned search roots — never the inherited PATH.
 
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -56,6 +56,14 @@ _FORBIDDEN_CHARS = ("\x00", "\n", "\r")
 
 Which = Callable[[str], str | None]
 Args = dict[str, Any]
+#: §10.1 (SOLUSDEV-326 T22): the only arguments of an info-only command.
+INFO_ONLY_FLAGS = frozenset({"--version", "--help"})
+
+
+def info_only(argv: Sequence[str]) -> bool:
+    """Exactly `[program, "--version"]` or `[program, "--help"]`: `execute` runs it from an
+    empty private directory with every version-manager selector removed."""
+    return len(argv) == 2 and argv[1] in INFO_ONLY_FLAGS
 
 
 @dataclass(frozen=True)
@@ -86,10 +94,14 @@ class Plan:
     #: `profile_capture`: the profile being captured and its resolved setup file.
     capture_name: str | None = None
     setup_file: str | None = None
-    #: §10.1: "workspace" | "system" for an accepted plan, None when refused.
+    #: §10.1: "device" | "workspace" | "outside" | "user" | "system"; None when refused.
     program_scope: str | None = None
     #: The planned program's realpath; execute refuses when it changed (TOCTOU).
     program_realpath: str | None = None
+    #: §3.1, `exec` only: the caller (Build auto-run) asked for the bubblewrap namespace.
+    confine: bool = False
+    #: §3.1, `exec` only: this command can run there. Build auto-runs nothing else.
+    confinable: bool = False
 
     def answer(self) -> dict[str, Any]:
         """The §2.2 wire shape: the argv plus sandbox, profile and environment."""
@@ -115,6 +127,10 @@ class Plan:
         }
         if self.action == "process_start":
             answer["interactive"] = self.interactive
+        if self.ok and self.action == "exec":
+            answer["confinable"] = self.confinable
+        if self.ok and info_only(self.argv):
+            answer["isolated"] = True  # the card says where and with what it really runs
         return answer
 
 
@@ -361,9 +377,17 @@ def plan_action(root: Path, action: object, args: object, *, which: Which) -> Pl
     from .command_plan import planned_program, program_scope
 
     program = planned_program(root, planned.argv[0], which)
-    return replace(
+    planned = replace(
         planned,
         sandbox=kind,
         program_scope=program_scope(root, planned, program),
         program_realpath=os.path.realpath(program) if program is not None else None,
     )
+    if action != "exec":
+        return planned
+    from .confine import UNAVAILABLE, confinable  # lazy, like command_plan
+
+    can = confinable(root, planned)
+    if planned.confine and not can:
+        return _refuse(action, UNAVAILABLE)  # §3.1: never run unconfined instead
+    return replace(planned, confinable=can)

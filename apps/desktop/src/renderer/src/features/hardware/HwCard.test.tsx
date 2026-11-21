@@ -134,6 +134,58 @@ describe('copy that must fit', () => {
   })
 })
 
+describe('the stored rows behind "more" (contract §Cards 3)', () => {
+  const ROWS = [
+    { label: 'Content', before: 'id usb:5B42', after: 'id usb:port-5-1.2.3' },
+    { label: 'Bytes', before: null, after: '412' }
+  ]
+  const rowTexts = (): (string | null)[] =>
+    screen.getAllByRole('listitem').map((item) => item.textContent)
+
+  it.each([
+    ['Expert', null],
+    ['Guide', 'Saving writes the file in your folder.']
+  ])('in %s, "more" shows every row: its label, then before → after', (_mode, more) => {
+    render(<HwCard card={card({ more })} rows={ROWS} />)
+    expect(screen.queryByRole('list')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'more' }))
+    expect(screen.getByRole('list', { name: 'The complete action' })).toBeInTheDocument()
+    expect(rowTexts()).toEqual(['Contentid usb:5B42 → id usb:port-5-1.2.3', 'Bytes412'])
+    if (more) expect(screen.getByText(more)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'less' }))
+    expect(screen.queryByRole('list')).toBeNull()
+  })
+
+  it('prints a row as text, never as HTML, and keeps its line breaks', () => {
+    const rows = [{ label: '<i>L</i>', before: null, after: 'one\n<img src=x onerror=alert(1)>' }]
+    const view = render(<HwCard card={card()} rows={rows} />)
+    fireEvent.click(screen.getByRole('button', { name: 'more' }))
+    expect(view.container.querySelector('.hw-card__rows img, .hw-card__rows i')).toBeNull()
+    expect(rowTexts()).toEqual(['<i>L</i>one\n<img src=x onerror=alert(1)>'])
+    expect(rule('.hw-card__rows span')).toContain('white-space: pre-wrap')
+  })
+
+  it('draws only rows that are rows; a card with none has no "more" for them', () => {
+    const rows = [null, 'x', { before: 'no label' }, { label: 'Port', after: 7 }, ROWS[1]]
+    const view = render(<HwCard card={card()} rows={rows} />)
+    fireEvent.click(screen.getByRole('button', { name: 'more' }))
+    expect(rowTexts()).toEqual(['Port', 'Bytes412'])
+    for (const none of [undefined, [], 'rows', [null]]) {
+      view.rerender(<HwCard key={String(none)} card={card()} rows={none} />)
+      expect(screen.queryByRole('button', { name: 'more' })).toBeNull()
+    }
+  })
+
+  it('is a bounded scroll region the keyboard can reach', () => {
+    render(<HwCard card={card()} rows={ROWS} />)
+    fireEvent.click(screen.getByRole('button', { name: 'more' }))
+    expect(screen.getByRole('list')).toHaveAttribute('tabindex', '0')
+    const region = rule('.hw-card__rows')
+    expect(region).toContain('max-height: 168px')
+    expect(region).toContain('overflow-y: auto')
+  })
+})
+
 describe('model-authored text', () => {
   it('renders backtick spans as code chips', () => {
     const view = render(

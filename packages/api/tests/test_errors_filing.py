@@ -22,6 +22,8 @@ def test_i3_actions_opt_into_the_single_error_recorder() -> None:
         "arduino_prepare",
         "arduino_compile",
         "arduino_upload",
+        # SOLUSDEV-326 P5 (ratified in the spec): runs avrdude to an exit code, so it files.
+        "arduino_read_chip",
         # SOLUSDEV-317 (human-approved allowlist entries, 2026-10-18).
         "exec",
         "process_start",

@@ -187,20 +187,24 @@ async def test_s3_puts_always_request_server_side_encryption() -> None:
     assert all(call["Bucket"] == "bucket" for call in client.put_calls)
 
 
+# A fixed id, not uuid4(): parametrize values are test ids, and xdist workers must agree.
+_KEY_ID = "0f4e2c1a-9b7d-4c3e-8a21-5d6f7e8a9b0c"
+
+
 @pytest.mark.parametrize(
     "bad",
     [
         "",
         "../etc/passwd",
         "cad/../../etc/passwd",
-        f"cad/{'a' * 64}/../{uuid.uuid4()}",
-        f"cad/{'A' * 64}/{uuid.uuid4()}",  # uppercase hash
-        f"cad/{'a' * 63}/{uuid.uuid4()}",
+        f"cad/{'a' * 64}/../{_KEY_ID}",
+        f"cad/{'A' * 64}/{_KEY_ID}",  # uppercase hash
+        f"cad/{'a' * 63}/{_KEY_ID}",
         f"cad/{'a' * 64}/not-a-uuid",
-        f"/cad/{'a' * 64}/{uuid.uuid4()}",
-        f"cad/{'a' * 64}/{uuid.uuid4()}/extra",
-        f"cad/{'a' * 64}/{uuid.uuid4()}\n",
-        f"artifacts/{'a' * 64}/{uuid.uuid4()}",
+        f"/cad/{'a' * 64}/{_KEY_ID}",
+        f"cad/{'a' * 64}/{_KEY_ID}/extra",
+        f"cad/{'a' * 64}/{_KEY_ID}\n",
+        f"artifacts/{'a' * 64}/{_KEY_ID}",
     ],
 )
 async def test_reading_a_key_of_the_wrong_shape_is_rejected(store: CadStore, bad: str) -> None:

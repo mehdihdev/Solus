@@ -46,6 +46,7 @@ def test_tables_are_plain_frozen_literals_matching_the_spec() -> None:
         "unshare",
         "nsenter",
         "runuser",
+        "run0",
     } <= deny.ELEVATION
     assert dict(deny.INLINE_CODE) == {
         "python": frozenset({"-c"}),
@@ -59,6 +60,7 @@ def test_tables_are_plain_frozen_literals_matching_the_spec() -> None:
         "Rscript": frozenset({"-e"}),
     }
     assert deny.GIT_PROGRAMS == frozenset({"git"})
+    assert deny.SSH_PROGRAMS == frozenset({"ssh", "scp", "sftp"})
     assert not hasattr(deny, "GIT_SAFE_GLOBAL_OPTIONS")
     with pytest.raises(TypeError):
         deny.INLINE_CODE["python"] = frozenset()
@@ -147,6 +149,18 @@ def test_tables_are_plain_frozen_literals_matching_the_spec() -> None:
         ["git-shell", "-c", "x"],
         ["git-lfs", "install"],
         ["git2.43", "status"],
+        # ssh and its helpers: robot computers are reached through the host tools
+        ["ssh", "robot@jetson", "ls"],
+        ["scp", "a", "robot@jetson:/tmp"],
+        ["sftp", "robot@jetson"],
+        ["/usr/bin/ssh", "-V"],
+        ["SSH", "host"],
+        ["ssh-keygen", "-t", "ed25519"],
+        ["ssh-add", "-l"],
+        ["ssh-keyscan", "10.0.0.5"],
+        ["ssh-copy-id", "robot@jetson"],
+        ["ssh2", "host"],
+        ["./ssh", "host"],
         # final round: perl/ruby clusters, specifier whitespace/control, GNU g-wrappers
         ["perl", "-wMFoo;system(1)", "s.pl"],
         ["perl", "-wM", "Foo;x", "s.pl"],
@@ -310,6 +324,29 @@ def test_allowed_argv(argv: list[str]) -> None:
 )
 def test_program_name_normalises_case_versions_and_aliases(path: str, name: str) -> None:
     assert deny.program_name(path) == name
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["run0", "id"],
+        ["run0", "--help"],
+        ["/usr/bin/run0", "--user=root", "sh"],
+        ["RUN0", "id"],
+        ["run0-257", "id"],
+        ["run0.real", "id"],
+        ["./run0", "id"],
+    ],
+)
+def test_run0_is_refused_as_privilege_elevation(argv: list[str]) -> None:
+    """SOLUSDEV-326 T22: systemd's polkit elevation, in lockstep with the cloud table."""
+    reason = deny.classify_denial(argv)
+    assert reason is not None and "privilege elevation" in reason
+
+
+@pytest.mark.parametrize("argv", [["tools/run0-helper.sh"], ["run", "x"], ["runner"]])
+def test_names_that_only_resemble_run0_are_not_refused(argv: list[str]) -> None:
+    assert deny.classify_denial(argv) is None
 
 
 def test_empty_argv_is_denied() -> None:
@@ -590,3 +627,15 @@ def test_script_shell_names_are_exact_lowercase(argv: list[str]) -> None:
     # Parity with the cloud: only the exact names `bash`/`sh` take the §10.2 shape.
     assert not deny.shell_script(argv)
     assert deny.classify_denial(argv) is not None
+
+
+def test_ssh_refusal_names_the_host_tools() -> None:
+    reason = deny.classify_denial(["ssh", "h"])
+    assert reason is not None and "hardware host tools" in reason
+
+
+@pytest.mark.parametrize(
+    "argv", [["sshfs", "h:/x", "m"], ["./ssh_check.sh"], ["rsync", "-a", "x", "pi:/h"]]
+)
+def test_other_remote_programs_are_not_denied(argv: list[str]) -> None:
+    assert deny.classify_denial(argv) is None

@@ -2,9 +2,15 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { Entity } from '../../../lib/api/resources'
 import { readHardwareTopology } from '../../../lib/api/hardwareTopology'
+import { useSettingsStore } from '../../../store/settingsStore'
+import { useExternalBenchDevices } from '../../bench/useExternalBenchDevices'
 import { RobotTopologyGraph } from './RobotTopologyGraph'
 
 vi.mock('../../../lib/api/hardwareTopology', () => ({ readHardwareTopology: vi.fn() }))
+// The canvas never polls in a test: each test says what streamed.
+vi.mock('../../bench/useExternalBenchDevices', () => ({
+  useExternalBenchDevices: vi.fn(() => [])
+}))
 const entity = (id: string, type = 'part'): Entity => ({
   id,
   name: id,
@@ -14,7 +20,6 @@ const entity = (id: string, type = 'part'): Entity => ({
 })
 const entities = [
   entity('robot', 'physical_robot'),
-  entity('category', 'robot_category'),
   ...['host', 'bus', 'controller', 'downstream', 'motor', 'sensor'].map((id) => entity(id))
 ]
 const topology = {
@@ -30,7 +35,7 @@ const topology = {
           ? 'bus'
           : 'part',
     brain_kind: id === 'host' ? 'host' : null,
-    category: id === 'motor' ? 'actuators' : id === 'sensor' ? 'sensors' : null,
+    category: null,
     channel: id === 'controller' ? 'usb_serial' : null,
     software: null,
     presence: null,
@@ -59,41 +64,120 @@ const props = {
   onSelect: vi.fn(),
   onMove: vi.fn()
 }
+// A card and a wired node answer to the same name.
 const enter = (id: string): boolean =>
-  fireEvent.doubleClick(
-    within(screen.getByTestId(`graph-node-${id}`)).getByRole('button', { name: `Select ${id}` })
-  )
+  fireEvent.doubleClick(screen.getByRole('button', { name: `Select ${id}` }))
+const wiredNode = (id: string): HTMLElement => screen.getByTestId(`wired-node-${id}`)
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(useExternalBenchDevices).mockImplementation(() => [])
   vi.mocked(readHardwareTopology).mockResolvedValue(
     topology as Awaited<ReturnType<typeof readHardwareTopology>>
   )
 })
 it('shows a brain as wired and mounts no onboarding card on it (SOLUSDEV-326)', async () => {
   render(<RobotTopologyGraph {...props} />)
-  await screen.findByRole('button', { name: 'Actuators / motors' })
+  await screen.findByRole('button', { name: 'Zoom into robot' })
+  expect(readHardwareTopology).toHaveBeenCalledWith('p1', 'robot', expect.any(AbortSignal))
   enter('robot')
+  // Nothing links to this robot, so the wired level holds the diagram and no other region.
+  expect(screen.queryByRole('button', { name: 'Connect this computer' })).toBeNull()
+  expect(within(screen.getByRole('group', { name: 'robot as wired' })).queryByRole('region')).toBe(
+    null
+  )
   enter('host')
   enter('bus')
   const controller = within(screen.getByTestId('graph-node-controller'))
   expect(controller.getByText('Channel: usb_serial')).toBeInTheDocument()
-  expect(controller.queryByRole('button', { name: 'Connect this computer' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Connect this computer' })).toBeNull()
   expect(controller.queryByRole('region')).toBeNull()
 })
-it('renders real API topology through the existing navigator, preserving ancestors under category filtering', async () => {
-  render(<RobotTopologyGraph {...props} />)
-  await screen.findByRole('button', { name: 'Actuators / motors' })
-  expect(readHardwareTopology).toHaveBeenCalledWith('p1', 'robot', expect.any(AbortSignal))
-  fireEvent.click(screen.getByRole('button', { name: 'Actuators / motors' }))
+
+it('opens a robot as wired: brains, endpoints, parts, live chips and the design nodes it links to', async () => {
+  vi.mocked(useExternalBenchDevices).mockImplementation(() => ['motor'])
+  const link = (from: string, to: string, type: string) => ({
+    id: `${from}-${to}`,
+    type,
+    from_entity_id: from,
+    to_entity_id: to
+  })
+  render(
+    <RobotTopologyGraph
+      {...props}
+      entities={[...entities, entity('cad')]}
+      relations={[
+        link('robot', 'motor', 'contains'),
+        link('robot', 'sensor', 'contains'),
+        link('motor', 'cad', 'same_as')
+      ]}
+    />
+  )
+  await screen.findByRole('button', { name: 'Zoom into robot' })
   enter('robot')
+  expect(screen.getByRole('group', { name: 'robot as wired' })).toBeInTheDocument()
+  expect(screen.queryByTestId('graph-node-host')).toBeNull()
+  expect(wiredNode('host')).toHaveAttribute('data-column', '1')
+  expect(wiredNode('host')).toHaveTextContent('host brain')
+  expect(wiredNode('controller')).toHaveAttribute('data-column', '2')
+  expect(wiredNode('controller')).toHaveTextContent('endpoint · USB')
+  expect(wiredNode('motor')).toHaveAttribute('data-column', '3')
+  expect(wiredNode('sensor')).toHaveAttribute('data-column', '3')
+  // The wire between the two brains and the endpoint's own bus are lines, not nodes.
+  expect(screen.queryByTestId('wired-node-bus')).toBeNull()
+  expect(screen.queryByTestId('wired-node-downstream')).toBeNull()
+  expect(wiredNode('motor').querySelector('.graph-card-badge')).toHaveAttribute(
+    'data-badge',
+    'live'
+  )
+  expect(wiredNode('sensor').querySelector('.graph-card-badge')).toBeNull()
+  expect(wiredNode('robot')).toHaveAttribute('data-column', '0')
+  expect(wiredNode('robot').querySelector('.robot-wired-sub')).toHaveTextContent(
+    'robot · 2 parts · not connected'
+  )
+  const links = within(screen.getByRole('region', { name: 'Design nodes it links to' }))
+  expect(links.getByText('cad')).toBeInTheDocument()
+  expect(links.getByText('CAD · same as · motor')).toBeInTheDocument()
+  // Nothing in the wired level is a card: the navigator's wheel and focus code never see one.
+  expect(document.querySelector('.robot-wired [data-node-id]')).toBeNull()
+})
+
+it("selects a wired node with its first-parent path and opens a brain's level on double-click", async () => {
+  const onSelect = vi.fn()
+  render(<RobotTopologyGraph {...props} focusedId="motor" onSelect={onSelect} />)
+  await screen.findByRole('button', { name: 'Zoom into robot' })
+  enter('robot')
+  expect(wiredNode('motor')).toHaveAttribute('aria-pressed', 'true')
+  expect(wiredNode('sensor')).toHaveAttribute('aria-pressed', 'false')
+  fireEvent.click(screen.getByRole('button', { name: 'Select motor' }))
+  expect(onSelect.mock.calls.at(-1)?.[0]).toMatchObject({ id: 'motor' })
+  expect(onSelect.mock.calls.at(-1)?.[1].map((step: { entity: Entity }) => step.entity.id)).toEqual(
+    ['robot', 'host', 'bus', 'controller', 'downstream']
+  )
   enter('host')
-  enter('bus')
-  expect(screen.queryByTestId('graph-node-sensor')).not.toBeInTheDocument()
-  expect(screen.getAllByTestId('graph-node-controller')).toHaveLength(1)
-  enter('controller')
-  enter('downstream')
-  expect(screen.getByTestId('graph-node-motor')).toBeInTheDocument()
-  expect(screen.queryByTestId('graph-node-category')).not.toBeInTheDocument()
+  expect(screen.getByTestId('graph-node-bus')).toBeInTheDocument()
+  expect(screen.queryByRole('group', { name: 'robot as wired' })).toBeNull()
+})
+
+it('keeps the keyboard on the wired level: focus lands on a wired node, and ← goes back up', async () => {
+  render(<RobotTopologyGraph {...props} />)
+  await screen.findByRole('button', { name: 'Zoom into robot' })
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Select robot' }), { key: 'ArrowRight' })
+  expect(wiredNode('robot')).toHaveFocus()
+  fireEvent.keyDown(wiredNode('motor'), { key: 'ArrowLeft' })
+  expect(screen.queryByRole('group', { name: 'robot as wired' })).toBeNull()
+  expect(screen.getByTestId('graph-node-robot')).toBeInTheDocument()
+})
+
+it('says how the robot was drawn only in Guide mode', async () => {
+  const note = /Taken from what was onboarded/
+  useSettingsStore.setState({ solMode: 'Expert' })
+  const view = render(<RobotTopologyGraph {...props} />)
+  await screen.findByRole('button', { name: 'Zoom into robot' })
+  enter('robot')
+  expect(screen.queryByText(note)).toBeNull()
+  act(() => useSettingsStore.setState({ solMode: 'Guide' }))
+  expect(screen.getByText(note)).toBeInTheDocument()
+  view.unmount()
 })
 it('reports unavailable topology without concealing existing parts', async () => {
   vi.mocked(readHardwareTopology).mockRejectedValue(new Error('offline'))
@@ -112,44 +196,20 @@ it('discards a late response after changing projects', async () => {
   const view = render(<RobotTopologyGraph {...props} />)
   view.rerender(<RobotTopologyGraph {...props} projectId="p2" entities={[]} />)
   await act(async () => resolve(topology as Awaited<ReturnType<typeof readHardwareTopology>>))
-  expect(screen.queryByRole('button', { name: 'Actuators / motors' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Zoom into robot' })).not.toBeInTheDocument()
   expect(screen.queryByTestId('graph-node-host')).not.toBeInTheDocument()
-})
-
-it('keeps unmapped owned parts discoverable without the compatibility category tree', async () => {
-  vi.mocked(readHardwareTopology).mockResolvedValue({
-    robot_id: 'robot',
-    nodes: [],
-    edges: [],
-    roots: []
-  })
-  render(
-    <RobotTopologyGraph
-      {...props}
-      relations={[
-        { id: 'ownership', type: 'contains', from_entity_id: 'robot', to_entity_id: 'category' },
-        {
-          id: 'part-ownership',
-          type: 'contains',
-          from_entity_id: 'category',
-          to_entity_id: 'motor'
-        }
-      ]}
-    />
-  )
-  expect(await screen.findByText(/No mapped hardware topology/)).toBeInTheDocument()
-  enter('robot')
-  expect(screen.getByTestId('graph-node-motor')).toBeInTheDocument()
-  expect(screen.queryByTestId('graph-node-category')).not.toBeInTheDocument()
 })
 
 it('recovers an unavailable topology on explicit retry and reports unknown software honestly', async () => {
   vi.mocked(readHardwareTopology).mockRejectedValueOnce(new Error('offline'))
   render(<RobotTopologyGraph {...props} />)
   fireEvent.click(await screen.findByRole('button', { name: 'Retry topology' }))
-  await screen.findByRole('button', { name: 'Actuators / motors' })
+  await screen.findByRole('button', { name: 'Zoom into robot' })
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  // The wired robot says what each node is; a brain's card still says what is unknown about it.
   enter('robot')
+  enter('host')
+  enter('bus')
   expect(screen.getByText('Software: unknown')).toBeInTheDocument()
 })
 
@@ -177,12 +237,12 @@ it('enters either robot through one shared host identity and keeps downstream bu
       onSelect={onSelect}
     />
   )
-  await screen.findByRole('button', { name: 'Sensors' })
-  // The wheel only enters a node whose children are indexed; on a slow CI runner the category
-  // buttons can render before robot-two's children do, so wait for its zoom affordance first.
+  // The wheel only enters a node whose children are indexed: wait for its zoom affordance.
   await screen.findByRole('button', { name: 'Zoom into robot-two' })
   fireEvent.wheel(screen.getByRole('button', { name: 'Select robot-two' }), { deltaY: -100 })
-  expect(await screen.findAllByTestId('graph-node-host')).toHaveLength(1)
+  expect(await screen.findAllByTestId('wired-node-host')).toHaveLength(1)
+  expect(wiredNode('sensor')).toBeInTheDocument()
+  expect(screen.queryByTestId('wired-node-controller')).toBeNull()
   enter('host')
   enter('bus')
   expect(screen.getByTestId('graph-node-sensor')).toBeInTheDocument()
@@ -195,6 +255,8 @@ it('enters either robot through one shared host identity and keeps downstream bu
   fireEvent.click(screen.getByRole('button', { name: 'Zoom out (Esc)' }))
   fireEvent.click(screen.getByRole('button', { name: 'Zoom out (Esc)' }))
   enter('robot')
+  expect(wiredNode('controller')).toBeInTheDocument()
+  expect(screen.queryByTestId('wired-node-sensor')).toBeNull()
   enter('host')
   enter('bus')
   expect(screen.getByTestId('graph-node-controller')).toBeInTheDocument()
@@ -220,7 +282,7 @@ it('reveals a target in another robot while a shared-host scope is active', asyn
   const onSelect = vi.fn()
   const combined = [...entities, entity('robot-two', 'physical_robot')]
   const view = render(<RobotTopologyGraph {...props} entities={combined} onSelect={onSelect} />)
-  await screen.findByRole('button', { name: 'Sensors' })
+  await screen.findByRole('button', { name: 'Zoom into robot-two' })
   enter('robot')
   enter('host')
   enter('bus')
@@ -240,7 +302,7 @@ it('reveals a target in another robot while a shared-host scope is active', asyn
   )
 })
 
-it('draws a part shared by two brains once, under its first parent, with a cross-link', async () => {
+it('draws a part on two brains once, with a line from each', async () => {
   const dag = {
     robot_id: 'robot',
     roots: ['controller', 'downstream'],
@@ -262,11 +324,77 @@ it('draws a part shared by two brains once, under its first parent, with a cross
   render(<RobotTopologyGraph {...props} />)
   await screen.findByRole('button', { name: 'Zoom into robot' })
   enter('robot')
-  expect(screen.getByTestId('graph-node-controller')).toBeInTheDocument()
-  expect(screen.getByTestId('graph-node-downstream')).toBeInTheDocument()
-  // The second parent is drawn as a cross-link between the two brains, not a second copy.
-  expect(document.querySelectorAll('.graph-cross-edge').length).toBeGreaterThan(0)
-  enter('controller')
-  enter('bus')
-  expect(screen.getAllByTestId('graph-node-sensor')).toHaveLength(1)
+  expect(wiredNode('controller')).toHaveAttribute('data-column', '1')
+  expect(wiredNode('downstream')).toHaveAttribute('data-column', '1')
+  expect(screen.getAllByTestId('wired-node-sensor')).toHaveLength(1)
+  const lines = [...document.querySelectorAll('path[data-to="sensor"]')]
+  expect(lines.map((line) => line.getAttribute('data-from')).sort()).toEqual(['bus', 'downstream'])
+})
+
+// SOLUSDEV-326 P4: nothing on the canvas groups hardware by category.
+it('offers no hardware category filter', async () => {
+  vi.mocked(readHardwareTopology).mockResolvedValue({
+    ...topology,
+    nodes: topology.nodes.map((node) => ({
+      ...node,
+      category: node.id === 'motor' ? 'actuators' : null
+    }))
+  } as Awaited<ReturnType<typeof readHardwareTopology>>)
+  render(<RobotTopologyGraph {...props} />)
+  await screen.findByRole('button', { name: 'Zoom into robot' })
+  expect(screen.queryByRole('group', { name: 'Hardware categories' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Actuators / motors' })).toBeNull()
+})
+
+it('reads no topology for a robot that is not in the graph', async () => {
+  const hidden = { ...entity('hidden', 'physical_robot'), properties: { in_graph: false } }
+  render(<RobotTopologyGraph {...props} entities={[...entities, hidden]} />)
+  await screen.findByRole('button', { name: 'Zoom into robot' })
+  expect(readHardwareTopology).toHaveBeenCalledTimes(1)
+  expect(readHardwareTopology).not.toHaveBeenCalledWith('p1', 'hidden', expect.any(AbortSignal))
+})
+
+it('says what a robot is on its card and shows live while a part of it streams', async () => {
+  vi.mocked(useExternalBenchDevices).mockImplementation(() => ['motor'])
+  render(
+    <RobotTopologyGraph
+      {...props}
+      relations={[{ id: 'own', type: 'contains', from_entity_id: 'robot', to_entity_id: 'motor' }]}
+    />
+  )
+  await screen.findByRole('button', { name: 'Zoom into robot' })
+  const card = screen.getByTestId('graph-node-robot')
+  expect(card.querySelector('.graph-node-meta')).toHaveTextContent('robot · 1 part · not connected')
+  expect(within(card).queryByRole('button', { name: /^Open / })).toBeNull()
+  expect(card.querySelector('.graph-card-badge')).toHaveAttribute('data-badge', 'live')
+  expect(useExternalBenchDevices).toHaveBeenLastCalledWith('p1', true)
+})
+
+it('marks a hardware brain card brain, even while it streams', async () => {
+  vi.mocked(readHardwareTopology).mockRejectedValue(new Error('offline'))
+  vi.mocked(useExternalBenchDevices).mockImplementation(() => ['host'])
+  render(
+    <RobotTopologyGraph
+      {...props}
+      entities={entities.map((item) =>
+        item.id === 'host' ? { ...item, type: 'hardware_brain' } : item
+      )}
+    />
+  )
+  await screen.findByRole('alert')
+  expect(screen.getByTestId('graph-node-host').querySelector('.graph-card-badge')).toHaveAttribute(
+    'data-badge',
+    'brain'
+  )
+})
+
+// The live poll answers every 5 s: an answer that changes nothing must draw nothing again.
+it('re-renders no card when the view re-renders with nothing new', async () => {
+  const probe = vi.fn(() => null)
+  const view = render(<RobotTopologyGraph {...props} renderContent={probe} />)
+  await screen.findByRole('button', { name: 'Zoom into robot' })
+  const drawn = probe.mock.calls.length
+  expect(drawn).toBeGreaterThan(0)
+  view.rerender(<RobotTopologyGraph {...props} renderContent={probe} />)
+  expect(probe).toHaveBeenCalledTimes(drawn)
 })

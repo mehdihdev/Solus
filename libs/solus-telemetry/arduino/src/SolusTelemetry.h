@@ -9,6 +9,9 @@
 //   {"schema_version":1,"device_id":"usb:5B42134331","ts_us":1234567,
 //    "values":{"base.velocity":0.1234},"seq":0,"units":{"base.velocity":"m/s"}}
 //
+// The device id is the device ref Solus shows for the board: usb:<USB serial> or, for a board
+// with no USB serial, usb:port-<position>.
+//
 // ts_us is micros(): microseconds since boot in a uint32, wrapping every ~71.6 minutes. Solus
 // orders samples by seq, so the wrap costs nothing; it is simply not a wall clock.
 // Values print with 4 decimals. add() stores POINTERS to name and unit, not copies — pass string

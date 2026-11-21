@@ -2,20 +2,29 @@
 # mypy: disable-error-code="no-untyped-def,no-untyped-call,method-assign"
 
 import asyncio
+import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
+from httpx import AsyncClient
 from mcp.types import TextContent
+from solus_api.agent.cards import authored_card, working_line
+from solus_api.agent.confirmations import decide_confirmation, request_confirmation
 from solus_api.agent.tools.machine_writes import (
     CARD_ROWS,
     ROW_CHARS,
     build_machine_write_tool,
     card_rows,
 )
-from solus_api.agent.tools.shapes import ToolDescriptor
+from solus_api.agent.tools.registry import ToolRegistry
+from solus_api.agent.tools.shapes import ToolCall, ToolDescriptor
 from solus_api.agent.tools.tool import ToolException
+from solus_api.contracts.action_gate import Card
+from solus_api.models import ToolConfirmation
 from solus_companion.machine.server import MachineServer
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from test_in_graph import _team
 
 
 class Native:
@@ -113,7 +122,7 @@ async def test_file_changes_after_wrapper_recheck_still_refused_by_native(tmp_pa
             target.write_text("external")
         return await invoke(args)
 
-    raw.invoke = mutate_at_execution  # type: ignore[method-assign]
+    raw.invoke = mutate_at_execution
     tool = build_machine_write_tool(raw)
     args = {"path": "main.py", "content": "proposed"}
     await tool.preview(args)
@@ -199,3 +208,95 @@ async def test_current_text_refuses_a_file_the_filter_masked() -> None:
     with pytest.raises(ToolException) as refused:
         await tool.current_text("keys.ino")
     assert "masked" in refused.value.message
+
+
+# --- SOLUSDEV-326 P5-T14: every parked write carries a card, so it reaches the Hardware slot ----
+
+
+def test_the_write_card_is_an_offer_naming_the_file_its_lines_and_bytes(tmp_path: Path) -> None:
+    tool = build_machine_write_tool(Native(tmp_path))
+    stored = {"path": "fw/nano/main.ino", "content": "void setup() {}\nvoid loop() {}\n"}
+
+    card = tool.card(stored)
+
+    assert tool.card_resumes is True
+    assert (card.kind, card.primary, card.secondary) == ("offer", "Save the edit", "Not now")
+    assert card.title == "Edit `main.ino`" and card.receipt == "`main.ino` edited"
+    assert card.body == (
+        "Writes `fw/nano/main.ino` (2 lines, 31 bytes). Review the whole change under more "
+        "before saving."
+    )
+    assert "(1 line, 1 byte)" in tool.card({"path": "a", "content": "x"}).body
+    assert tool.working(stored) == "Preparing the edit to `main.ino`"
+
+
+@pytest.mark.parametrize("guide", [False, True])
+def test_the_write_card_holds_its_bounds_at_the_longest_path(tmp_path: Path, guide: bool) -> None:
+    """A 400-character path, one long file name with a backtick of its own: still one card, the
+    name and path each one chip, cut inside the chip and never through it."""
+    tool = build_machine_write_tool(Native(tmp_path))
+    path = "`" + "n" * 399
+    shown = authored_card(tool, {"path": path, "content": "é" * 1000}, guide=guide)
+
+    assert shown is not None and shown["resumes"] is True
+    card = Card.model_validate(shown)
+    assert card.title.startswith("Edit `nnn") and card.title.count("`") == 2
+    assert card.body.count("`") == 2 and "(1 line, 2000 bytes)" in card.body
+    assert card.body.endswith("before saving.")
+
+
+def test_the_working_line_never_reads_arguments_the_schema_refuses(tmp_path: Path) -> None:
+    registry = ToolRegistry()
+    registry.register(build_machine_write_tool(Native(tmp_path)))
+    call = ToolCall(tool="machine.write_file", args={"path": "a/b`c.ino", "content": ""})
+    assert working_line(registry, call) == "Preparing the edit to `bc.ino`"
+    assert working_line(registry, ToolCall(tool="machine.write_file", args={"path": 3})) is None
+
+
+async def test_a_parked_write_carries_its_card_and_a_decision_takes_no_arguments(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+    engine: AsyncEngine,
+    tmp_path: Path,
+) -> None:
+    """The parked write has a resuming offer card (so `GET …/sol/cards/open` lists it and SOL
+    continues after it); a decision carrying arguments is 422 and the stored write is what runs."""
+    team = await _team(client, alice_headers, bob_headers)
+    registry = ToolRegistry()
+    registry.register(build_machine_write_tool(Native(tmp_path)))
+    args = {"path": "main.ino", "content": "void setup() {}\n"}
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    scope: Any = {"project_id": team.project_id, "user_id": team.alice_id}
+    async with sessions() as session:
+        parked = await request_confirmation(
+            session,
+            registry,
+            ToolCall(tool="machine.write_file", args=args),
+            team_id=uuid.UUID(team.team),
+            **scope,
+        )
+        await session.commit()
+    assert parked is not None and parked.confirmation_id is not None, parked
+
+    row = await db.get(ToolConfirmation, parked.confirmation_id)
+    assert row is not None and row.args == args
+    assert row.card is not None and row.card["kind"] == "offer" and row.card["resumes"] is True
+    assert row.card["title"] == "Edit `main.ino`"
+    url = team.url("sol", "confirmations", str(parked.confirmation_id))
+    refused = await client.post(
+        url,
+        headers=alice_headers,
+        json={"decision": "approve", "args": {**args, "content": "other"}},
+    )
+    assert refused.status_code == 422, refused.text
+    assert not (tmp_path / "main.ino").exists()
+
+    async with sessions() as session:
+        result = await decide_confirmation(
+            session, registry, parked.confirmation_id, approve=True, **scope
+        )
+        await session.commit()
+    assert result.ok, result.error
+    assert (tmp_path / "main.ino").read_text() == args["content"]

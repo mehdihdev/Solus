@@ -18,7 +18,6 @@ from solus_api.models import (
     Domain,
     GraphEdge,
     GraphEntity,
-    Project,
     SolusEntry,
     SolusEntryKind,
     SolusSection,
@@ -29,7 +28,7 @@ from solus_api.services.solus_config import add_text_entry
 from solus_api.services.solus_graph import SolusGraph
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_hardware_data_migration import MigrationDatabase
+from test_hardware_data_migration import MigrationDatabase, insert_project
 from test_hardware_data_migration import _schema as _schema
 from test_hardware_data_migration import migration_db as migration_db
 
@@ -85,10 +84,7 @@ async def _seed_old_world(url: str) -> dict[str, Any]:
             team = Team(name="sections")
             session.add(team)
             await session.flush()
-            project = Project(team_id=team.id, name="sections")
-            session.add(project)
-            await session.flush()
-            pid = project.id
+            pid = await insert_project(session, team.id, "sections")
             root = _tree_node(pid, "solus_config", ".solus")
             sections = {
                 key: _tree_node(pid, "solus_section", key.title(), section=key)

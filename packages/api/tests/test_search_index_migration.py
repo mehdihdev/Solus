@@ -20,10 +20,10 @@ import asyncpg
 import pytest
 from alembic.config import Config
 from solus_api.graph import search_text as live
-from solus_api.models import Project, Team
+from solus_api.models import Team
 from solus_contracts.relations import EdgeOrigin
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_hardware_data_migration import MigrationDatabase, _migration_url
+from test_hardware_data_migration import MigrationDatabase, _migration_url, insert_project
 
 API_DIR = Path(__file__).resolve().parents[1]
 PREVIOUS = "a32000000003"
@@ -89,10 +89,9 @@ def _seed_recognition_edge(db: MigrationDatabase, origin: str) -> uuid.UUID:
                 team = Team(name="search index")
                 session.add(team)
                 await session.flush()
-                project = Project(team_id=team.id, name="search index")
-                session.add(project)
+                project_id = await insert_project(session, team.id, "search index")
                 await session.commit()
-                return project.id
+                return project_id
         finally:
             await engine.dispose()
 

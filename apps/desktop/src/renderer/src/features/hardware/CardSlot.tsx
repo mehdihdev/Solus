@@ -2,7 +2,10 @@
 // 132 px region that is never blank: the caller's one open card, else what SOL or the plug-in
 // inspection is doing, else the start card when the page asks for it, else the idle line.
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { fieldEdit } from '../../lib/api/card'
+import { getConfirmationOutput } from '../../lib/api/resources.commands'
 import { prefersReducedMotion } from '../settings/settingsMotion'
+import { hasCommandOutput } from '../sol/commandCard'
 import { isQuestion, pressOf, shownCard, type CardHandlers } from './cardDecision'
 import { useDeviceStore } from './deviceStore'
 import { HwCard, type CardButton } from './HwCard'
@@ -19,6 +22,9 @@ const REDUCED_LEAVE_MS = 120
 /** How long a server card must be on show before a press counts: a click aimed at whatever it
  *  replaced (the start card, the expired card, another card) must never decide it unread. */
 const ARRIVAL_GUARD_MS = 450
+/** How often a running approval's output is read for the pressed card's status line. */
+const STATUS_POLL_MS = 1000
+const STATUS_MAX = 120
 const SLOT_HEIGHT = 132
 const IDLE = 'Nothing needs you right now. Anything you plug in shows up here.'
 const FAILED = 'That did not go through. Try again.'
@@ -95,6 +101,11 @@ function WorkingLine({ text }: { text: string }): React.JSX.Element {
   )
 }
 
+/** The slot with no card: what SOL or the plug-in inspection is doing, else the idle line. */
+function NoCard({ busy }: { busy: string | null }): React.JSX.Element {
+  return busy !== null ? <WorkingLine key={busy} text={busy} /> : <p style={LINE_STYLE}>{IDLE}</p>
+}
+
 /** The person's focus is nowhere else: on the page itself, or still in the slot. */
 function focusIsFree(slot: HTMLElement): boolean {
   const active = document.activeElement
@@ -124,6 +135,76 @@ const ownLabel = (card: NonNullable<Shown>['card'], button: CardButton): string 
   button === 'primary' ? card.primary : (card.secondary ?? '')
 
 const leaveMs = (): number => (prefersReducedMotion() ? REDUCED_LEAVE_MS : LEAVE_MS)
+
+/** The confirmation whose output a press will stream: an approval of a tool that streams some
+ *  (code-command-execution.md §5.4). Never a reject, an edit (it answers, nothing runs), a
+ *  question or a local card. */
+function streamedBy(shown: NonNullable<Shown>, button: CardButton, value: string): string | null {
+  if (shown.type !== 'open' || button !== 'primary') return null
+  if (fieldEdit(shown.card.field, value) !== null) return null
+  return hasCommandOutput(shown.open.tool) ? shown.open.confirmation_id : null
+}
+
+// eslint-disable-next-line no-control-regex -- stripping controls is the point
+const ANSI_OR_CONTROL = /\u001b\[[0-9;?]*[ -/]*[@-~]|[\u0000-\u001f\u007f-\u009f]/g
+
+/** The newest non-empty line of some output: one line, no escape sequences or control
+ *  characters, at most `STATUS_MAX` characters. Tool output is untrusted and printed as text. */
+function newestLine(chunks: readonly { text: string }[]): string | null {
+  const lines = chunks
+    .map((chunk) => chunk.text)
+    .join('')
+    .split(/[\r\n]+/)
+    .map((line) => line.replace(ANSI_OR_CONTROL, '').trim())
+    .filter(Boolean)
+  return lines.at(-1)?.slice(0, STATUS_MAX) ?? null
+}
+
+interface LiveLine {
+  /** The newest output line of the approval in flight; null when none runs or none was read. */
+  status: string | null
+  /** Run a press, following `confirmationId`'s output (when it streams any) until it settles. */
+  during: <T>(confirmationId: string | null, run: () => Promise<T>) => Promise<T>
+}
+
+/** The newest output line of a running approval, read every second from the press until it
+ *  settles. Progress only: a failed read costs the line and nothing else. */
+function useLiveLine(projectId: string): LiveLine {
+  const [confirmationId, follow] = useState<string | null>(null)
+  const [line, setLine] = useState<{ id: string; text: string } | null>(null)
+  useEffect(() => {
+    if (confirmationId === null) return
+    let cursor = 0
+    let live = true
+    let reading = false
+    const read = async (): Promise<void> => {
+      if (reading) return
+      reading = true
+      try {
+        const output = await getConfirmationOutput(projectId, confirmationId, cursor)
+        cursor = output.cursor
+        const text = newestLine(output.chunks)
+        if (live && text !== null) setLine({ id: confirmationId, text })
+      } catch {
+        // ponytail: no retry or backoff; the next second reads again.
+      } finally {
+        reading = false
+      }
+    }
+    const timer = setInterval(() => void read(), STATUS_POLL_MS)
+    return () => {
+      live = false
+      clearInterval(timer)
+    }
+  }, [projectId, confirmationId])
+  return {
+    status: confirmationId !== null && line?.id === confirmationId ? line.text : null,
+    during: (id, run) => {
+      follow(id)
+      return run().finally(() => follow(null))
+    }
+  }
+}
 
 /** A server card's arrival: when it took the slot (the press guard reads it), and the focus the
  *  card after the person's own press takes. */
@@ -163,6 +244,7 @@ export function CardSlot(props: CardSlotProps): React.JSX.Element {
   const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [edit, setEdit] = useState<{ key: string; value: string } | null>(null)
+  const live = useLiveLine(projectId)
   useImperativeHandle(ref, () => ({ refresh: reload }), [reload])
 
   const busy = working ?? identifying
@@ -176,16 +258,15 @@ export function CardSlot(props: CardSlotProps): React.JSX.Element {
     // the button it replaced. Every arrival is guarded, the one after a press included.
     if (shown.type === 'open' && Date.now() - arrivedAt.current < ARRIVAL_GUARD_MS) return
     const { word, run } = pressOf(projectId, shown, button, fieldValue ?? '', props)
-    const own = ownLabel(shown.card, button)
     setError(null)
     // The button keeps its own label until the press went through: a success word is never
     // shown for a decision the server may still refuse.
-    setPressed({ button, word: own })
+    setPressed({ button, word: ownLabel(shown.card, button) })
     answered.current = true
     hold()
     let refusal: string | null
     try {
-      refusal = await run()
+      refusal = await live.during(streamedBy(shown, button, fieldValue ?? ''), run)
     } catch {
       // Nothing was decided: the card is still parked, so it stays and can be pressed again.
       answered.current = false
@@ -218,6 +299,8 @@ export function CardSlot(props: CardSlotProps): React.JSX.Element {
         <HwCard
           key={shown.key}
           card={shown.card}
+          rows={shown.type === 'open' ? shown.open.preview : undefined}
+          status={live.status}
           fieldValue={fieldValue}
           onFieldChange={(value) => setEdit({ key: shown.key, value })}
           onPrimary={() => void press('primary')}
@@ -226,10 +309,8 @@ export function CardSlot(props: CardSlotProps): React.JSX.Element {
           leaving={leaving}
           error={error}
         />
-      ) : busy !== null ? (
-        <WorkingLine key={busy} text={busy} />
       ) : (
-        <p style={LINE_STYLE}>{IDLE}</p>
+        <NoCard busy={busy} />
       )}
     </div>
   )

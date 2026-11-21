@@ -37,6 +37,8 @@ Drawn in the Solus tokens (dark by default, follows the person's theme and accen
   each screen, with no re-opening motion. On the SOL page it is hidden (not closed): leaving the
   SOL page brings it back. Remembered on this machine (`localStorage`, best effort). First run:
   closed.
+- **A page action that hands a question to SOL opens the sidebar** (the robot panel's
+  Recalibrate, via `button`); when it is already open nothing changes.
 - Opening moves focus into the composer; closing returns focus to the toggle.
 
 ## 3. The panel

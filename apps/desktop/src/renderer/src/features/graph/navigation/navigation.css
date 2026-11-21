@@ -344,6 +344,36 @@
 .graph-finding-badge[data-severity='critical'] {
   background: var(--err);
 }
+/* SOLUSDEV-326 P4 (Design B5): one badge, last in the title row. */
+.graph-card-badge {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 99px;
+  font: 9.5px/14px var(--font-mono);
+  white-space: nowrap;
+}
+.graph-card-badge[data-badge='brain'] {
+  color: var(--ee);
+}
+.graph-card-badge[data-badge='source changed'] {
+  color: var(--warn);
+}
+.graph-card-badge[data-badge='live'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  color: var(--ok);
+}
+.graph-card-badge[data-badge='live']::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
 .graph-node-body {
   flex: 1;
   min-height: 0;

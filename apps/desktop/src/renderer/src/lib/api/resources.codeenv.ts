@@ -10,7 +10,13 @@ import type { Source } from './resources'
 
 export interface Interpreter {
   path: string
-  version: string
+  /** Null when the companion found the program but did not run it: it is under the
+   *  user's home or writable by them (docs/api/code-environment.md §4). */
+  version: string | null
+  /** How a user-controlled program's version is known (§4): a file (`cellar`,
+   *  `pyvenv.cfg`, `conda-meta`, `uv-receipt`, `lib`) or `checked`, the person's own
+   *  Check versions press. Absent for a system program. */
+  version_source?: string | null
 }
 
 export interface VenvPackage {
@@ -103,9 +109,29 @@ export async function getCodeEnvironment(
   machineId: string,
   client: ApiClient = api
 ): Promise<CodeEnvironmentView> {
-  const raw = await client.request<Partial<CodeEnvironmentView>>(
-    `/projects/${seg(projectId)}/code-environment?machine_id=${seg(machineId)}`
+  return widen(
+    await client.request<Partial<CodeEnvironmentView>>(
+      `/projects/${seg(projectId)}/code-environment?machine_id=${seg(machineId)}`
+    )
   )
+}
+
+/** The person's own "Check versions" press (§2.1): the same view, with the
+ *  checked versions in `probe`. Refused with 409 while one already runs. */
+export async function checkCodeEnvironmentVersions(
+  projectId: string,
+  machineId: string,
+  client: ApiClient = api
+): Promise<CodeEnvironmentView> {
+  return widen(
+    await client.request<Partial<CodeEnvironmentView>>(
+      `/projects/${seg(projectId)}/code-environment/check-versions?machine_id=${seg(machineId)}`,
+      { method: 'POST' }
+    )
+  )
+}
+
+function widen(raw: Partial<CodeEnvironmentView>): CodeEnvironmentView {
   return {
     source: raw.source ?? null,
     bridge: raw.bridge ?? EMPTY_CODE_ENVIRONMENT_VIEW.bridge,

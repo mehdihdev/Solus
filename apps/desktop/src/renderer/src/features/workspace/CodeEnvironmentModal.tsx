@@ -61,7 +61,7 @@ export function CodeEnvironmentModal({
         </div>
         <div style={{ maxHeight: '62vh', overflowY: 'auto' }}>
           <Section title="Interpreter" index={0}>
-            <InterpreterSection probe={view.probe} />
+            <InterpreterSection probe={view.probe} source={view.source} />
           </Section>
           <Section title="Virtual environment" index={1}>
             <VenvSection probe={view.probe} />

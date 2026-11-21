@@ -76,6 +76,20 @@ const SPLIT: CodeEnvironmentView = {
   }
 }
 
+const LOCAL: CodeEnvironmentView['source'] = {
+  id: 's1',
+  project_id: 'p1',
+  type: 'local',
+  name: 'bench',
+  status: 'connected',
+  config: { machine_id: 'm1' },
+  account_login: null,
+  last_synced_at: null,
+  last_error: null,
+  created_at: '',
+  updated_at: ''
+}
+
 function section(name: string): HTMLElement {
   return screen.getByRole('region', { name })
 }
@@ -90,6 +104,16 @@ describe('CodeEnvironmentModal — sections', () => {
     expect(within(s).getByText('3.11.9')).toBeInTheDocument()
     expect(within(s).getByText('uv 0.4.0')).toBeInTheDocument()
     expect(within(s).getByText('conda · 2 envs')).toBeInTheDocument()
+  })
+
+  it('INTERPRETER offers Check versions for the linked folder when a version is unchecked', () => {
+    // SOLUSDEV-326 (T34c): the modal hands the section this machine's source.
+    const uv = { path: '/home/me/.local/bin/uv', version: null }
+    const view = { ...SPLIT, source: LOCAL, probe: { ...PROBE, uv } }
+    render(<CodeEnvironmentModal view={view} onClose={vi.fn()} onAskSol={vi.fn()} />)
+    expect(
+      within(section('Interpreter')).getByRole('button', { name: 'Check versions' })
+    ).toBeEnabled()
   })
 
   it('INTERPRETER calls a missing python, uv and conda "not found", and no probe "not probed yet"', () => {

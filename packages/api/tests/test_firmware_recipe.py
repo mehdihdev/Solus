@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fixtures.fake_arm import CODE_PATH, FakeArm, seed_fake_arm
+from fixtures.fake_arm import CODE_PATH, DEVICE_REF, FakeArm, seed_fake_arm
 from solus_api.agent import firmware_recipe
 from solus_api.agent.execution_policy import BuildExecutionPolicy, register_owned_routine
 from solus_api.agent.firmware_recipe import (
@@ -21,6 +21,7 @@ from solus_api.agent.firmware_recipe import (
     FirmwareRecipe,
     routed_by_firmware,
 )
+from solus_api.agent.interfaces import EntityRead
 from solus_api.agent.modes import ActionMode
 from solus_api.agent.tools import ToolCall, ToolRegistry
 from solus_api.agent.tools.machine_writes import (
@@ -36,8 +37,10 @@ from solus_api.agent.turn_budget import TurnBudget
 from solus_api.agent.turn_context import PerceptionTurn, bind_perception, bind_turn_id
 from solus_api.agent.turn_limits import turn_limits
 from solus_api.connectors.secrets import InMemorySecretStore
+from solus_api.graph import kinds
 from solus_api.graph.edges import retire_edge
-from solus_api.models import DataEvent, GraphEdge, Project, Team, User
+from solus_api.hardware.topology import endpoint_id
+from solus_api.models import DataEvent, Domain, GraphEdge, GraphEntity, Project, Team, User
 from solus_api.orchestration import gateway
 from solus_api.orchestration.providers import ProviderRefusalError
 from sqlalchemy import select
@@ -309,3 +312,81 @@ async def test_a_refused_recipe_call_is_not_offered_as_retryable(
             )
     assert raised.value.code is ToolErrorCode.UNAVAILABLE
     assert raised.value.retryable is retryable
+
+
+# --- SOLUSDEV-326 P5-T14: the telemetry library names the board's own device id ----------------
+
+
+async def test_the_library_names_the_boards_own_device_ref_whatever_the_node_is_called(
+    db: AsyncSession, engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The device id is the ref the board's bound identity derives the node from, never text a
+    person or the model wrote: a renamed node, and one whose name and ref claim another device,
+    still get their own, and no argument names one."""
+    held = await _arm(db, tmp_path)
+    assert held.arm.brain == endpoint_id(held.project_id, DEVICE_REF)
+    brain = await db.get(GraphEntity, held.arm.brain)
+    assert brain is not None and brain.name != DEVICE_REF  # the fixture renamed it
+    brain.name = brain.external_ref = "usb:FORGED"
+    await db.commit()
+    writer = build_machine_write_tool(Telling(tmp_path))
+    calls = _replying(monkeypatch, PROPOSED)
+    args = {"board_id": str(held.arm.brain), "path": CODE_PATH}
+
+    with bind_turn_id(uuid.uuid4()), bind_perception(PerceptionTurn(_budget())):
+        answer = await _recipe(engine, held, writer).prepare(args)
+        with pytest.raises(ToolException):
+            await _recipe(engine, held, writer).prepare({**args, "device_id": "usb:FORGED"})
+
+    ((query, _kwargs),) = calls
+    assert f'telemetry(Serial, \\"{DEVICE_REF}\\")' in query
+    assert "device id>" not in query and "FORGED" not in query.split("kind=telemetry_library")[1]
+    assert answer["next"] == firmware_recipe.NEXT
+
+
+async def test_a_board_with_no_bound_identity_keeps_the_placeholder_and_says_so(
+    db: AsyncSession, engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A board node no bound identity derives (its id is not its ref's endpoint) gets no device
+    id from its name: the library keeps `<device id>` and the answer says to replace it."""
+    held = await _arm(db, tmp_path)
+    lone = GraphEntity(
+        id=uuid.uuid4(),
+        project_id=held.project_id,
+        kind=kinds.HARDWARE_BRAIN,
+        domain=Domain.ELECTRICAL,
+        origin="manual",
+        name="usb:CLAIMED",
+        external_ref="usb:CLAIMED",
+        attrs={},
+    )
+    db.add(lone)
+    await db.commit()
+    calls = _replying(monkeypatch, PROPOSED)
+
+    with bind_turn_id(uuid.uuid4()), bind_perception(PerceptionTurn(_budget())):
+        answer = await _recipe(engine, held, build_machine_write_tool(Telling(tmp_path))).prepare(
+            {"board_id": str(lone.id), "path": "fw/new.ino"}
+        )
+
+    ((query, _kwargs),) = calls
+    library = query.split("kind=telemetry_library")[1]  # the topology block names the board
+    assert 'telemetry(Serial, \\"\\u003cdevice id>\\")' in library and "CLAIMED" not in library
+    assert "no device id is bound" in library
+    assert answer["next"] == f"{firmware_recipe.NEXT}. {firmware_recipe.UNBOUND_NEXT}"
+
+
+def test_a_ref_that_is_not_one_plain_token_is_never_written_into_the_library() -> None:
+    """The ref lands inside a C++ string literal the model copies: only a plain one is used."""
+    project = uuid.uuid4()
+
+    def found(ref: str, name: str) -> str | None:
+        board = EntityRead(
+            id=endpoint_id(project, ref), kind=kinds.HARDWARE_BRAIN, domain="electrical", name=name
+        )
+        return firmware_recipe.device_ref_of(project, board, {})
+
+    for ref in ('usb:a"b', "usb:a\\b", "usb:a b", "usb:" + "x" * 200, ""):
+        assert found(ref, ref) is None, ref
+    assert found("usb:port-5-1.2.3", "renamed") is None
+    assert found("usb:port-5-1.2.3", "usb:port-5-1.2.3") == "usb:port-5-1.2.3"

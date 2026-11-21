@@ -239,6 +239,7 @@ class ScriptedModel:
         images: Sequence[ImageBlock] | None = None,
         conversation: ToolConversation | None = None,
         reasoning_effort: str | None = None,
+        show_thinking: bool = False,  # SOL's answer rounds ask (f5042483); this fake thinks nothing
     ) -> AsyncIterator[str | ToolUse | Usage]:
         self.calls += 1
         if conversation is None or not self.rounds:

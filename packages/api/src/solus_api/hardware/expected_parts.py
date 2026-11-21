@@ -25,6 +25,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from solus_api.core.errors import APIError
 from solus_api.graph import kinds
 from solus_api.hardware.config import LifecycleState
+from solus_api.hardware.ssh_host_survey import MANAGED_BY as SURVEY_MANAGED_BY
 from solus_api.models import GraphEntity, Source
 
 logger = logging.getLogger(__name__)
@@ -124,8 +125,13 @@ async def _described(
     session: AsyncSession, visible: Sequence[ColumnElement[bool]]
 ) -> list[Expected]:
     attrs = GraphEntity.attrs
+    # A topic a survey saw on a robot computer is what ran there, not what the code describes.
     topics = await _nodes(
-        session, visible, kinds.ROS_TOPIC, attrs["type"].astext.startswith("sensor_msgs/")
+        session,
+        visible,
+        kinds.ROS_TOPIC,
+        attrs["type"].astext.startswith("sensor_msgs/"),
+        attrs["managed_by"].astext.is_distinct_from(SURVEY_MANAGED_BY),
     )
     sketches = await _nodes(session, visible, kinds.ARDUINO_SKETCH)
     # A symbol from an `MCU_*` library: the schematic's own word for a programmable chip.

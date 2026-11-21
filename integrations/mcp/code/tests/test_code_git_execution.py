@@ -16,7 +16,9 @@ def test_environment_does_not_inherit_git_helpers_or_secrets(
     monkeypatch.setenv("GIT_SSH_COMMAND", "unsafe")
     monkeypatch.setenv("GITHUB_TOKEN", "sensitive")
     env = execution.git_environment()
-    assert "GIT_SSH_COMMAND" not in env and "GITHUB_TOKEN" not in env
+    assert env["GIT_SSH_COMMAND"] == execution.SSH_COMMAND and "GITHUB_TOKEN" not in env
+    assert env["GIT_NO_LAZY_FETCH"] == "1" and env["GIT_ALLOW_PROTOCOL"] == "none"
+    assert execution.git_environment(network=True)["GIT_ALLOW_PROTOCOL"] == "ssh"
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["GIT_TERMINAL_PROMPT"] == "0"
 

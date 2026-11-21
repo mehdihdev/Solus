@@ -1,0 +1,5 @@
+# AUTHORED: the pre-4.x HardwareInterface shape (name, is_available, is_claimed), hand-written.
+requester: making request: controller_manager_msgs.srv.ListHardwareInterfaces_Request()
+
+response:
+controller_manager_msgs.srv.ListHardwareInterfaces_Response(command_interfaces=[controller_manager_msgs.msg.HardwareInterface(name='joint1/position', is_available=True, is_claimed=False), controller_manager_msgs.msg.HardwareInterface(name='joint2/position', is_available=True, is_claimed=True)], state_interfaces=[controller_manager_msgs.msg.HardwareInterface(name='joint1/position', is_available=True, is_claimed=False)])

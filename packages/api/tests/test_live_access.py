@@ -99,7 +99,10 @@ async def test_verifier_accepts_a_valid_token_and_its_own_user(
 
 
 @pytest.mark.parametrize(
-    "token", ["garbage", "", bearer("x", "x@y.z", expires_in=-5)["Authorization"][7:]]
+    "token",
+    ["garbage", "", bearer("x", "x@y.z", expires_in=-5)["Authorization"][7:]],
+    # Fixed ids: the expired token embeds its mint time, so xdist workers collect it differently.
+    ids=["garbage", "empty", "expired"],
 )
 async def test_verifier_rejects_a_dead_credential(
     app: FastAPI, client: AsyncClient, alice_headers: Any, token: str

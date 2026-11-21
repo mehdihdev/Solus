@@ -15,7 +15,8 @@
 static const unsigned long BAUD = 115200;
 static const unsigned long PERIOD_US = 10000;  // 100 Hz
 
-// device_id: the device ref Solus shows for this board (Live Bench -> connections), usb:<USB serial>.
+// device_id: the device ref Solus shows for this board (Hardware, or Live Bench -> connections):
+// usb:<USB serial> or, for a board with no USB serial (most Nano clones), usb:port-<position>.
 SolusTelemetry telemetry(Serial, "usb:5B42134331");
 unsigned long nextUs = 0;
 

@@ -107,6 +107,39 @@
   text-decoration: underline;
   cursor: pointer;
 }
+/* The stored rows behind "more": bounded, so a 50-row action scrolls inside the card instead of
+ * covering the page. The open card still lies over "Done so far" (an accepted residual). */
+.hw-card__rows {
+  margin: 2px 0 0;
+  padding: 6px 8px;
+  max-width: 560px;
+  max-height: 168px;
+  overflow-y: auto;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--tx);
+}
+.hw-card__rows li {
+  display: flex;
+  flex-direction: column;
+}
+.hw-card__rows b {
+  font-weight: 400;
+  font-size: 10px;
+  color: var(--mut);
+}
+.hw-card__rows span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .hw-card__field {
   display: flex;
   align-items: center;
@@ -128,6 +161,7 @@
   padding: 5px 8px;
 }
 .hw-card:focus-visible,
+.hw-card__rows:focus-visible,
 .hw-card__field input:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--acc) 55%, transparent);
   outline-offset: 1px;

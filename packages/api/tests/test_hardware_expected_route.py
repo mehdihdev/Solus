@@ -259,3 +259,36 @@ async def test_expected_names_at_most_max_sources(
     data = await _expected(client, team, alice_headers)
 
     assert len(data["expected"]) == MAX_SOURCES + 3 and len(data["sources"]) == MAX_SOURCES
+
+
+async def test_a_topic_a_survey_saw_is_not_described_by_the_workspaces_code(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+) -> None:
+    """Phase review (critic 11): what a robot was seen running is not what the code says should
+    exist; a topic declared in code and surveyed too is listed once, from the code."""
+    team = await _team(client, alice_headers, bob_headers)
+    seen = {"managed_by": "onboard_survey", "brain_id": str(uuid.uuid4())}
+    camera = {"type": "sensor_msgs/msg/Image", **seen}
+    imu = {"type": "sensor_msgs/msg/Imu", **seen}
+    db.add_all(
+        [
+            GraphEntity(
+                project_id=team.project_id,
+                kind=kinds.ROS_TOPIC,
+                domain=Domain.CODE,
+                origin="manual",
+                name=name,
+                attrs=attrs,
+            )
+            for name, attrs in (("/camera/image_raw", camera), ("/imu", imu))
+        ]
+    )
+    db.add(_node(team, kinds.ROS_TOPIC, Domain.CODE, "/imu", type="sensor_msgs/msg/Imu"))
+    await db.commit()
+
+    rows = (await _expected(client, team, alice_headers))["expected"]
+
+    assert [(row["name"], row["source"]) for row in rows] == [("/imu", "ROS code")]

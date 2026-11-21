@@ -1,6 +1,6 @@
 # Architecture — Physical hardware ownership and onboarding
 
-**Last updated:** 2026-11-15 (SOLUSDEV-326 device memory; one session opener). **Status:** integrated 251/250 architecture with explicitly
+**Last updated:** 2026-11-21 (SOLUSDEV-326 P6: robot computers over SSH; device memory; one session opener). **Status:** integrated 251/250 architecture with explicitly
 labeled later SOLUSDEV-253/256 targets,
 extending R1–R5 (SOLUSDEV-248). Implementation status and measured results belong in each ticket's
 completion report. Governing decisions: ADR-005/012/025/027/029/030/031 and ADR-034 amendment
@@ -113,7 +113,7 @@ reader, both `exclusive`), an interrogation, or a presence upload (held for its 
 
 - One holder per device ref. Any other claim raises a typed `DeviceBusyError(device_ref, holder)`.
   The API answers it as `409 device_busy` with `details: [{device_ref, holder}]`. `holder` is
-  `session|interrogation|upload` only when the holder and the claim are the same member of the
+  `session|interrogation|upload|chip_read` only when the holder and the claim are the same member of the
   same project. It is `null` for a teammate's holder (their session may be on hardware kept out
   of the graph and hidden from this member, docs/api/hardware.md §1a), another project's holder,
   or another program; the OS lock (pyserial's flock, or TIOCEXCL) is how another program shows
@@ -133,10 +133,16 @@ reader, both `exclusive`), an interrogation, or a presence upload (held for its 
   (`SerialOwner.opening_restarts`, `livebench.local.listen_restarts`; SOLUSDEV-326 P2-T4): a
   held device opens nothing (listened to, or busy); a device node the owner already opened — the
   node it cleared HUPCL on, by device number, inode and change time — keeps DTR asserted; a node
-  younger than `FRESH_PLUG_S` (15 s) is a board that has just powered up. Anything else may
-  restart it, and `inspect_device`'s per-call hook cards it. The kernel makes a new node when a
-  device comes back, so a replugged board never matches. Residual: a session that closes between
-  the hook's answer and the open lets that one open restart the board uncarded.
+  whose USB device connected less than `FRESH_PLUG_S` (15 s) ago is a board that has just
+  powered up. The connect time is read from sysfs, `power/connected_duration` of the tty's USB
+  device, with nothing opened; it is never the node's change time, which a chmod (udev) renews
+  on a board that has run for hours. Anything else may restart it, and so may a node that is not
+  USB or whose connect time cannot be read: `inspect_device`'s per-call hook cards it. The
+  kernel makes a new node when a device comes back, so a replugged board never matches.
+  Residual: a session that closes between the hook's answer and the open lets that one open
+  restart the board uncarded.
+- A hold that fails after its port opened (clearing HUPCL, or recording the holder) closes that
+  port and frees the device, so a failed open never leaves a device busy.
 - Every port the owner opens has HUPCL cleared, so its last close keeps DTR asserted and a later
   open does not restart an auto-reset board. The first open after plug-in still raises DTR once,
   which is benign because the board has just powered up. The kernel keeps a tty's termios until
@@ -147,6 +153,60 @@ reader, both `exclusive`), an interrogation, or a presence upload (held for its 
   with.
 - Accepted residuals: the owner is per process; outside it only the OS lock stands. A
   card-approved `code.exec` that touches `/dev/ttyUSB*` bypasses it (RECON §2.7).
+
+**Pause for an upload or a chip read (SOLUSDEV-326 P5, built).** The code fork's own tool opens
+the port for a flash or a chip read, so the API's wrappers pause the device around the fork
+dispatch: `livebench.local.pause_serial(device_ref, project_id, user_id, purpose)` →
+`SerialOwner.pause`, with purpose `upload` or `chip_read`. It opens nothing and returns a
+`resume` that is idempotent, never raises and may be called from any thread.
+
+- A free device is reserved, as for a presence upload.
+- The member's own session in the same project is paused in place. Its port is closed under an
+  I/O lock that every read and write of that port takes, so the close waits for a read in flight
+  and no descriptor is reused mid-read; HUPCL is already cleared, so DTR stays asserted. Its
+  listeners end. While paused its reads return nothing after 0.1 s and its writes fail with
+  `EBUSY`. `resume` reopens the port through the opener the session opened it with, clears HUPCL
+  again and records the new quiet node: the stream continues with no reconnect and no backoff.
+- Anything else refuses with `DeviceBusyError`: a teammate's or another project's session, an
+  interrogation, an upload, another pause. A paused device refuses every claim, its own
+  member's listener included, naming the pause's purpose (`upload` or `chip_read`) only to the
+  same member in the same project.
+- A reopen that fails leaves a dead port whose reads and writes fail with `ENODEV`; the
+  session's reconnect loop closes it, frees the device and reconnects, as after an unplug.
+- A session that closes while paused (stopped, or a driver whose write failed) leaves the device
+  reserved for the pause until `resume`, so the port is never reopened under the fork's tool. A
+  driver that polls by writing therefore reconnects with backoff after the pause; a session
+  that only reads continues in place.
+- The paused port has exactly one closer, decided under the port's own lock: the pause, or the
+  session's close when it got there first. The two are never inside one close of the same
+  descriptor.
+- After a pause nothing vouches for DTR until the owner reopens the port itself. The fork's tool
+  used the port in between and may have left DTR low, so the owner forgets the quiet node
+  whenever a pause ends without its own successful reopen (a free device that was only
+  reserved, a session that closed while paused, a failed reopen), and after a presence upload
+  (`SerialOwner.holding`). `opening_restarts` then answers as for a node the owner never
+  opened, and the next open is carded unless the board was just plugged in. This only ever
+  costs a card.
+
+**Other microcontroller families (SOLUSDEV-326 P5).** Only the AVR boards above are flashed
+through SOL. ESP32 flashing exists as a livebench `FlashRunner`
+(`plugins/espressif/esptool_runner.py`) proven on fixtures only: a fake tool that records its
+argument lists and replays outputs and exit codes. It is not exposed to SOL: no tool, no
+allowlist entry, no route, and nothing registers or constructs the runner. No real board has
+been flashed with it.
+
+- The binary is an absolute, existing executable pinned at construction; every call is an
+  argument list supervised by the shared `run_cli` (timeout, bounded output, process-group kill).
+- It writes the application image only, at an offset at or above `0x10000`: never a whole-chip
+  erase, never the bootloader or partition table, never `--force`. `write_flash` erases only the
+  region it writes, so the erasing phase erases nothing; it asks the chip for its id instead, so
+  a board that does not answer fails before any write and is reported `unchanged`. A failure
+  while writing or verifying is reported `unknown`.
+- It can build the read that saves the current firmware first (`read_flash`), and its approval
+  card is the AVR flash's card (`board_flash_card`): the board, the artifact, the commit, the
+  size and the saved read, within the same bounds.
+
+STM32 and RP2040 flashing are not built.
 
 The existing project-scoped `EntityResolver.resolve(project_id, device_id)` resolves a unique
 validated configuration binding, retaining legacy manual external_ref support. Never rewrite an
@@ -219,12 +279,16 @@ brings the first turn after a device notice to its first card in two model calls
 (`tests/test_plug_in.py` counts them with a scripted provider). "Not now" is the server route
 `POST /devices/dismissals`, which emits `hardware.device_dismissed`; rejecting a device offer's
 card (`inspect_device`, `add_parts`, `add_connection`) is the same "Not now", written by the
-decide route from the row's stored device (`routers/sol_confirmations.py`, best effort).
+decide route from the row's stored device (`routers/sol_confirmations.py`, best effort). A card
+about a device behind a robot computer is the exception: rejecting it dismisses nothing (see
+Robot computers below).
 
 **Described, not seen yet (SOLUSDEV-326 P3).** `hardware/expected_parts.py` is the one read of
 what the workspace describes and nothing has answered; `hardware.expected_parts` (SOL) and
 `GET /hardware/expected` (the Hardware page, `hardware/expected_router.py`) both call it under
-the reader's own scope and each cuts the text for its surface.
+the reader's own scope and each cuts the text for its surface. A topic a survey saw on a robot
+computer (`managed_by: onboard_survey`) is left out: it is what ran there, not what the
+workspace describes.
 
 **SOL's hardware reads (SOLUSDEV-326 P2-T4).** `agent/tools/hardware_onboarding.py` registers
 six ungated reads — `hardware.list_devices`, `inspect_device`, `expected_parts`, `list_parts`,
@@ -236,7 +300,16 @@ requesting member through the turn's bound scope, so §1a holds: a teammate's ha
 graph never appears. An inspection (`hardware/inspections.py`) reads the member's authorized
 sources (`LocalHardwareSources.source_refs`, at most 32; a moved or changed one is left out, and
 so is one the runner's parsers reject — `livebench.local.propose_device` parses a member's sources
-one at a time before the port opens),
+one at a time before the port opens) and, appended after them, the member's own workspace
+sketches (SOLUSDEV-326 P5, `hardware/sketch_sources.workspace_sketch_sources`: the sketch
+entities of LOCAL sources that member linked, connected and in this project, each read through
+their own companion's `machine.read_code_file`; at most 32, 128 KiB each, 10 s in all, 32 sources
+in all; an unreadable one is skipped, and without a connected companion there are none). The
+runner's print-order parser (`SketchConfigParser.extract_bytes`, in its vendor plugin) turns a
+sketch's flat print order into the stream's channel names; the text is untrusted, parsed by
+syntax tree and never executed. The tool is given the reader by
+`build_sol_registry(bridge=, team_id=)` and the plug-in path by `DeviceWatcher(bridge=)`
+(`app.state.bridge_sessions`), which resolves the owner's team from the project. It
 writes nothing to the graph and files no link suggestion; its proposal is kept in-process for
 that member under an `inspection_id` (30 minutes, at most 64), and the model is answered a
 compact summary within the prompt's result cap. The per-turn project card adds the member's own
@@ -376,8 +449,10 @@ deployment boundary and explicit central confirmation. The initial provider requ
 enrolled target with a configured companion service and pinned host identity; bare-target
 provisioning remains unsupported. An immutable offline bundle, target version and artifact digest
 are checked before install/start, and the expected companion handshake is required for success.
-No cloud service opens SSH and no fixture is evidence of a live deployment. Unsupported
-kind/software/presence facts stay unknown.
+A local API reaches a person-approved robot computer over the user's own SSH agent and keys (see
+Robot computers below). No cloud service opens SSH, and no fixture is evidence of a live
+deployment. Bare-target companion deployment stays unsupported, and the companion route is
+unchanged by P6. Unsupported kind/software/presence facts stay unknown.
 
 From-scratch MCU wiring is a proposal graph node followed by explicit acceptance. Typed pin
 declarations, visible schematic graph evidence and retained device-scoped probe observations
@@ -400,9 +475,13 @@ parents. The navigator keeps a first-parent tree and draws every other parent as
 
 A robot computer (P6) enters the graph only through its config item:
 `topology.upsert_onboard_brain` writes or replaces the `onboard` item and lets the sync derive
-the node. Facts the survey measures land on the node and survive every resync, because a sync
-merges its own facts over the node's attrs. These facts are the measured clock
-`attrs.clock {offset_ms, jitter_ms, measured_at, method}` and `software`. `clock_source` names
+the node. Only the "Trust and pin" card's connect adds an `ssh` item this way: every other
+config write keeps or removes one, never adds one. Facts measured on the robot land on the node
+and survive every resync while a robot holds the computer, because a sync merges its own facts
+over the node's attrs. They leave the node when the computer is released (see Robot computers
+below). These facts are the measured clock
+`attrs.clock {offset_ms, jitter_ms, measured_at, method}` (measured at install) and `software`
+(read at each survey). `clock_source` names
 the brain whose clock stamps a part's data (device-timestamped drivers: the endpoint brain;
 host-stamped: the host brain above it). Applying the offset at ingest belongs to the Live Bench.
 A part shared by two brains carries each brain's `<device>/<address>` as `attrs.ref_aliases`, so
@@ -510,3 +589,202 @@ discovery through the plugin roster; shared graph orchestration does not name a 
 Retained, CONFIG-authorized part identities can ground partial-map rediscovery by exact device
 reference and bus address; only a unique canonical owner yields a suggestion. This preserves
 partial mappings instead of treating additional unaccepted responders as conflicting identity.
+
+## Robot computers over SSH (SOLUSDEV-326 P6)
+
+A robot computer is a computer on the robot that a local API reaches over SSH. It is an onboard
+brain. Only the owner of the local API's machine reaches one, and only after the person approves
+its card, except that a computer already connected reconnects without a card. Once connected, it
+stays reachable only while a live robot that member can see holds it. Hosted APIs do not run
+this path.
+
+- **The pin.** The computer is identified by its pinned host key, device ref `ssh:<fp>` (see
+  [hardware config](../schemas/hardware-config.md)). Its pinned line lives in
+  `~/.solus/ssh/known_hosts`, which the [local-state contract](../contracts/local-state.md)
+  (`ssh/known_hosts`) specifies. A "Trust and pin" card writes that line. A changed key stops
+  every call to that brain for good. The computer answering with the new key is a new identity:
+  its own "Trust and pin" card pins it under a new brain id. The old brain stays, offline, with
+  its facts, and the card shows both fingerprints when the address was last another brain's that
+  the member sees. The host name is a label.
+- **One key, one robot.** A host key the member already connected is that robot's computer. No
+  other robot may claim it: two computers made from one disk image share host keys, and the key
+  cannot tell them apart. `hardware.connect_host` accepts a `target` that names the robot
+  holding it. It also accepts the call that connected it, sent again: a `new` target with that
+  robot's name, at the computer's saved address and port, is that same computer, and after a
+  refused login the call goes on to the "Your key was refused" card. Every other `target` is
+  refused as a clone, a `new` one with that name at another address or port included: "That
+  computer offers the host key of one you already connected (host_id `<brain id>`). A different
+  computer made from the same image needs its own host keys before it can be connected. Nothing
+  was changed. For that same computer, call again with its host_id and no target." Residual:
+  with no `target`, a clone that answers a login is taken for the connected computer and moves
+  its saved address. The answer says `moved_from`.
+- **The relay agent.** To read files and find code, Solus installs one standard-library Python
+  file, `~/.solus/agent/<sha256>.pyz`, on it (ADR-034, 2026-11-15 amendment). The survey, the
+  restart and the probe do not use it. It runs as the SSH user over the SSH channel's stdio, with
+  no root, no service and no open port. Solus starts it as `~/.solus/agent/<sha256>.pyz`, named
+  from the home directory, so a login shell whose startup files change directory cannot make it
+  name another file ([local-state contract](../contracts/local-state.md)). It checks its own
+  digest before it answers. Beyond that file, an approved card writes only what it names: a
+  write card's file with its temporary and backup siblings (ADR-034 clarification, 2026-11-20).
+  A survey of ROS items also makes one temporary directory on the computer and removes it (see
+  below). The relay is the robot's code, so the laptop checks the shape and size of every reply.
+  A file read (`fs_read`) must carry the SHA-256 of the bytes it returns. A folder stat
+  (`fs_stat`) must say whether the folder is the login's home or holds it (`holds_home`), which
+  a path pattern cannot tell. A reply that fails a check is the `protocol` outcome and ends the
+  relay. The folder card refuses a folder that holds the home wherever the home lives, when it
+  parks and again at approval, where it also checks that the computer and sign-in name are still
+  the ones it showed.
+- **The remote channel.** Relay requests share one long-lived `ssh` per computer, and each other
+  call runs its own. Each runs `ssh` against the pinned key only, with the user's own agent and
+  default keys. No password, passphrase or private key passes through Solus. ssh's own words
+  never leave the local runner: a failed run becomes an outcome code and one fixed Solus sentence.
+  What a failed run printed only chooses that wording. It is never proof about the server, whose
+  own text ssh can print before the key exchange, so no failed run moves a computer.
+  `auth_refused` is reported only for a line that starts `<user>@<host>: Permission denied (`,
+  for the user and host the run was started with, before the first line that can carry text the
+  server chose (`classify` in `livebench/src/livebench/deploy/ssh.py`). OpenSSH names the host
+  in that line as the run gave it, in lower case, and it prints a disconnect text sent before
+  the key exchange with its line breaks, so a forged verdict stands on a line of its own, after
+  the line where the classifier cuts.
+  Residual: at the runner's `LogLevel=ERROR` a refused offer prints nothing, so a computer that
+  stops offering the pinned key's type reads as "Solus could not reach the robot computer over
+  SSH.", not as a changed host key.
+- **The login shell.** sshd starts every command in the account's login shell, whose startup
+  files run first. What they print on stdout is not read as an answer: the survey reads only
+  what follows its own marker lines, the relay's hello line carries the nonce of its launch, and
+  the restart card's unit-state read takes only what follows the script's own marker line
+  (`@@SOLUS state@@`), which the unit's journal lines cannot hold; the state line after it is
+  always the script's own (`unknown` when `systemctl is-active` prints nothing).
+- **One request at a time.** One lock per computer covers the relay's process and pipes. A call
+  waits a bounded time for that lock. When the wait runs out it answers the `timeout` outcome
+  and has sent nothing. Each host card tool declares its own timeout, above the local runner's
+  worst case for the calls it makes, that wait included, so the registry's 30-second default never
+  cuts off the answer for work the robot did. A port close that runs out of that wait is not
+  dropped: the laptop side treats the port as closed at once, and the close is owed to the relay
+  and sent ahead of the next request that gets the lock and waits for its reply. At teardown
+  nothing is owed: the relay's process group is killed. Residual: a tool that does time out says
+  only that it timed out, not that its change may have been applied.
+- **Discovery connects to nothing.** `hardware.find_hosts` reads this machine: a local :22
+  listener, complete ARP entries, the user's SSH config and any name SOL gave (the `name` of
+  `find_hosts`). Its mDNS browse sends a multicast query on the local network. It lists the
+  member's connected computers first, and only those a live robot the member can see still
+  holds.
+- **What is scanned without a card.** `hardware.connect_host` reads a search result's host key
+  (one keyscan) without a card only where the search found it: at the port the search gave, and
+  for an mDNS row only at the address it resolved to, and only when that address is private or
+  CGNAT (100.64.0.0/10). Everything else parks a contact card first, and nothing contacts the
+  computer until that card is approved: another `port`, an mDNS row with any other address (the
+  card names the advertised name), and a name SOL gave. The card says which of the three it is,
+  and a name SOL gave is that case whatever port is asked. Residual: the key scan of a locally
+  found computer happens before its trust card.
+- **Reconnecting.** A computer the member already connected reconnects without a card (a
+  residual). Solus scans its key, then logs in with the pinned key and runs only `exit 0`. Its
+  saved address or label moves only after that login succeeded at the new address. No failure
+  moves it, a refused login included, and a failed login at another address is not remembered.
+  The answer names the robot (`robot_id`) and, when the address moved, `moved_from`. When the
+  last login at the saved address was refused, the next call parks a Problem card with the
+  person's own command, which carries Solus's pin:
+  `ssh-copy-id -o UserKnownHostsFile=~/.solus/ssh/known_hosts -o HostKeyAlias="<brain id>" -o StrictHostKeyChecking=yes -o CheckHostIP=no -o UpdateHostKeys=no -i ~/.ssh/<key>.pub -p <port> <user>@<address>`.
+  With those options their own `ssh` checks the server against the pinned key before any
+  password prompt. `CheckHostIP=no` and `UpdateHostKeys=no` are there so that it only reads
+  Solus's pin file and adds no line to it. `<key>.pub` is the first of `id_ed25519.pub`,
+  `id_ecdsa.pub` and `id_rsa.pub` the person has (`id_ed25519.pub` when none), and `<address>` is
+  the saved one, never the search result's.
+- **Connected only while a robot holds it.** A robot holds a computer through the `ssh` identity
+  item of its configuration, which only the "Trust and pin" card's connect adds (see
+  [hardware config](../schemas/hardware-config.md)). Three writes release the computer once no
+  live robot holds it (`hardware/ssh_host_release.py`): deleting the robot, removing that item
+  from its configuration, and deleting the robot's configuration entry itself (the `.solus`
+  entry route or SOL's `delete_solus_entry`), since the `ssh` item goes with the entry. SOL's
+  entry-delete card says so in a "Robot computer" row: the computer is disconnected. The
+  release takes the connection facts off the brain node
+  (`ssh`, `host_key`, `approved_folders`, `code`, `software`, `clock`), soft-deletes the
+  `ros_node` and `ros_topic` entities its surveys recorded and retires their edges, and emits
+  `hardware.host_released` `{brain_id, reason}`, with `reason` `robot_deleted` for the first and
+  `identity_removed` for the other two. The event is the acting member's (whoever deleted the
+  robot, wrote the configuration or deleted the entry), else that of the member who had connected
+  the computer. There is no separate disconnect action. Any member who can edit the robot can do
+  this, so once the robot is in the graph a teammate's delete or edit releases a computer another
+  member connected. A computer nobody holds is "Robot computer not found" for every host
+  operation and is not listed by `hardware.find_hosts`. Its pinned line stays in the file, but
+  connecting it again takes the "Trust and pin" card. That connect starts from a clean record,
+  even for the member who connected it before: no approved folder, code, software line, clock or
+  survey row of the earlier connection survives. When the node still held any connection fact
+  or survey row, the connect emits `hardware.host_released` with `reason` `identity_removed`, as
+  the member who reconnects (see the hardware API's "Releasing a computer").
+- **In the graph, the team sees the computer.** A survey's entities and the brain's facts take
+  the robot's visibility: hidden while the robot is kept out of the graph, the team's once it is
+  added. `hardware.set_in_graph`'s card says so with two rows: "ROS nodes and topics seen on its
+  computer", with their count, and, when the robot is being added, "Robot computer": "Its
+  address, sign-in name, host key, software versions, approved folders and the code found on it
+  become visible to your team".
+- **The survey.** `hardware.survey_host` runs one fixed, read-only script. It opens no device.
+  With no `domain_id` the script sets no `ROS_DOMAIN_ID`, so the environment the survey's login
+  starts with decides the domain (0 when it sets none): a domain exported only for interactive
+  shells is not seen. The answer names the domain the survey looked at (`ros.domain`).
+  `domain_id` (0 to 232) and `rmw` (`rmw_fastrtps_cpp`, `rmw_cyclonedds_cpp`, `rmw_connextdds` or
+  `rmw_zenoh_cpp`) set the domain and the middleware for that survey. The services item lists
+  the loaded units with their state, user units first: at most 200 per scope from the script,
+  and 20 per scope in the answer. The restart card may then name any user unit the survey
+  listed, whatever its state, and a system unit only while it is active. `ros2 node info` runs
+  for the first 8 nodes only. A survey leaves out ROS's own two topics, `/rosout` and
+  `/parameter_events`, as a topic and on every node: every ROS 2 graph has them, and they say
+  nothing about the robot. A survey that asks for node info also runs the node list, which
+  names every node.
+- **What the survey leaves behind.** Nothing, by design (ADR-034, "Clarified 2026-11-21", and the
+  [local-state contract](../contracts/local-state.md), "On a robot computer"). For the ROS
+  items, ROS's log files go to one temporary directory (`mktemp -d`), which the script removes
+  when it ends, also on HUP, INT, PIPE and TERM. If that directory cannot be made, the ROS items
+  report nothing. Residue is still possible: a script killed outright (SIGKILL, power
+  loss) leaves the directory, and the ROS middleware can leave shared-memory files under
+  `/dev/shm`.
+- **The survey's writer.** `ssh_host_survey.record_survey` writes a software line on the brain,
+  and `ros_node` / `ros_topic` entities and `publishes` / `subscribes` edges owned by that robot,
+  visible as the robot is. A generated node name gets no entity, so relaunches do not fill the
+  brain's slots: `launch_ros_<digits>`, `transform_listener_impl_<hex>`,
+  `static_transform_publisher_<16 characters>`, `rqt_gui_py_node_<digits>` and
+  `rqt_gui_cpp_node_<digits>`, matched on the last part of the name. The caps count live rows
+  only: 1024 entities and 2048 edges per brain, 1024 edges per survey. A name or edge left out
+  at a cap is counted in `dropped`, in the answer and in the `hardware.host_surveyed` event. A
+  survey deletes nothing: a node not listed now keeps its entity with an older `last_seen_at`.
+  A soft-deleted row the robot names again is revived as a fresh record. Only a release
+  soft-deletes survey rows today: no route and no SOL tool deletes one, so only a release frees
+  a brain's slots. Residual: survey edges mean "ever seen",
+  and a stale live edge is not retired automatically. A survey confirms only the code-declared
+  edges of the code the computer reported (`hardware.find_host_code`). A hidden robot confirms
+  nothing. The laptop's own `code.ros2_*` listings confirm project-wide, so "seen live" can come
+  from another machine's ROS graph.
+- **The code record.** `hardware.find_host_code` merges each scan into the brain's `code`, at
+  most 64 rows. The scan replaces the stored repository and workspace rows under the roots it
+  scanned, and every stored unit and process row. Rows under other roots stay while their folder
+  is still approved, so a narrower scan keeps the other folders' code. A row whose remote,
+  branch, commit or dirty flag does not validate keeps that field empty. A bad path or kind, or a
+  token-shaped remote, drops the row. Past 64 rows the scan's rows stay and the kept rows give
+  way, the later ones first, uncounted.
+- **Devices behind a robot computer.** `hardware.list_devices` and `hardware.inspect_device` take
+  a `host_id`. `hardware.add_parts` takes the computer from its inspection. They read the robot's
+  devices through the same relay. They never touch the laptop's device memory: "Not now" on a
+  card about such a device dismisses nothing on this machine and emits no
+  `hardware.device_dismissed`, and there is no dismissal memory per robot computer. No database
+  connection is held while Solus waits on the robot: the gate reads and lets go, and the owner
+  gate runs again before anything is recorded. A device with a USB serial is `usb:<serial>`,
+  which is global, so a robot-chosen serial can equal a laptop device's (a residual). A
+  serial-less device is `usb:port-<8 hex of the brain id>.<location>`. An added device's
+  identity item gets `via = ssh:<fp>`, so the topology draws brain → brain.
+  `hardware.add_connection` refuses a remote inspection. The relay agent is needed for these
+  device tools on a computer, and for the folder card, the file reads and writes and the code
+  reads.
+- **What approved commands can still reach.** A file read reaches only files under an approved
+  folder. `hardware.find_host_code` also reports repositories found from the `WorkingDirectory` of
+  systemd units and from the working directory of the SSH user's processes, outside those
+  folders, and `hardware.survey_host` reads system facts. A write reaches only the file its card
+  shows. A restart runs only `systemctl --user restart` on a user unit the last survey listed,
+  whatever its state, so a failed unit can be restarted after a new survey. The card says
+  "restart" for a unit that is not running too, which `systemctl` then starts. A system unit is
+  never run by Solus: the person runs the shown `sudo` line. The relay opens a serial port only
+  for a device the API asks it to open. Residual: an approved command can still reach a robot.
+  The code tools refuse `ssh`, `scp`, `sftp` and the `ssh-*` programs, but still run `rsync`,
+  `telnet`, `mosh`, `sshfs`, `sshpass`, `autossh`, `slogin`, `dbclient` and `plink` behind a card
+  with network and remote badges. `sshpass` and `autossh` can wrap `ssh` and are not refused
+  (user decision 2026-11-21). Only a password typed on the command line
+  (`sshpass -p <password>`) is refused before a card, because a card cannot show it.

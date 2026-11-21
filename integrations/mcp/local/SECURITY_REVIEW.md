@@ -222,7 +222,6 @@
 - [x] Tier 1 — `solus/deps.py` and the `toolmap.py` diff line-read in full by the authoring
       agent; **PENDING(human)** for both reviewers.
 
-
 ## 2026-11-19 — Interpreter from `SOLUS_MCP_PYTHON` (SOLUSDEV-329, ADR-031 amendment) — PENDING re-review
 
 > **STATUS: PENDING human re-review by BOTH developers.** A launcher change is a re-review trigger
@@ -279,3 +278,93 @@ on a real Windows machine.
 ### Sign-off
 
 None — PENDING re-review by both developers (record the result in PROVENANCE.md).
+
+## Addendum — `2026-11-20` (SOLUSDEV-326: remote URL credentials) — DRAFT, awaiting human sign-off
+
+> Appended, not rewritten (integrations/mcp/CLAUDE.md rule 3). Scope: `solus/gitremote.py`
+> `strip_userinfo` and its one caller, `_origin_url`, which puts the cleaned origin URL into
+> `git_info`'s `remote_url`. That URL crosses the bridge. Tests: `tests/test_gitremote.py`. No new
+> tool, no new subprocess site, no new file read, no env access, no writes. The §7 tier-1 read
+> now also covers `strip_userinfo`; human reviewers must repeat it.
+
+### What leaked before this change
+
+The function as it stood at `f27abb41` (identical to `e5cdba8c^`), run on the inputs below. The
+caller then cut `?` and `#` after the function returned. "Kept" means the function returned the
+input text, which the caller then sent on as the origin URL:
+
+- `https://user:pa/ss@host/r`: kept whole. The userinfo is cut only from the authority, which
+  ends at the first `/`, so the password's start and the rest stayed in the URL.
+- `https://host.example/o/glpat-SECRET@r.git`: kept whole. A token in the path with an `@`.
+- `a:secret@host://x/y`: kept whole. Text before `://` that is no scheme name.
+- `https://host.example/r.git ; oauth2:glpat-SECRET`: kept whole. Whitespace and `;` inside the
+  URL.
+- `https://github.com/o/r@v2.git`: kept whole. An `@` in the path; no secret, but the cleaner
+  could not tell userinfo from path.
+
+The query and fragment cases (`https://host.example?t=/glpat-SECRET`, `…#/glpat-SECRET`) were
+already cut by the caller, so they did not leak; the function itself now cuts them as well.
+`https://user:p#ss@host/r` gave `https://host/r` before and after.
+
+### The new rules (`strip_userinfo`, docstring)
+
+- `?` and `#` are cut once across the whole URL (authority and path), so a secret may hold them
+  or `/`.
+- For `scheme://` URLs only what follows the LAST `@` of the authority is kept.
+- scp-style URLs drop everything before the LAST `@`, except the literal `git` user, which is kept.
+- `None` (fail closed) on whitespace or `;`, on an `@` left in the path, on a host that is not a
+  plain `host[:port]` or a bracketed IPv6 literal, and on text before `://` that is no scheme name.
+- `_origin_url` gives no `remote_url` when the URL cannot be cleaned, and the length bound stays.
+
+### Evidence
+
+- `env -u VIRTUAL_ENV uv run --no-sync pytest -q -p no:cacheprovider integrations/mcp/local/tests/test_gitremote.py -k strip_userinfo`:
+  `31 passed` (the pure-function test, 12 fail-closed or no-leak cases, 18 exact answers).
+- `env -u VIRTUAL_ENV uv run --no-sync pytest -q -p no:cacheprovider integrations/mcp/local/tests`:
+  `281 passed`.
+- `grep -n 'log\|print' integrations/mcp/local/solus/gitremote.py`: no hits. The function logs
+  nothing and writes nothing.
+
+### §5 untrusted I/O (the remote URL is read from the customer's `.git/config`)
+
+- [x] Userinfo (up to the last `@` of the authority), the query and the fragment are cut, and a
+      URL that cannot be cleaned gives `None`. A token in a URL path is not cut (residual below).
+      Evidence: `test_strip_userinfo_fails_closed_or_leaks_no_secret` (12 inputs, including
+      `https://user:pa/ss@host/r`, the `;` and whitespace injections, and the `@` in path),
+      `test_strip_userinfo_exact_answers` (18 inputs with exact expected answers, including
+      `a:secret@host://x/y` → `None`, `https://u:t@host.example?x=/glpat-SECRET` →
+      `https://host.example`, and `git@github.com:o/r.git` kept).
+- [x] `?` and `#` are removed from the whole URL, inside the function. Evidence:
+      `test_remote_query_credentials_are_removed` (through `git_info`) and the
+      `?`/`#` rows of `test_strip_userinfo_exact_answers`.
+- [x] A URL that cannot be cleaned yields no origin URL. Evidence:
+      `test_origin_url_is_none_when_the_url_cannot_be_cleaned` (`https://user:pa/ss@host/r` and
+      `https://h/r ; glpat-SECRET`), `test_origin_url_never_carries_userinfo_credentials`.
+- [x] The read path that calls the function never raises on odd config, and its reads stay
+      bounded.
+      Evidence: `test_never_raises_even_when_reads_explode`, `test_malformed_config_is_none`,
+      `test_oversize_config_is_none`.
+- [x] Pure: no I/O and no state in `strip_userinfo`. Evidence: `test_strip_userinfo_is_pure`.
+- [x] An `@` that is ambiguous in the scp form gives no URL (`2637582c`, after the doc
+      verification of 2026-11-20): more than one `@`, or no `host:path` after it, gives `None`,
+      and only the `git` user is kept. So `git@host:o/r@glpat-SECRET` no longer yields the
+      secret, and the relay's `clean_remote` follows the same rule (`TOKEN@host:o/r.git` gives
+      `host:o/r.git`). Evidence: `test_strip_userinfo_exact_answers` (`git@host:o/r@glpat-SECRET`,
+      `u:pa@ss@host:o/r` and `tok@host:o/r@x` give `None`) and the relay's
+      `test_remote_urls_lose_every_credential`.
+- [ ] Residual, not fixed in this tree. A token in a URL path (`https://host.example/glpat-SECRET/r.git`)
+      is returned whole: no rule tells a token in a path from an organisation or repository name.
+      The Solus API masks known token shapes and entropic tokens (`redact_text`) before model
+      context. The reviewers decide whether this counts as a leak.
+
+### §4 secret hygiene
+
+- [x] No credential is logged or persisted by the function or its caller. Evidence: the grep
+      above (no logging or print in `gitremote.py`); the caller writes nothing.
+- [ ] The bridge's own handling of `remote_url` (the cloud side) is not in this tree and is not
+      re-reviewed here.
+
+### §7 depth
+
+- [x] Tier 1 — `solus/gitremote.py` (`strip_userinfo`, `_origin_url`) line-read by the authoring
+      agent. **PENDING(human)** for both reviewers.

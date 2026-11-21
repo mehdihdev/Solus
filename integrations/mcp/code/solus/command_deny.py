@@ -86,7 +86,7 @@ WRAPPERS: frozenset[str] = frozenset(
     }
 )
 ELEVATION: frozenset[str] = frozenset(
-    {"sudo", "su", "doas", "pkexec", "chroot", "unshare", "nsenter", "runuser"}
+    {"sudo", "su", "doas", "pkexec", "chroot", "unshare", "nsenter", "runuser", "run0"}
 )
 #: Interpreter → the options (or, for deno, the subcommands) that run inline code.
 INLINE_CODE: Mapping[str, frozenset[str]] = MappingProxyType(
@@ -126,6 +126,9 @@ MODULE_VALUE_FLAGS: Mapping[str, Mapping[str, str]] = MappingProxyType(
 #: git and every `git-*` helper are denied programs: SOL uses the dedicated, previewed
 #: git tools (`code.git_*`), never git through exec.
 GIT_PROGRAMS: frozenset[str] = frozenset({"git"})
+#: ssh, scp, sftp and (by prefix) ssh-keygen/-add/-keyscan/-copy-id: Solus reaches robot
+#: computers through the hardware host tools, never through exec (sshfs is not matched).
+SSH_PROGRAMS: frozenset[str] = frozenset({"ssh", "scp", "sftp"})
 PROGRAM_ALIASES: Mapping[str, str] = MappingProxyType(
     {"nodejs": "node", "luajit": "lua", "pypy": "python"}
 )
@@ -250,7 +253,15 @@ _SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
 _INTERPRETERS = {name.casefold(): name for name in INLINE_CODE}
 #: Names matched by PREFIX outside the workspace (then the end or a non-letter), longest first.
 _PREFIX_NAMES = sorted(
-    {*SHELLS, *WRAPPERS, *ELEVATION, *GIT_PROGRAMS, *_INTERPRETERS, *PROGRAM_ALIASES},
+    {
+        *SHELLS,
+        *WRAPPERS,
+        *ELEVATION,
+        *GIT_PROGRAMS,
+        *SSH_PROGRAMS,
+        *_INTERPRETERS,
+        *PROGRAM_ALIASES,
+    },
     key=len,
     reverse=True,
 )
@@ -291,7 +302,8 @@ def program_name(path: str, *, exact: bool = False) -> str:
         name = prefixed
     if name.endswith("-dbg"):
         name = name[: -len("-dbg")]
-    stripped = _SUFFIX.sub("", name) or name
+    # `run0` ends in a digit that is its name, not a version.
+    stripped = name if name in ELEVATION else _SUFFIX.sub("", name) or name
     if stripped.startswith("pypy"):
         stripped = "pypy"
     stripped = PROGRAM_ALIASES.get(stripped, stripped)
@@ -483,6 +495,7 @@ def _category(name: str) -> str | None:
         ("command wrappers", WRAPPERS),
         ("privilege elevation", ELEVATION),
         ("git — use the dedicated git tools", GIT_PROGRAMS),
+        ("ssh — Solus reaches robot computers through the hardware host tools", SSH_PROGRAMS),
     ):
         if name in table:
             return label

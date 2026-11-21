@@ -36,6 +36,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from solus_api.bridge.registry import BridgeSessionRegistry
 from solus_api.graph.live import LiveHub, hardware_devices_frame
 from solus_api.hardware.detect import detected_devices_wire
 from solus_api.hardware.device_memory import (
@@ -48,7 +49,8 @@ from solus_api.hardware.device_memory import (
     this_machine,
 )
 from solus_api.hardware.plug_in import INSPECTING, arrivals, inspect_arrival, machine_owner
-from solus_api.models import utcnow
+from solus_api.hardware.sketch_sources import SketchSources, workspace_sketch_sources
+from solus_api.models import Project, utcnow
 
 logger = logging.getLogger("solus.hardware.device_watch")
 
@@ -90,7 +92,12 @@ class DeviceWatcher:
         *,
         interval_s: float = 1.0,
         sessions: async_sessionmaker[AsyncSession] | None = None,
+        bridge: BridgeSessionRegistry | None = None,
+        bridge_call_cap_bytes: int = 262_144,
     ) -> None:
+        #: P5-T11: with the app's bridge sessions, an arrival's inspection reads its owner's
+        #: workspace sketches through the owner's own companion.
+        self._bridge, self._call_cap = bridge, bridge_call_cap_bytes
         self._hub = hub
         self._local = local
         self._interval_s = interval_s
@@ -224,6 +231,7 @@ class DeviceWatcher:
                         project_id=project_id,
                         user_id=owner,
                         device_ref=ref,
+                        sketches=self._sketches(project_id, owner),
                     )
                 )
             async with self._sessions() as session:
@@ -245,6 +253,28 @@ class DeviceWatcher:
                 # The device left and came back meanwhile (a new arrival), or the write failed:
                 # the next tick tells this project again, and what is still owed is inspected.
                 self._told.pop(project_id, None)
+
+    def _sketches(self, project_id: uuid.UUID, owner: uuid.UUID) -> SketchSources | None:
+        """The owner's workspace sketches in `project_id`, through their own companion in the
+        project's team; None without the app's bridge sessions."""
+        bridge = self._bridge
+        if bridge is None:
+            return None
+
+        async def sketches(session: AsyncSession) -> list[dict[str, Any]]:
+            project = await session.get(Project, project_id)
+            if project is None:
+                return []
+            return await workspace_sketch_sources(
+                session,
+                bridge,
+                project_id=project_id,
+                user_id=owner,
+                team_id=project.team_id,
+                call_cap_bytes=self._call_cap,
+            )
+
+        return sketches
 
     async def _dismissed(
         self, project_id: uuid.UUID, host: str | None, owner: uuid.UUID, ref: str

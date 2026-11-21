@@ -1282,6 +1282,26 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/projects/{project_id}/code-environment/check-versions': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Check Code Environment Versions
+     * @description The person's own "Check versions" button: the only sender of `check_versions`.
+     */
+    post: operations['check_code_environment_versions_api_v1_projects__project_id__code_environment_check_versions_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/projects/{project_id}/code-environment': {
     parameters: {
       query?: never
@@ -4694,6 +4714,24 @@ export interface components {
       /** Device Ref */
       device_ref: string
     }
+    /**
+     * DiffRow
+     * @description One row of the diff being approved.
+     *
+     *     Generic across every tool kind by construction — a CAD edit, a firmware
+     *     flash and a robot command all render the same three fields. `before` is
+     *     None for an action that does not REPLACE a value; the row then reports the
+     *     argument the action will run with, read from the same stored dict that
+     *     executes.
+     */
+    DiffRow: {
+      /** Label */
+      label: string
+      /** Before */
+      before?: string | null
+      /** After */
+      after?: string | null
+    }
     /** DismissBody */
     DismissBody: {
       /**
@@ -5766,6 +5804,8 @@ export interface components {
       card: components['schemas']['Card']
       /** Expires At */
       expires_at: string
+      /** Preview */
+      preview?: components['schemas']['DiffRow'][]
     }
     /**
      * OpenCards
@@ -6044,12 +6084,27 @@ export interface components {
       /** Description */
       description?: string | null
     }
+    /**
+     * ProjectSettings
+     * @description Validated project preferences (SOLUSDEV-326, user decision 2026-11-18): the ROS domain
+     *     and middleware the five `code.ros2_*` reads run with. The model never chooses them. Null
+     *     means unset (ROS defaults). Every key has a default so reads merge cleanly.
+     */
+    ProjectSettings: {
+      /** Ros Domain Id */
+      ros_domain_id?: number | null
+      /** Ros Middleware */
+      ros_middleware?:
+        | ('rmw_fastrtps_cpp' | 'rmw_cyclonedds_cpp' | 'rmw_connextdds' | 'rmw_zenoh_cpp')
+        | null
+    }
     /** ProjectUpdate */
     ProjectUpdate: {
       /** Name */
       name?: string | null
       /** Description */
       description?: string | null
+      settings?: components['schemas']['ProjectSettings'] | null
     }
     /** ProposeIn */
     ProposeIn: {
@@ -6947,7 +7002,15 @@ export interface components {
      * TransportKind
      * @enum {string}
      */
-    TransportKind: 'usb_serial' | 'usb_can' | 'ble' | 'bt_classic' | 'wifi' | 'ethernet' | 'ros2'
+    TransportKind:
+      | 'usb_serial'
+      | 'usb_can'
+      | 'ble'
+      | 'bt_classic'
+      | 'wifi'
+      | 'ethernet'
+      | 'ros2'
+      | 'ssh'
     /**
      * UiSurface
      * @description Where in the tool's UI the control lives.
@@ -9754,6 +9817,41 @@ export interface operations {
         'application/json': components['schemas']['LocalFolderOpen']
       }
     }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  check_code_environment_versions_api_v1_projects__project_id__code_environment_check_versions_post: {
+    parameters: {
+      query: {
+        machine_id: string
+      }
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
     responses: {
       /** @description Successful Response */
       200: {

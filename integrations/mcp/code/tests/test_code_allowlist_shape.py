@@ -1,8 +1,8 @@
-"""SOLUSDEV-250/317/321 — `allowlist.yaml` is the complete twenty-five-tool list, validates
+"""SOLUSDEV-250/317/321/326 — `allowlist.yaml` is the complete twenty-nine-tool list, validates
 against the cloud-side `ServerAllowlist`, survives the ingress gate, gates
-exactly the fifteen acting tools with reasons, and agrees with the roster. The two
-`ros2_*` reads (SOLUSDEV-321 P6) are unconfirmed: the fork itself refuses any profile
-that is not SYSTEM scope."""
+exactly the sixteen acting tools with reasons, and agrees with the roster. The five
+`ros2_*` reads (SOLUSDEV-321 P6, SOLUSDEV-326 P5) are unconfirmed: the fork itself refuses any
+profile that is not SYSTEM scope."""
 
 import logging
 
@@ -31,6 +31,9 @@ EXPECTED_READ = frozenset(
         "profile_list",
         "ros2_nodes",
         "ros2_topics",
+        "ros2_node_info",
+        "ros2_param_get",
+        "ros2_topic_echo",
     }
 )
 EXPECTED_GATED = frozenset(
@@ -44,6 +47,7 @@ EXPECTED_GATED = frozenset(
         "arduino_prepare",
         "arduino_compile",
         "arduino_upload",
+        "arduino_read_chip",
         "exec",
         "process_start",
         "process_stop",
@@ -68,6 +72,7 @@ def test_roster_is_the_documented_tools() -> None:
     assert roster.READ_TOOLS == EXPECTED_READ
     assert roster.GATED_TOOLS == EXPECTED_GATED
     assert roster.TOOL_ROSTER == EXPECTED_READ | EXPECTED_GATED
+    assert (len(roster.TOOL_ROSTER), len(roster.GATED_TOOLS)) == (29, 16)
 
 
 def test_allowlist_matches_the_roster_exactly() -> None:
@@ -140,6 +145,9 @@ def test_command_tools_have_the_documented_dispatch_bounds() -> None:
         "profile_delete": (True, 15),
         "ros2_nodes": (False, 30),
         "ros2_topics": (False, 30),
+        "ros2_node_info": (False, 30),
+        "ros2_param_get": (False, 30),
+        "ros2_topic_echo": (False, 30),
     }
     for name, (gated, timeout) in expected.items():
         assert (by_name[name].requires_confirmation, by_name[name].timeout_seconds) == (

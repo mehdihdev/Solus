@@ -11,18 +11,6 @@ export type HardwareConfig = components['schemas']['HardwareConfig']
 export type EntityHardwareConfig = components['schemas']['EntityHardwareConfig']
 export type TransportBinding = components['schemas']['TransportBinding']
 export type BusMapEntry = components['schemas']['BusMapEntry']
-/** The library's seven part categories, as the topology still labels a legacy category edge.
- *  No request body takes one (SOLUSDEV-326: a robot contains its parts directly). */
-export const ROBOT_CATEGORY_LABELS = {
-  sensors: 'Sensors',
-  actuators: 'Actuators / motors',
-  controllers: 'Controllers',
-  end_effectors: 'End effectors',
-  power: 'Power',
-  structure: 'Structure',
-  wiring: 'Wiring'
-} as const
-export type RobotCategory = keyof typeof ROBOT_CATEGORY_LABELS
 
 export interface HardwareConfigOut {
   entry_id: string

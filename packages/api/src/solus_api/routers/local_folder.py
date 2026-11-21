@@ -54,14 +54,19 @@ _TOOL_FOR_KIND: Final = {PROJECT_KINDS["kicad"]: "kicad", PROJECT_KINDS["altium"
 _OPEN_TIMEOUT_SECONDS: Final = 15.0
 
 
-async def _machine_source(session: SessionDep, ctx: ProjectCtx, machine_id: str) -> Source | None:
-    rows = await session.scalars(
-        select(Source).where(
-            Source.project_id == ctx.project.id,
-            Source.type == SourceType.LOCAL,
-            Source.status != SourceStatus.DISCONNECTED,
-        )
+async def _machine_source(
+    session: SessionDep, ctx: ProjectCtx, machine_id: str, *, for_update: bool = False
+) -> Source | None:
+    """The caller's own linked folder on this machine. `for_update` re-reads the rows from
+    the database (over anything the session already holds) and locks them."""
+    query = select(Source).where(
+        Source.project_id == ctx.project.id,
+        Source.type == SourceType.LOCAL,
+        Source.status != SourceStatus.DISCONNECTED,
     )
+    if for_update:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    rows = await session.scalars(query)
     for source in rows.all():
         if source.config.get("machine_id") == machine_id and source.created_by == ctx.user.id:
             return source

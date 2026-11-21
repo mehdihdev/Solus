@@ -63,8 +63,8 @@ class SerialRobotConnection(PacketStreamLiveConnection):
         opener: Callable[..., RawPort] = pyserial.Serial,
         owner: SerialOwner = SERIAL_OWNER,
     ) -> "SerialRobotConnection":
-        """`device_ref` keys the device in the owner; a device with no binding is keyed by path.
-        The device is claimed as `user_id`'s session in `project_id`."""
+        """`device_ref` keys the device in the owner and names its generic lines; a device with
+        no binding is keyed by path. It is claimed as `user_id`'s session in `project_id`."""
         claimant = Claimant.of("session", project_id, user_id)
 
         def held() -> HeldPort:
@@ -77,7 +77,7 @@ class SerialRobotConnection(PacketStreamLiveConnection):
         held().close()  # fail fast: absent or busy fails here, not inside the reconnect loop
 
         def factory() -> PacketSource:
-            return SerialPacketSource(held())
+            return SerialPacketSource(held(), topic=device_ref)
 
         source = _observed(ReconnectingSource(factory), observers, on_event)
         return cls(source=source, project_id=project_id)

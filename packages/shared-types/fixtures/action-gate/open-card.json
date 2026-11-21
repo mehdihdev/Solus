@@ -14,7 +14,11 @@
       "receipt": "Raspberry Pi connected",
       "resumes": true
     },
-    "expires_at": "2026-11-16T10:30:00+00:00"
+    "expires_at": "2026-11-16T10:30:00+00:00",
+    "preview": [
+      { "label": "Host", "before": null, "after": "raspberrypi.local" },
+      { "label": "Expects", "before": null, "after": "camera, lidar" }
+    ]
   },
   "queued": 1
 }

@@ -534,7 +534,14 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
     # image ships livebench: the watcher exists only for the local runtime.
     # SOLUSDEV-326: each change is written into this machine's device memory.
     app.state.device_watch = (
-        DeviceWatcher(app.state.graph_hub, app.state.bench_local, sessions=app.state.sessionmaker)
+        DeviceWatcher(
+            app.state.graph_hub,
+            app.state.bench_local,
+            sessions=app.state.sessionmaker,
+            # P5-T11: a plug-in's inspection reads its owner's workspace sketches.
+            bridge=app.state.bridge_sessions,
+            bridge_call_cap_bytes=resolved_settings.bridge_tool_call_max_bytes,
+        )
         if watcher_wanted(resolved_settings.app_env, app.state.bench_local)
         else None
     )

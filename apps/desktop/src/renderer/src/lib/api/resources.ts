@@ -32,11 +32,15 @@ export interface Me {
   teams: TeamSummary[]
 }
 
+/** A project's ROS 2 preferences (SOLUSDEV-326); null or absent = the ROS default. */
+export type ProjectSettings = components['schemas']['ProjectSettings']
+
 export interface Project {
   id: string
   team_id: string
   name: string
   description: string | null
+  settings?: ProjectSettings
   /** Soft-delete timestamp (SOLUSDEV-84); null when active. */
   archived_at: string | null
   created_at: string
@@ -594,10 +598,13 @@ export function getProject(projectId: string, client: ApiClient = api): Promise<
   return client.request<ProjectDetail>(`/projects/${projectId}`)
 }
 
-/** Rename / re-describe a project (API.md §2.3). Returns the updated detail. */
+/**
+ * Rename / re-describe a project, or change its settings (API.md §2.3): a
+ * provided settings key is replaced, null clears it. Returns the updated detail.
+ */
 export function updateProject(
   projectId: string,
-  input: { name?: string; description?: string },
+  input: { name?: string; description?: string; settings?: ProjectSettings },
   client: ApiClient = api
 ): Promise<ProjectDetail> {
   return client.request<ProjectDetail>(`/projects/${projectId}`, { method: 'PATCH', body: input })

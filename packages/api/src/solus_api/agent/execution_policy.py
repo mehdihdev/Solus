@@ -8,7 +8,13 @@ import logging
 from copy import deepcopy
 from typing import Any
 
-from solus_api.agent.command_auto import AUTO_COMMAND_TOOL, AUTO_TOOLS, SYSTEM_SCOPE, auto_judge
+from solus_api.agent.command_auto import (
+    AUTO_COMMAND_TOOL,
+    AUTO_TOOLS,
+    SYSTEM_SCOPE,
+    auto_judge,
+    confinement_refused,
+)
 from solus_api.agent.confirmations import _build_preview, validate_tool_arguments
 
 # ADR-040 §5: a row with this label defers an owned routine to the card (one definition,
@@ -20,6 +26,13 @@ from solus_api.agent.tools.shapes import ToolCall, ToolError, ToolErrorCode, Too
 from solus_api.agent.tools.tool import Tool
 
 logger = logging.getLogger("solus.agent.execution_policy")
+
+
+def _plan_changed(result: ToolResult) -> bool:
+    """The adapter's snapshot refusal: the plan moved between preview and run (nothing ran)."""
+    return result.error is not None and result.error.code is ToolErrorCode.UNAUTHORIZED
+
+
 _AUTHORITY = object()
 _ONSHAPE = frozenset(
     {
@@ -88,6 +101,13 @@ def _refuse(
     return ToolResult.failure(call.call_id, ToolError(code=code, message=message, retryable=False))
 
 
+def _scope_withheld(tool: Tool, args: dict[str, Any]) -> str | None:
+    """Why the plan's scope was dropped (`not_confinable`, `not_isolated`), else None."""
+    reader = getattr(tool, "scope_withheld", None)
+    why = reader(args) if callable(reader) else None
+    return why if isinstance(why, str) else None
+
+
 def _program_scope(tool: Tool, args: dict[str, Any]) -> str | None:
     """The plan-snapshot's `program_scope` for `args` (PlannedTool), else None."""
     reader = getattr(tool, "program_scope", None)
@@ -110,6 +130,7 @@ class BuildExecutionPolicy:
         #: go straight to the gate, never to "already attempted".
         self._deferred: set[str] = set()
         self.executed_calls: set[str] = set()
+        self._keys: dict[str, str] = {}  # call_id -> consumed key, for `finish`
 
     async def prepare(self, call: ToolCall) -> bool | ToolResult:
         from solus_api.agent.firmware_recipe import routed_by_firmware
@@ -144,6 +165,7 @@ class BuildExecutionPolicy:
             tool, deepcopy(call.args), force_complete=True, quota_failures=quota_failures
         )
         scopes = [_program_scope(tool, call.args)]
+        whys = [_scope_withheld(tool, call.args)]
         if not before:
             return _refuse(
                 call,
@@ -156,6 +178,7 @@ class BuildExecutionPolicy:
             tool, deepcopy(call.args), force_complete=True, quota_failures=quota_failures
         )
         scopes.append(_program_scope(tool, call.args))
+        whys.append(_scope_withheld(tool, call.args))
         if quota_failures:
             return _refuse(call, quota_failures[0], ToolErrorCode.UNAVAILABLE)
         if not after or before != after:
@@ -168,9 +191,24 @@ class BuildExecutionPolicy:
             self._deferred.add(claimed)
             return False
         if command and scopes != [SYSTEM_SCOPE, SYSTEM_SCOPE]:
-            # A workspace (or unknown) program is project code: it keeps its card.
+            # A workspace (or unknown) program is project code: it keeps its card. A system
+            # program the server cannot confine (§3.1) keeps it too; the log says which.
             self._deferred.add(claimed)
+            # The scope that kept the card; None means unconfinable or unscoped.
+            # Scope and reason come from the SAME preview, so the log never mixes two.
+            i = next((i for i, c in enumerate(scopes) if c != SYSTEM_SCOPE), 0)
+            scope = scopes[i]
+            reason = "scope" if scope else whys[i] or "no_scope"
+            logger.info(
+                "build kept the card tool=%s call_id=%s reason=%s scope=%s",
+                call.tool,
+                call.call_id,
+                reason,
+                scope or "none",
+                extra={"tool": call.tool, "call_id": call.call_id, "reason": reason},
+            )
             return False
+        self._keys[call.call_id] = claimed
         return True
 
     def _owned(self, call: ToolCall) -> Tool | None:
@@ -214,8 +252,12 @@ class BuildExecutionPolicy:
             call.call_id,
         )
 
-    @staticmethod
-    def finish(result: ToolResult) -> ToolResult:
+    def finish(self, result: ToolResult) -> ToolResult:
+        key = self._keys.pop(result.call_id, None)
+        if key is not None and (confinement_refused(result) or _plan_changed(result)):
+            # Nothing ran: SOL's next identical proposal parks its card, not "already attempted".
+            self._consumed.discard(key)
+            self._deferred.add(key)
         if result.error is not None and result.error.retryable:
             return result.model_copy(
                 update={"error": result.error.model_copy(update={"retryable": False})}

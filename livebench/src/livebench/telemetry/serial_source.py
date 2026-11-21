@@ -8,7 +8,8 @@ consumes it cooperatively.
 
 Direct-link identity: `trusted_identity=True` — one wire, one claimant, so the
 firmware's own `device_id` is accepted (unlike bridged transports). Generic lines
-get `serial:<port>` and the arrival clock.
+get the `topic` they were opened with (the device ref), else `serial:<port>`, and
+the arrival clock.
 
 Defensive bounds (§7): line length is capped; an over-long line is discarded to
 the next newline rather than buffered without limit.
@@ -55,13 +56,15 @@ class SerialPacketSource:
         self,
         port: LinePort,
         *,
+        topic: str | None = None,
         clock: Callable[[], datetime] | None = None,
         max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
     ) -> None:
         self._port = port
         self._clock = clock or (lambda: datetime.now(tz=UTC))
         self._max_line = max_line_bytes
-        self._topic = f"serial:{port.port or 'unknown'}"
+        # The device ref when the opener knows it (SOLUSDEV-326); the tty path moves on replug.
+        self._topic = topic or f"serial:{port.port or 'unknown'}"
         self._closed = False
         self._pinned_device: str | None = None
 

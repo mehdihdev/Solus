@@ -1,0 +1,70 @@
+# AUTHORED except the ros2_control row (RECORDED-from-message-class)
+@@SOLUS os@@
+PRETTY_NAME="Ubuntu 24.04.1 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+ID=ubuntu
+ARCH=aarch64
+@@SOLUS cpu@@
+model name	: Cortex-A78AE
+CORES=6
+MemTotal:       16384000 kB
+@@SOLUS ros_distro@@
+jazzy
+foxy-old
+@@SOLUS services@@
+user robot_bringup.service loaded active running Robot bringup
+user crashed.service loaded failed failed Crashed one
+system ssh.service loaded active running OpenBSD Secure Shell server
+system systemd-journald.service loaded active running Journal Service
+system cups.service loaded inactive dead CUPS
+system weird.service loaded bogus x Odd state
+system gone.service not-found inactive dead Not installed
+@@SOLUS serial_by_id@@
+total 0
+lrwxrwxrwx 1 root root 13 Nov 20 10:01 usb-Arduino__www.arduino.cc__0043_75830333438351E0E1E1-if00 -> ../../ttyACM0
+lrwxrwxrwx 1 root root 13 Nov 20 10:01 usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0 -> ../../ttyUSB0
+@@SOLUS can@@
+can0
+vcan0
+@@SOLUS i2c@@
+i2c-1
+i2c-7
+@@SOLUS cameras@@
+video0 UVC Camera (046d:0825)
+video1 UVC Camera (046d:0825)
+@@SOLUS gpu@@
+card card0 driver=tegra vendor=0x10de device=0x2330
+node /dev/dri/card0
+node /dev/dri/renderD128
+@@SOLUS ros_nodes@@
+DOMAIN=30
+/camera_node
+/controller_manager
+/robot_state_publisher
+@@SOLUS ros_topics@@
+/camera/image_raw [sensor_msgs/msg/Image]
+/cmd_vel [geometry_msgs/msg/Twist]
+/joint_states [sensor_msgs/msg/JointState]
+@@SOLUS ros_node_info@@
+@@NODE /camera_node
+/camera_node
+  Subscribers:
+    /parameter_events: rcl_interfaces/msg/ParameterEvent
+  Publishers:
+    /camera/image_raw: sensor_msgs/msg/Image
+  Service Servers:
+    /camera_node/get_parameters: rcl_interfaces/srv/GetParameters
+  Service Clients:
+
+  Action Servers:
+
+  Action Clients:
+
+@@SOLUS ros2_control@@
+waiting for service to become available...
+requester: making request: controller_manager_msgs.srv.ListHardwareInterfaces_Request()
+
+response:
+controller_manager_msgs.srv.ListHardwareInterfaces_Response(command_interfaces=[controller_manager_msgs.msg.HardwareInterface(name='joint1/position', data_type='double', is_available=True, is_claimed=False)], state_interfaces=[controller_manager_msgs.msg.HardwareInterface(name='joint1/position', data_type='double', is_available=True, is_claimed=False), controller_manager_msgs.msg.HardwareInterface(name='joint1/velocity', data_type='double', is_available=True, is_claimed=False)])
+

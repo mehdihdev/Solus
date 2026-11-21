@@ -27,8 +27,10 @@ MAX_PACKED_REFS_BYTES = 1024 * 1024
 MAX_URL_CHARS = 2048
 #: `head` is reported in git's short form.
 SHORT_SHA_LEN = 12
-#: SCP-style userinfo is stripped except the conventional literal git user.
-_SCP_STYLE_RE = re.compile(r"^([^@/:]*(?::[^@/]*)?)@([^/:]+:.*)$")
+_UNSAFE_CHARS_RE = re.compile(r"[\s;]")
+_CUT_QUERY_RE = re.compile(r"[?#]")
+_HOST_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?")
+_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _HEAD_REF_RE = re.compile(r"^ref:\s*(refs/heads/\S+)\s*$")
@@ -86,21 +88,34 @@ def _git_dirs(root: Path, home: Path | None) -> tuple[Path, Path] | None:
     return gitdir, commondir
 
 
-def strip_userinfo(url: str) -> str:
-    """The origin URL without credentials. `scheme://` URLs drop everything
-    between `://` and the `@` of the authority (only the authority — an `@`
-    in the path is untouched); scp-style URLs drop the userinfo only when it
-    is anything other than the conventional literal `git` user."""
-    if "://" in url:
-        scheme, _, rest = url.partition("://")
-        authority, slash, path = rest.partition("/")
-        if "@" in authority:
-            authority = authority.rsplit("@", 1)[1]
-        return f"{scheme}://{authority}{slash}{path}"
-    match = _SCP_STYLE_RE.match(url)
-    if match and match.group(1) != "git":
-        return match.group(2)
-    return url
+def strip_userinfo(url: str) -> str | None:
+    """The origin URL without credentials, or None when it cannot be made safe.
+
+    `scheme://` URLs: `?`/`#` are cut once across authority and path (a secret may hold them or
+    `/`), and only what follows the LAST `@` of the authority is kept. scp-style URLs drop
+    userinfo (everything before the LAST `@`, so a password is dropped, never kept) other than the
+    literal `git` user. Fails closed (None) on whitespace or `;`, on an `@` left in the path, on
+    an odd host, or when what precedes `://` is not a scheme name.
+    """
+    if _UNSAFE_CHARS_RE.search(url):
+        return None
+    scheme, sep, rest = url.partition("://")
+    if sep and not _SCHEME_RE.fullmatch(scheme):
+        return None  # `a:secret@host://x`: what precedes `://` is no scheme
+    if not sep:
+        # scp form `[user@]host:path`: an @ may sit in a password or in the path, and no split
+        # tells which, so more than one @, or no `host:path` after it, gives no URL.
+        user, at, tail = url.rpartition("@")
+        if url.count("@") > 1 or (at and ":" not in tail):
+            return None
+        return _CUT_QUERY_RE.split(url if user == "git" or not at else tail)[0]
+    authority, slash, path = rest.partition("/")
+    if "@" in path:
+        return None
+    cleaned = _CUT_QUERY_RE.split(authority.rpartition("@")[2] + slash + path)[0]
+    if not _HOST_RE.fullmatch(cleaned.partition("/")[0]):
+        return None
+    return f"{scheme}://{cleaned}"
 
 
 def _inside_root_or_home(path: Path, root: Path, home: Path | None) -> bool:
@@ -124,8 +139,8 @@ def _origin_url(commondir: Path, branch: str | None) -> str | None:
         return None
     if not url:
         return None
-    url = strip_userinfo(url.strip().strip('"')).split("?", 1)[0].split("#", 1)[0]
-    return url if 0 < len(url) <= MAX_URL_CHARS else None
+    url = strip_userinfo(url.strip().strip('"'))
+    return url if url and len(url) <= MAX_URL_CHARS else None
 
 
 def _resolve_ref(commondir: Path, ref: str) -> str | None:

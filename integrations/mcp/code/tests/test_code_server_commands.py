@@ -338,6 +338,64 @@ def test_real_server_process_exits_stop_their_children(tmp_path: Path) -> None:
         pytest.fail("the server left its process running after stdin EOF")
 
 
+def test_script_mode_server_reaches_the_chip_read(tmp_path: Path) -> None:
+    """bin/launch runs server.py as a plain script: its fallback imports must name every
+    module a tool uses, or the advertised tool dies with a NameError."""
+    import json
+    import subprocess
+
+    from code_paths import FORK_DIR
+
+    env = {"SOLUS_MCP_WORKSPACE": str(tmp_path), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    arguments = {
+        "sketch": "Sensor",
+        "fqbn": "arduino:avr:uno",
+        "device_ref": "usb:port-99-99",
+        "dry_run": True,
+    }
+    messages = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "0"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "arduino_read_chip", "arguments": arguments},
+        },
+    ]
+    proc = subprocess.Popen(
+        [sys.executable, str(FORK_DIR / "solus" / "server.py")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=env,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    try:
+        for message in messages:
+            proc.stdin.write((json.dumps(message) + "\n").encode())
+            proc.stdin.flush()
+        reply: dict[str, Any] = {}
+        while reply.get("id") != 2:  # EOF raises: the server died without answering
+            reply = json.loads(proc.stdout.readline())
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=20)
+    # No such board: the tool's own stable refusal, never raw Python error text.
+    assert reply["result"]["isError"] is True
+    text = reply["result"]["content"][0]["text"]
+    assert text == "Error executing tool arduino_read_chip: device_unavailable"
+
+
 def test_server_uses_only_public_refusal_helpers() -> None:
     """Phase 4 LOW: no reach into another module's private helpers."""
     assert server.__file__ is not None

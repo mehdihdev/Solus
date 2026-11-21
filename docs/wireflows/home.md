@@ -587,6 +587,21 @@ Solo team (only its owner, no pending invite), the state a new team starts in:
   up**, which hands SOL a prefilled request; every install/run/test SOL then proposes arrives as
   an approval card showing the exact command. Failed runs/tests appear in Workspace › .solus ›
   Error logging automatically.
+  - **Versions and "Check versions" (SOLUSDEV-326 T34c; user decision 3B, 2026-11-19).** In
+    INTERPRETER, a version read from a file or checked carries a short muted hint of how it is
+    known: `from Homebrew`, `from pyvenv.cfg`, `from the lib folder (partial)`,
+    `from uv's receipt`, `from conda`, or `checked`. A system program's version has no hint; a
+    source the app does not know shows none. A program no file answered reads "version not
+    checked". When any INTERPRETER row (python, another interpreter, uv) says that, ONE
+    **Check versions** button appears under the rows; with nothing unchecked there is no
+    button. Pressing it sends `POST /code-environment/check-versions`
+    (`docs/api/code-environment.md` §2.1) once: the button reads "Checking…" and is disabled
+    until the answer, then the rows show the checked versions with the `checked` hint and the
+    button goes when nothing is left unchecked. A failure shows one line in the error colour
+    under the button, in Solus's words, never the server's ("Solus companion is offline on
+    this machine", "A version check is already running.", or "The versions could not be
+    checked. Try again."), and the button is offered again. It is the person's action only:
+    SOL has no tool, hand-off or card that presses it.
 - **MEMBERS card** (the pane's Team & invites view): roster with roles;
   owners and admins change roles (admin / member / viewer — ownership is
   transferred, not picked) and remove members, never on an owner row; pending
@@ -682,6 +697,19 @@ page →` which lands on this Members view); rename, notify-on-new-project
   the retired Overview hub's edit) · `Archive` · `Delete` (owner only,
   ADR-025, confirmed). The menu never opens the project. A failed archive raises the
   shell toast "That didn't work".
+- **Edit details › ROS 2** (SOLUSDEV-326, user decision 2026-11-18): under the
+  description, a `ROS 2` group with two fields prefilled from the project's
+  `settings` — `Domain ID` (whole number 0–232; empty = `ROS default`) and
+  `Middleware` (select: `ROS default` · `Fast DDS (rmw_fastrtps_cpp)` ·
+  `Cyclone DDS (rmw_cyclonedds_cpp)` · `Connext (rmw_connextdds)` ·
+  `Zenoh (rmw_zenoh_cpp)`). These are what SOL's ROS 2 reads run with; the
+  model never chooses them. `Save` sends ONE `PATCH /projects/{id}` with the
+  name, the description and `settings` holding only the changed keys — a
+  cleared field goes as `null`, an untouched group sends no `settings`. A domain
+  that is not a whole number from 0 to 232 is refused before anything is sent
+  ("Domain ID must be a whole number from 0 to 232."); a server refusal (422
+  included) keeps the modal open with "Couldn't save your changes. Check your
+  access and try again." Both use the modal's one error line. Copy is static.
 - **New project** (member+): the list's `+`; the name dialog
   creates in the active team and opens the project. In an empty team it adds
   "Create one to start building the graph." Viewers see "No projects in this

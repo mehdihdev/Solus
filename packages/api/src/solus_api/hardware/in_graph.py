@@ -2,11 +2,12 @@
 
 Hardware not in the graph (`attrs.in_graph` false) is visible only to its onboarder
 (`attrs.onboarded_by`; `graph/read_scope.visible_to`). A robot moves together with what Solus
-keeps for it alone: the manual parts it contains, the topology nodes derived for it, the config
-nodes of all of them, and its bench runs with the `.solus` documents they were filed as. A manual
-part no robot contains moves alone. `stamp` is the one writer of the two keys on hardware (a run
-takes its robot's at every save, `livebench/runs/store.save`); `set_in_graph` is the one service
-the route and SOL's tool call.
+keeps for it alone: the manual parts it contains, the ROS entities its surveys wrote, the
+topology nodes derived for it, the config nodes of all of them, its bench runs with the `.solus`
+documents they were filed as, and its presence plans (with their documents) and wiring
+proposals (`presence.robot_presence`). A manual part no robot contains moves alone. `stamp` is the
+one writer of the two keys on hardware (a run takes its robot's at every save,
+`livebench/runs/store.save`); `set_in_graph` is the one service the route and SOL's tool call.
 """
 
 from __future__ import annotations
@@ -94,6 +95,8 @@ async def _members(
 ) -> list[GraphEntity]:
     """What moves with `target`: a robot's own hardware and runs, or a manual part no robot
     contains."""
+    from solus_api.hardware.presence import robot_presence
+    from solus_api.hardware.ssh_host_survey import MANAGED_BY as SURVEY_MANAGED_BY
     from solus_api.hardware.store import PART_KINDS
     from solus_api.hardware.topology import derived_nodes
     from solus_api.livebench.runs.store import robot_runs
@@ -116,11 +119,26 @@ async def _members(
             )
             .execution_options(populate_existing=True)
         )
+        survey = await session.scalars(
+            select(GraphEntity)
+            .where(
+                GraphEntity.project_id == project_id,
+                GraphEntity.kind.in_([kinds.ROS_NODE, kinds.ROS_TOPIC]),
+                GraphEntity.origin == ORIGIN,
+                GraphEntity.source_id.is_(None),
+                GraphEntity.attrs["managed_by"].astext == SURVEY_MANAGED_BY,
+                GraphEntity.attrs["robot_id"].astext == str(target.id),
+                GraphEntity.deleted_at.is_(None),
+            )
+            .execution_options(populate_existing=True)
+        )
         return [
             target,
             *parts,
+            *survey,
             *(await derived_nodes(session, project_id, target.id))[0],
             *await robot_runs(session, project_id, target.id),
+            *await robot_presence(session, project_id, target.id),
         ]
     owner = await session.scalar(
         select(GraphEdge.id).where(ownership_edge(project_id), GraphEdge.dst_id == target.id)

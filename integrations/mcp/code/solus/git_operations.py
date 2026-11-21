@@ -8,7 +8,14 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
-from .git_execution import GitOperationError, Repository, fingerprint
+from .git_execution import (
+    MAX_TREES,
+    NESTED_UNINSPECTED,
+    TREE,
+    GitOperationError,
+    Repository,
+    fingerprint,
+)
 
 
 class GitArgs(BaseModel):
@@ -71,27 +78,35 @@ def _paths(root: Path, paths: list[str] | None) -> list[str]:
     return paths or []
 
 
+DIFF = [
+    "diff",
+    NESTED_UNINSPECTED,
+    "--submodule=short",  # a nested repository entry is two ids, never a run inside it
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--no-color",
+    "--full-index",
+    "--binary",
+]
+
+
 def _diff(repo: Repository, scope: str, paths: list[str] | None = None) -> bytes:
-    return repo.run(
-        [
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--no-color",
-            "--full-index",
-            "--binary",
-            *(["--cached"] if scope == "staged" else []),
-            "--",
-            *_paths(repo.root, paths),
-        ]
-    )
+    """The staged diff runs detached from the linked folder, so no hunk is of a working
+    file the index's stat data was made to match. Its blobs are still read unhashed: only
+    the commit's readback binds a card's hunks to hashed bytes."""
+    staged = scope == "staged"
+    cached = ["--cached"] if staged else []
+    return repo.run([*DIFF, *cached, "--", *_paths(repo.root, paths)], detached=staged)
 
 
 def _status(repo: Repository) -> dict[str, Any]:
     staged, unstaged, untracked, conflicts = [], [], [], []
     data = repo.run(
-        ["-c", "status.renames=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"]
+        [
+            *("-c", "status.renames=false"),
+            *("status", NESTED_UNINSPECTED, "--porcelain=v1", "-z", "--untracked-files=all"),
+        ]
     )
     for raw in data.split(b"\0"):
         if not raw:
@@ -186,7 +201,8 @@ def _plan(rows: list[dict[str, Any]], state: dict[str, Any]) -> dict[str, Any]:
 
 def _commit_plan(
     repo: Repository, message: str, head: str, index: str
-) -> tuple[dict[str, Any], bytes]:
+) -> tuple[dict[str, Any], tuple[bytes, list[str]]]:
+    """The commit card, and what it shows as staged: the patch and the Staged paths."""
     repo.mutation_ready()
     repo.check_oid(head)
     state = _status(repo)
@@ -215,7 +231,147 @@ def _commit_plan(
             patch=_text(patch),
             staged=state["staged"],
         ),
-    ), patch
+    ), (patch, state["staged"])
+
+
+def _written(repo: Repository, args: list[str]) -> str:
+    """The id of the object one confined plumbing run wrote."""
+    value = _text(repo.run(args, confined=True)).strip()
+    repo.check_oid(value)
+    return value
+
+
+Side = tuple[str, str] | None  # one side of a changed path: (mode, blob id), or absent
+Section = tuple[bytes, list[bytes]]  # one file of a patch: its `diff --git` line, its headers
+
+LINK = "160000"  # a nested repository entry: it names a commit this store does not hold
+CARD_HEADERS = (b"index ", b"old mode ", b"new mode ", b"new file mode ", b"deleted file mode ")
+
+
+def _entries(repo: Repository, tree: str | None) -> dict[bytes, tuple[str, str]]:
+    """One verified tree as name -> (mode, id); an absent tree holds nothing."""
+    items = repo.tree_items(tree) if tree else []
+    entries = {name: (mode, oid) for mode, name, oid in items}
+    if len(entries) != len(items):
+        raise GitOperationError("git_failed")
+    return entries
+
+
+def _changes(repo: Repository, old: str, new: str) -> dict[bytes, tuple[Side, Side]]:
+    """Every path whose file differs between two trees, with both sides. Read from tree
+    objects hashed here, descending only where the two sides differ, and every changed
+    blob is hashed too: Git's own diff reads objects unhashed and finds a commit's tree
+    through the commit-graph, and a sandboxed command can write both."""
+    changed: dict[bytes, tuple[Side, Side]] = {}
+    pending: list[tuple[bytes, str | None, str | None]] = [(b"", old, new)]
+    trees = 0
+    while pending:
+        base, *pair = pending.pop()
+        trees += 2
+        if trees > MAX_TREES:
+            raise GitOperationError("output_too_large")
+        before, after = (_entries(repo, tree) for tree in pair)
+        for name in before.keys() | after.keys():
+            sides = (before.get(name), after.get(name))
+            if sides[0] == sides[1]:
+                continue
+            below = [side[1] if side and side[0] == TREE else None for side in sides]
+            if any(below):
+                pending.append((base + name + b"/", below[0], below[1]))
+            files = [side if side and side[0] != TREE else None for side in sides]
+            if files[0] != files[1]:
+                changed[base + name] = (files[0], files[1])
+    for side in {side for sides in changed.values() for side in sides if side}:
+        if side[0] != LINK:
+            repo.verified_object("blob", side[1])
+    return changed
+
+
+def _file_line(path: bytes) -> bytes:
+    """The `diff --git` line Git prints for one path, quoted the way Git quotes it."""
+    if not any(byte in b'"\\' or byte < 0x20 or byte >= 0x7F for byte in path):
+        return b"diff --git a/" + path + b" b/" + path
+    quoted = b"".join(
+        b"\\" + bytes([byte])
+        if byte in b'"\\'
+        else b"\\%03o" % byte
+        if byte < 0x20 or byte >= 0x7F
+        else bytes([byte])
+        for byte in path
+    )
+    return b'diff --git "a/' + quoted + b'" "b/' + quoted + b'"'
+
+
+def _sections(changed: dict[bytes, tuple[Side, Side]], zero: str) -> list[Section]:
+    """What a `--full-index --no-renames` patch says of each change, hunks aside."""
+    sections: list[tuple[bytes, list[str]]] = []
+    for path, (old, new) in changed.items():
+        line = _file_line(path)
+        if old and new and old[0][:2] == new[0][:2]:  # both files, or both links
+            if old[0] == new[0]:
+                sections.append((line, [f"index {old[1]}..{new[1]} {new[0]}"]))
+                continue
+            content = [f"index {old[1]}..{new[1]}"] if old[1] != new[1] else []
+            sections.append((line, [f"old mode {old[0]}", f"new mode {new[0]}", *content]))
+            continue
+        if old:
+            sections.append((line, [f"deleted file mode {old[0]}", f"index {old[1]}..{zero}"]))
+        if new:
+            sections.append((line, [f"new file mode {new[0]}", f"index {zero}..{new[1]}"]))
+    return [(line, [header.encode() for header in headers]) for line, headers in sections]
+
+
+def _card_sections(patch: bytes) -> list[Section]:
+    """The same reading of the patch the card showed. A hunk or binary line never starts
+    with one of these words: each carries its own first character."""
+    sections: list[Section] = []
+    for line in patch.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            sections.append((line, []))
+        elif sections and line.startswith(CARD_HEADERS):
+            sections[-1][1].append(line)
+    return sections
+
+
+def _is_planned_commit(
+    repo: Repository,
+    new: str,
+    tree: str,
+    parent: str,
+    person: bytes,
+    message: str,
+    card: tuple[bytes, list[str]],
+) -> bool:
+    """Whether a commit object is the one the card showed: the tree just written, exactly
+    one parent, the validated identity as author and committer, no other header, the
+    message, and a change from the parent's tree that is the card's patch and Staged
+    paths: every path with its modes and blob ids, decided from objects hashed here, and
+    then the full patch, hunks included, as Git's diff of those two trees."""
+    header, _, body = repo.verified_object("commit", new).partition(b"\n\n")
+    fields = header.split(b"\n")
+    if not (
+        len(fields) == 4
+        and fields[0] == b"tree " + tree.encode()
+        and fields[1] == b"parent " + parent.encode()
+        and fields[2].rsplit(b" ", 2)[0] == b"author " + person
+        and fields[3].rsplit(b" ", 2)[0] == b"committer " + person
+        and body == (message if message.endswith("\n") else message + "\n").encode()
+    ):
+        return False
+    line = repo.verified_object("commit", parent).split(b"\n", 1)[0]
+    base = line.removeprefix(b"tree ").decode("ascii", "replace")
+    changed = _changes(repo, base, tree)
+    patch, staged = card
+    if sorted(_sections(changed, "0" * repo.oid_length)) != sorted(_card_sections(patch)) or sorted(
+        _text(path) for path in changed
+    ) != sorted(staged):
+        return False
+    # The hunks too. The ids above are genuine even when the card's hunks were of other
+    # bytes, so the card's whole patch must be the diff of the two trees: tree ids, so no
+    # commit-graph is consulted, and from an object store that holds only what was hashed
+    # just above, so neither a working file nor another pack's bytes stand in for a blob.
+    repo.check_oid(base)
+    return repo.run([*DIFF, base, tree, "--"], hashed=True) == patch
 
 
 def git_commit(
@@ -242,39 +398,28 @@ def git_commit(
     if dry_run:
         return plan
     with repo.locked():
-        current, patch = _commit_plan(repo, message, expected_head, expected_index_fingerprint)
+        current, card = _commit_plan(repo, message, expected_head, expected_index_fingerprint)
         if current != plan:
             raise GitOperationError("stale_state")
         if repo.symbolic_ref() != initial_branch:
             raise GitOperationError("stale_state")
+        # Who the validated configuration names, without the date. Nothing is written yet.
+        person = repo.run(["var", "GIT_COMMITTER_IDENT"]).strip().rsplit(b" ", 2)[0]
         try:
+            # Plumbing, not `git commit`: it reads no MERGE_HEAD, CHERRY_PICK_HEAD,
+            # REVERT_HEAD or sequencer state, so nothing planted in .git after the last
+            # check adds a parent or names another author. It runs no commit hook either.
+            tree = _written(repo, ["write-tree"])
+            new = _written(repo, ["commit-tree", "-p", expected_head, "-m", message, tree])
+            # The second check, before the branch moves, on objects hashed here: a commit
+            # whose headers, message or changed files are not the card's never becomes HEAD.
+            if not _is_planned_commit(repo, new, tree, expected_head, person, message, card):
+                raise GitOperationError("readback_mismatch")
+            subject = "commit: " + message.split("\n", 1)[0]
             repo.run(
-                ["commit", "--no-verify", "--no-gpg-sign", "--cleanup=verbatim", "-m", message]
+                ["update-ref", "-m", subject, initial_branch, new, expected_head], confined=True
             )
-            new = repo.head()
-            parent = _text(repo.run(["rev-parse", new + "^"])).strip()
-            actual_message = repo.run(["cat-file", "commit", new]).split(b"\n\n", 1)[1]
-            actual_patch = repo.run(
-                [
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-renames",
-                    "--no-color",
-                    "--full-index",
-                    "--binary",
-                    expected_head,
-                    new,
-                    "--",
-                ]
-            )
-            if (
-                parent != expected_head
-                or repo.symbolic_ref() != initial_branch
-                or actual_message
-                != (message if message.endswith("\n") else message + "\n").encode()
-                or actual_patch != patch
-            ):
+            if repo.head() != new or repo.symbolic_ref() != initial_branch:
                 raise GitOperationError("readback_mismatch")
         except GitOperationError:
             return dict(
@@ -290,7 +435,7 @@ def git_commit(
         exit_code=0,
         output="Commit verified",
         head=new,
-        parent=parent,
+        parent=expected_head,
         uncertain=False,
     )
 

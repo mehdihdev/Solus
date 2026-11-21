@@ -5,6 +5,7 @@ import io
 import tarfile
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,7 +15,7 @@ install = overlay_module("arduino_install")
 manifest = overlay_module("arduino_manifest")
 
 
-def archive_fixture(tmp_path, entries):
+def archive_fixture(tmp_path: Path, entries: list[tuple[str, bytes, str, str]]) -> tuple[Path, Any]:
     path = tmp_path / "fixture.tar"
     with tarfile.open(path, "w") as output:
         for name, body, kind, target in entries:
@@ -40,7 +41,7 @@ def archive_fixture(tmp_path, entries):
     return path, record
 
 
-def test_archive_contents_derive_from_verified_bytes(tmp_path):
+def test_archive_contents_derive_from_verified_bytes(tmp_path: Path) -> None:
     path, record = archive_fixture(tmp_path, [("tool/bin/compiler", b"compiler", "file", "")])
     entries = install.archive_contents(path, record, deadline=time.monotonic() + 5)
     assert entries["bin/compiler"].sha256 == hashlib.sha256(b"compiler").hexdigest()
@@ -58,13 +59,15 @@ def test_archive_contents_derive_from_verified_bytes(tmp_path):
         ("tool/link", "link", "contained"),
     ],
 )
-def test_unreviewed_archive_paths_and_links_refuse(tmp_path, name, kind, target):
+def test_unreviewed_archive_paths_and_links_refuse(
+    tmp_path: Path, name: str, kind: str, target: str
+) -> None:
     path, record = archive_fixture(tmp_path, [(name, b"x", kind, target)])
     with pytest.raises(install.ArduinoError):
         install.archive_contents(path, record, deadline=time.monotonic() + 5)
 
 
-def test_lock_is_exclusive_and_refuses_symlink(tmp_path):
+def test_lock_is_exclusive_and_refuses_symlink(tmp_path: Path) -> None:
     with install.operation_lock(tmp_path):
         with pytest.raises(install.ArduinoError, match="operation_busy"):
             with install.operation_lock(tmp_path):
@@ -76,14 +79,16 @@ def test_lock_is_exclusive_and_refuses_symlink(tmp_path):
             pytest.fail("symlink lock accepted")
 
 
-def test_fake_receipt_does_not_establish_readiness(tmp_path):
+def test_fake_receipt_does_not_establish_readiness(tmp_path: Path) -> None:
     (tmp_path / "ready.json").write_text('{"schema_version":1,"manifest_sha256":"fake"}')
     with pytest.raises(install.ArduinoError):
         install.verify_runtime(tmp_path, {}, deadline=time.monotonic() + 5)
 
 
 @pytest.fixture
-def simulated_install(tmp_path, monkeypatch):
+def simulated_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, dict[str, Any], Any]:
     path, record = archive_fixture(tmp_path, [("tool/bin/compiler", b"compiler", "file", "")])
     monkeypatch.setattr(install, "ARCHIVES", (record,))
     monkeypatch.setattr(install, "verify_cli", lambda path: None)
@@ -96,7 +101,7 @@ def simulated_install(tmp_path, monkeypatch):
     root = tmp_path / "runtime"
     config = {"fixture": True}
 
-    def initialize(argv, *, cwd, env, deadline):
+    def initialize(argv: Any, *, cwd: Path, env: Any, deadline: float) -> dict[str, Any]:
         import uuid
 
         assert env["HOME"] == str(root / "home")
@@ -119,7 +124,9 @@ def simulated_install(tmp_path, monkeypatch):
     return root, config, record
 
 
-def test_simulated_install_verifies_before_ready_and_detects_tampering(simulated_install):
+def test_simulated_install_verifies_before_ready_and_detects_tampering(
+    simulated_install: Any,
+) -> None:
     root, config, record = simulated_install
     result = install.install_runtime(
         root, Path("/fixed/cli"), config, ("owned",), deadline=time.monotonic() + 5
@@ -134,7 +141,9 @@ def test_simulated_install_verifies_before_ready_and_detects_tampering(simulated
         install.verify_runtime(root, config, deadline=time.monotonic() + 5)
 
 
-def test_failed_install_never_publishes_readiness(simulated_install, monkeypatch):
+def test_failed_install_never_publishes_readiness(
+    simulated_install: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root, config, _ = simulated_install
     monkeypatch.setattr(install, "run_bounded", lambda *a, **kw: {"ok": False, "exit_code": 1})
     with pytest.raises(install.ArduinoError, match="installation_failed"):
@@ -150,7 +159,32 @@ def test_failed_install_never_publishes_readiness(simulated_install, monkeypatch
     assert before == sorted(str(p) for p in root.rglob("*"))
 
 
-def test_runtime_builds_symlink_is_not_ready(simulated_install, tmp_path):
+def test_readbacks_is_the_one_optional_runtime_directory(
+    simulated_install: Any, tmp_path: Path
+) -> None:
+    root, config, _ = simulated_install
+    install.install_runtime(
+        root, Path("/fixed/cli"), config, ("owned",), deadline=time.monotonic() + 5
+    )
+    (root / "readbacks").mkdir()
+    (root / "readbacks/kept").write_bytes(b"a chip read")
+    assert install.verify_runtime(root, config, deadline=time.monotonic() + 5)
+    (root / "readbacks/kept").unlink()
+    (root / "readbacks").rmdir()
+    (root / "readbacks").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(install.ArduinoError, match="toolchain_unavailable"):
+        install.verify_runtime(root, config, deadline=time.monotonic() + 5)
+    (root / "readbacks").unlink()
+    (root / "readbacks").write_bytes(b"a file")
+    with pytest.raises(install.ArduinoError, match="toolchain_unavailable"):
+        install.verify_runtime(root, config, deadline=time.monotonic() + 5)
+    (root / "readbacks").unlink()
+    (root / "saved").mkdir()
+    with pytest.raises(install.ArduinoError, match="toolchain_unavailable"):
+        install.verify_runtime(root, config, deadline=time.monotonic() + 5)
+
+
+def test_runtime_builds_symlink_is_not_ready(simulated_install: Any, tmp_path: Path) -> None:
     root, config, record = simulated_install
     install.install_runtime(
         root, Path("/fixed/cli"), config, ("owned",), deadline=time.monotonic() + 5
@@ -164,7 +198,9 @@ def test_runtime_builds_symlink_is_not_ready(simulated_install, tmp_path):
     assert not list(outside.iterdir())
 
 
-def test_installed_metadata_pins_cli_generated_index_origin_and_rejects_extras(tmp_path):
+def test_installed_metadata_pins_cli_generated_index_origin_and_rejects_extras(
+    tmp_path: Path,
+) -> None:
     import json
 
     expected = install._installed_metadata()
@@ -182,7 +218,7 @@ def test_installed_metadata_pins_cli_generated_index_origin_and_rejects_extras(t
         install._same_json(path, expected)
 
 
-def test_cli_data_temporary_directory_must_remain_empty(simulated_install):
+def test_cli_data_temporary_directory_must_remain_empty(simulated_install: Any) -> None:
     root, config, _ = simulated_install
     install.install_runtime(
         root, Path("/fixed/cli"), config, ("owned",), deadline=time.monotonic() + 5
@@ -193,14 +229,14 @@ def test_cli_data_temporary_directory_must_remain_empty(simulated_install):
         install.verify_runtime(root, config, deadline=time.monotonic() + 5)
 
 
-def test_exact_metadata_comparison_rejects_boolean_integer_substitution(tmp_path):
+def test_exact_metadata_comparison_rejects_boolean_integer_substitution(tmp_path: Path) -> None:
     path = tmp_path / "metadata.json"
     path.write_text('{"schema_version":true,"enabled":0}')
     with pytest.raises(install.ArduinoError, match="integrity_mismatch"):
         install._same_json(path, {"schema_version": 1, "enabled": False})
 
 
-def test_installed_tool_metadata_accepts_only_order_variance(tmp_path):
+def test_installed_tool_metadata_accepts_only_order_variance(tmp_path: Path) -> None:
     import copy
     import itertools
     import json
@@ -230,15 +266,15 @@ def test_installed_tool_metadata_accepts_only_order_variance(tmp_path):
 
 
 def test_complete_missing_receipt_can_be_finalized_without_installing(
-    simulated_install, monkeypatch
-):
+    simulated_install: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root, config, _ = simulated_install
     install.install_runtime(
         root, Path("/fixed/cli"), config, ("owned",), deadline=time.monotonic() + 5
     )
     (root / "ready.json").unlink()
 
-    def forbidden(*args, **kwargs):
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
         pytest.fail("Recovery must not download or launch a process")
 
     monkeypatch.setattr(install, "download_archive", forbidden)
@@ -257,7 +293,9 @@ def test_complete_missing_receipt_can_be_finalized_without_installing(
 
 
 @pytest.mark.parametrize("obstacle", ["ready_symlink", "pending_symlink", "partial", "replaced"])
-def test_receipt_recovery_refuses_unknown_or_changed_state(simulated_install, obstacle, tmp_path):
+def test_receipt_recovery_refuses_unknown_or_changed_state(
+    simulated_install: Any, obstacle: str, tmp_path: Path
+) -> None:
     root, config, record = simulated_install
     install.install_runtime(
         root, Path("/fixed/cli"), config, ("owned",), deadline=time.monotonic() + 5

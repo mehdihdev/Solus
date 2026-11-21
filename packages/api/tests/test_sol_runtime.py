@@ -277,7 +277,11 @@ def test_only_the_gated_dispatcher_reaches_registry_invoke() -> None:
     # `isaac.probe`) already registered, never the registry. A file is added here in the SAME
     # commit that creates it, after review — never ahead of time. `gazebo_tools.py` (P3-T4)
     # invokes only its privately scoped raw `gazebo.*` capabilities, like `isaac_tools.py`.
+    # SOLUSDEV-326 P5: each `board_flash.py` wrapper invokes only the one raw tool it wraps
+    # (`code.arduino_upload`, `code.arduino_read_chip`), for its dry runs and, inside the approved
+    # stored call alone, the token-carrying upload or the token-free chip read.
     adapters = {
+        "agent/tools/board_flash.py",
         "agent/tools/gazebo_tools.py",
         "agent/tools/isaac_tools.py",
         "agent/tools/machine_writes.py",
@@ -946,14 +950,21 @@ async def test_the_live_ros_reads_register_wrapped_only_while_unconfirmed(
         )
         return {tool.descriptor.name: tool for tool in registry.tools()}
 
-    live = registered(
-        _machine_spec("ros2_nodes"), _machine_spec("ros2_topics"), _machine_spec("list_files")
-    )
-    assert type(live["code.ros2_nodes"]) is LiveGraphTool
-    assert type(live["code.ros2_topics"]) is LiveGraphTool
+    # SOLUSDEV-326 P5 (T23b): all five reads, so the project's ROS settings reach every one and
+    # the model's schema holds neither; ungated, and never a Build-owned routine.
+    reads = ("ros2_nodes", "ros2_topics", "ros2_node_info", "ros2_param_get", "ros2_topic_echo")
+    live = registered(*(_machine_spec(read) for read in reads), _machine_spec("list_files"))
+    for read in reads:
+        tool = live[f"code.{read}"]
+        assert type(tool) is LiveGraphTool
+        assert not tool.descriptor.requires_confirmation
+        assert not {"domain_id", "rmw_implementation"} & set(tool.descriptor.params["properties"])
+        assert tool.descriptor.params["additionalProperties"] is False
+        assert not hasattr(tool, "_build_authority")
     assert type(live["code.list_files"]) is BridgeTool
-    gated = registered(_machine_spec("ros2_nodes", gated=True))
-    assert type(gated["code.ros2_nodes"]) is BridgeTool
+    for read in reads:
+        gated = registered(_machine_spec(read, gated=True))
+        assert type(gated[f"code.{read}"]) is BridgeTool
 
 
 async def test_the_firmware_recipe_registers_only_beside_the_owned_write(

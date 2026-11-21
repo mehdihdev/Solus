@@ -5,13 +5,16 @@ for the companion's `code.plan`."""
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 from solus_api.agent.preview_refusal import PreviewRefusal
 from solus_api.agent.tools.tool import ToolException
-from solus_api.bridge.command_previews import CAPTURE_SCRIPT, plan_fingerprint
+from solus_api.agent.tools.untrusted import redact_text
+from solus_api.bridge.command_previews import CAPTURE_SCRIPT, parse_plan, plan_fingerprint
 from solus_api.bridge.previews import PREVIEWABLE_TOOLS, preview_builder
 
 _DIGEST = "ab" * 32
@@ -144,6 +147,127 @@ async def test_risk_row_lists_every_risk_or_none_flagged() -> None:
     assert {r["label"]: r["after"] for r in rows}["risk"] == "none flagged"
     rows = await _rows("code.exec", _plan(argv=["/usr/bin/pip"]), {"argv": ["pip", "install", "x"]})
     assert {r["label"]: r["after"] for r in rows}["risk"] == "network, install, project_scripts"
+
+
+async def test_a_user_scope_plan_is_accepted_and_carried_with_its_rows() -> None:
+    """SOLUSDEV-326 T22: the fork found the program under HOME or writable by the person."""
+    plan = {
+        **_plan(argv=["/home/u/.local/bin/uv", "pip", "list"]),
+        "program_scope": "user",
+        "confinable": True,
+    }
+    rows = await _rows("code.exec", plan, {"argv": ["uv", "pip", "list"]})
+    assert getattr(rows, "program_scope", None) == "user"
+    assert parse_plan(plan).program_scope == "user"
+    for unknown in ("User", "home", "", None, 1):
+        assert parse_plan({**plan, "program_scope": unknown}).program_scope is None
+
+
+async def test_an_outside_scope_plan_is_accepted_and_keeps_a_card_without_a_badge() -> None:
+    """SOLUSDEV-326 T33: the fork saw an argument resolve outside the linked folder
+    (`notes.txt -> ~/.ssh/id_ed25519`). Accepted like "user": a card, no risk badge."""
+    plan = {
+        **_plan(argv=["/usr/bin/cat", "notes.txt"]),
+        "program_scope": "outside",
+        "confinable": True,
+    }
+    rows = await _rows("code.exec", plan, {"argv": ["cat", "notes.txt"]})
+    assert getattr(rows, "program_scope", None) == "outside"
+    assert parse_plan(plan).program_scope == "outside"
+    assert {r["label"]: r["after"] for r in rows}["risk"] == "none flagged"
+    for unknown in ("Outside", "outside ", "out"):
+        assert parse_plan({**plan, "program_scope": unknown}).program_scope is None
+
+
+async def test_an_isolated_plan_says_where_and_with_what_it_runs() -> None:
+    """SOLUSDEV-326 T22: `[program, --version|--help]` runs from an empty private directory
+    with the version selectors unset; the card says so in place of the plan's cwd."""
+    plan = _plan(argv=["/usr/bin/node", "--version"], isolated=True)
+    rows = await _rows("code.exec", plan, {"argv": ["node", "--version"]})
+    assert [row["label"] for row in rows] == [
+        "program",
+        "command",
+        "cwd",
+        "isolation",
+        "environment",
+        "profile",
+        "sandbox",
+        "risk",
+        "plan fingerprint",
+    ]
+    by_label = {row["label"]: row["after"] for row in rows}
+    assert by_label["cwd"] == "an empty private directory (not the linked folder)"
+    for name in ("RUSTUP_TOOLCHAIN", "ASDF_*", "MISE_*", "PYENV_VERSION", "NODENV_VERSION"):
+        assert name in by_label["isolation"]
+    for name in ("RBENV_VERSION", "GOENV_VERSION", "JENV_VERSION", "PLENV_VERSION", "VIRTUAL_ENV"):
+        assert name in by_label["isolation"]
+    assert by_label["isolation"].endswith("are unset") and len(by_label["isolation"]) <= 500
+    # only the fork's own `true` counts, and a plan without it shows its cwd as before
+    for value in (None, False, "true", 1):
+        plain = await _rows("code.exec", _plan(isolated=value), dict(_EXEC_ARGS))
+        labels = {row["label"]: row["after"] for row in plain}
+        assert "isolation" not in labels and labels["cwd"] == "ros_ws"
+    absent = await _rows("code.exec", _plan(), dict(_EXEC_ARGS))
+    assert "isolation" not in [row["label"] for row in absent]
+
+
+async def test_a_device_scope_plan_shows_the_hardware_risk() -> None:
+    """SOLUSDEV-326 T21: the fork saw an argv value resolve to a device."""
+    plan = {
+        **_plan(argv=["/usr/bin/cat", "notes.txt"]),
+        "program_scope": "device",
+        "confinable": True,
+    }
+    rows = await _rows("code.exec", plan, {"argv": ["cat", "notes.txt"]})
+    assert {r["label"]: r["after"] for r in rows}["risk"] == "hardware"
+    assert getattr(rows, "program_scope", None) == "device"
+    plan["argv"] = ["/usr/bin/pip", "install", "-r", "notes.txt"]
+    rows = await _rows("code.exec", plan, {"argv": ["pip", "install", "-r", "notes.txt"]})
+    risks = {r["label"]: r["after"] for r in rows}["risk"]
+    assert risks == "network, install, hardware, project_scripts"
+
+
+async def test_a_plan_that_cannot_be_confined_keeps_its_hardware_risk_but_no_scope() -> None:
+    """§3.1: without `confinable: true` Build may trust no scope, but the card still warns
+    from the plan's own scope (macOS, no trusted bwrap, an older code server)."""
+    for confinable in (False, None):
+        plan = {**_plan(argv=["/usr/bin/cat", "notes.txt"]), "program_scope": "device"}
+        if confinable is not None:
+            plan["confinable"] = confinable
+        rows = await _rows("code.exec", plan, {"argv": ["cat", "notes.txt"]})
+        assert {r["label"]: r["after"] for r in rows}["risk"] == "hardware"
+        assert getattr(rows, "program_scope", "unset") is None
+        assert getattr(rows, "withheld", "unset") == "not_confinable"
+
+
+def _scope_of(rows: list[Any]) -> tuple[Any, Any]:
+    return getattr(rows, "program_scope", "unset"), getattr(rows, "withheld", "unset")
+
+
+async def test_an_info_only_plan_the_server_did_not_isolate_is_withheld_as_not_isolated() -> None:
+    plan = {**_plan(argv=["/usr/bin/ls", "--version"]), "program_scope": "system"}
+    plan["confinable"] = True
+    rows = await _rows("code.exec", plan, {"argv": ["ls", "--version"]})
+    assert _scope_of(rows) == (None, "not_isolated")
+    isolated = await _rows("code.exec", {**plan, "isolated": True}, {"argv": ["ls", "--version"]})
+    assert _scope_of(isolated) == ("system", None)
+
+
+async def test_not_confinable_takes_precedence_over_not_isolated() -> None:
+    plan = {**_plan(argv=["/usr/bin/ls", "--version"]), "program_scope": "system"}
+    plan["confinable"] = False
+    rows = await _rows("code.exec", plan, {"argv": ["ls", "--version"]})
+    assert _scope_of(rows) == (None, "not_confinable")
+
+
+async def test_a_trusted_plan_with_no_known_scope_is_not_withheld() -> None:
+    plan = {
+        **_plan(argv=["/usr/bin/cat", "notes.txt"]),
+        "program_scope": "bogus",
+        "confinable": True,
+    }
+    rows = await _rows("code.exec", plan, {"argv": ["cat", "notes.txt"]})
+    assert _scope_of(rows) == (None, None)
 
 
 async def test_long_commands_are_chunked() -> None:
@@ -335,15 +459,82 @@ async def test_landlock_abi_kinds_and_limitations_render_on_the_sandbox_row() ->
     }
     plan = _plan(sandbox=sandbox)
     rows = await _rows("code.exec", plan, dict(_EXEC_ARGS))
-    row = {r["label"]: r["after"] for r in rows}["sandbox"]
-    assert row == (
-        "landlock-abi3 — writes limited to the workspace, temp and tool caches; "
-        "limits: no .git/hooks write denial (detected instead); truncate unchecked"
+    shown = {r["label"]: r["after"] for r in rows}
+    assert shown["sandbox"] == (
+        "landlock-abi3 — writes limited to the workspace, temp and tool caches"
     )
+    assert shown["sandbox limits"] == (
+        "no .git/hooks write denial (detected instead) | truncate unchecked"
+    )
+    labels = [r["label"] for r in rows]
+    assert labels.index("sandbox limits") == labels.index("sandbox") + 1
     assert plan_fingerprint(plan) != plan_fingerprint(
         _plan(sandbox={**sandbox, "kind": "landlock-abi2"})
     )
-    assert len(row) <= 500
+
+
+def _code_sandbox(monkeypatch: pytest.MonkeyPatch) -> Any:
+    code_tests = Path(__file__).resolve().parents[3] / "integrations/mcp/code/tests"
+    monkeypatch.syspath_prepend(str(code_tests))
+    return importlib.import_module("code_paths").overlay_module("sandbox")
+
+
+async def _limits_shown(tool: str, kind: str, limitations: list[str]) -> None:
+    """Every limitation is whole on one `sandbox limits` row; nothing is cut."""
+    assert limitations
+    plan = _plan(sandbox={"kind": kind, "writable": ["<workspace>"], "limitations": limitations})
+    args = dict(_EXEC_ARGS) if tool != "code.run" else {"script": "x.py"}
+    rows = await _rows(tool, plan, args)
+    limits = [row["after"] for row in rows if row["label"].startswith("sandbox limits")]
+    assert len(rows) <= 50 and all(len(row["after"]) <= 500 for row in rows)
+    assert [item for text in limits for item in text.split(" | ")] == limitations
+    # The gate refuses a code.plan card whose row redaction would alter (`_hides_command`).
+    assert [redact_text(text) for text in limits] == limits
+
+
+@pytest.mark.parametrize("tool", ["code.exec", "code.process_start", "code.run"])
+@pytest.mark.parametrize(
+    "kind", ["sandbox-exec", *(f"landlock-abi{abi}" for abi in (1, 2, 4, 5, 6, 8))]
+)
+async def test_every_limitation_the_code_server_reports_is_on_the_card(
+    tool: str, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§3 'The card shows them': the server's own strings, verbatim, none cut — on an ABI
+    below 3 (the longest list) as on every other."""
+    await _limits_shown(tool, kind, _code_sandbox(monkeypatch).limitations(kind))
+
+
+async def test_every_limitation_of_this_hosts_sandbox_is_on_the_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox = _code_sandbox(monkeypatch)
+    kind, reason = sandbox.probe()
+    if kind is None:
+        pytest.skip(f"no sandbox on this host: {reason}")
+    await _limits_shown("code.exec", kind, sandbox.limitations(kind))
+
+
+async def test_limitations_past_one_row_are_numbered_and_none_is_split() -> None:
+    limitations = [f"gap {n} " + "x" * 190 for n in range(5)]
+    plan = _plan(sandbox={"kind": "landlock-abi3", "writable": [], "limitations": limitations})
+    rows = await _rows("code.exec", plan, dict(_EXEC_ARGS))
+    limits = [row for row in rows if row["label"].startswith("sandbox limits")]
+    assert [row["label"] for row in limits] == [f"sandbox limits {i}/3" for i in (1, 2, 3)]
+    assert [item for row in limits for item in row["after"].split(" | ")] == limitations
+
+
+async def test_a_command_that_leaves_no_room_for_the_limitations_refuses() -> None:
+    """The limitations are never dropped to fit a long command: the card is refused instead."""
+    limitations = [f"gap {n} " + "x" * 190 for n in range(5)]
+    long = ["a" * 990] * 16  # 40 command chunks: under the command cap on its own
+    plan = _plan(
+        argv=["/usr/bin/tool", *long],
+        sandbox={"kind": "landlock-abi3", "writable": [], "limitations": limitations},
+    )
+    with pytest.raises(PreviewRefusal, match="cannot fit"):
+        await _rows("code.process_start", plan, {"argv": ["tool", *long]})
+    fits = _plan(argv=["/usr/bin/tool", *long])
+    assert len(await _rows("code.process_start", fits, {"argv": ["tool", *long]})) == 49
 
 
 async def test_an_unknown_sandbox_kind_refuses() -> None:

@@ -1,7 +1,8 @@
 // The Code environment row's pure words and decisions (SOLUSDEV-250 / I3).
 // Free of React so the row, the modal and the tests share one truth: which
 // state to show, and that every unknown is called unknown rather than guessed.
-import type { CodeEnvironmentView } from '../../lib/api/resources.codeenv'
+import { ApiError } from '../../lib/api/envelope.types'
+import type { CodeEnvironmentView, CodeProbe } from '../../lib/api/resources.codeenv'
 import type { LocalFolderStatus } from './localFolder.constants'
 import { API_UNREACHABLE_NOTE, COMPANION_OFFLINE_NOTE } from './localFolder.constants'
 
@@ -15,10 +16,45 @@ export const NOT_PROBED_NOTE = 'not probed yet'
 export const NO_PYTHON_NOTE = 'no Python found'
 export const NO_VENV_NOTE = 'no virtual environment'
 export const NOT_FOUND_NOTE = 'not found'
+export const VERSION_NOT_CHECKED_NOTE = 'version not checked'
 export const NO_REQUIREMENTS_TEXT = 'No requirement files found in the linked folder.'
 export const SOL_SETUP_MESSAGE =
   'Set up my Python environment from the proposal: create the environments, ' +
   'install the requirements, then run the tests.'
+
+export const CHECK_VERSIONS_LABEL = 'Check versions'
+export const CHECK_VERSIONS_PENDING_LABEL = 'Checking…'
+export const CHECK_VERSIONS_BUSY_NOTE = 'A version check is already running.'
+export const CHECK_VERSIONS_FAILED_NOTE = 'The versions could not be checked. Try again.'
+
+/** How a version is known, by the probe's `version_source`
+ *  (docs/api/code-environment.md §4). */
+const VERSION_SOURCE_HINTS: ReadonlyMap<unknown, string> = new Map([
+  ['cellar', 'from Homebrew'],
+  ['pyvenv.cfg', 'from pyvenv.cfg'],
+  ['lib', 'from the lib folder (partial)'],
+  ['uv-receipt', "from uv's receipt"],
+  ['conda-meta', 'from conda'],
+  ['checked', 'checked']
+])
+
+/** The short hint beside a version; null for a system program (no source) and
+ *  for a source this build does not know — machine text is never echoed. */
+export function versionSourceHint(source: unknown): string | null {
+  return VERSION_SOURCE_HINTS.get(source) ?? null
+}
+
+/** Whether any row the Interpreter section shows says "version not checked". */
+export function hasUncheckedVersion(probe: CodeProbe): boolean {
+  return [probe.python, ...probe.interpreters, probe.uv].some((p) => p?.version === null)
+}
+
+/** Why a Check versions press failed (§2.1 errors). Server text is never shown. */
+export function checkVersionsErrorText(error: unknown): string {
+  const code = error instanceof ApiError ? error.code : null
+  if (code === 'bridge_offline') return COMPANION_OFFLINE_NOTE
+  return code === 'check_in_progress' ? CHECK_VERSIONS_BUSY_NOTE : CHECK_VERSIONS_FAILED_NOTE
+}
 
 export function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`
@@ -34,7 +70,8 @@ export function codeEnvironmentStatus(
   if (!view.bridge.connected) return COMPANION_OFFLINE_NOTE
   if (!view.bridge.code_server) return CODE_SERVER_NOT_RUNNING_NOTE
   if (!view.probe) return NOT_PROBED_NOTE
-  const python = view.probe.python?.version ?? NO_PYTHON_NOTE
+  const found = view.probe.python
+  const python = found ? (found.version ?? VERSION_NOT_CHECKED_NOTE) : NO_PYTHON_NOTE
   const venv = view.probe.venv?.path ?? NO_VENV_NOTE
   return `${python} · ${venv} · ${plural(view.requirements.count, 'requirement')}`
 }

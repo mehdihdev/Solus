@@ -3,6 +3,8 @@
 writable set, the macOS denials, git metadata detection, and REAL sandbox-exec
 behaviour on this macOS machine."""
 
+import fnmatch
+import glob
 import os
 import subprocess
 import sys
@@ -184,6 +186,7 @@ def test_limitations_are_reported_per_kind() -> None:
         "reads, exec and network are not restricted",
         "git operations inside sandboxed commands cannot write the repository",
         "launchd job submission not blocked",
+        "user-session IPC (docker, tmux) not blocked: starts unsandboxed processes",
         "a descendant that double-forks between process-table snapshots can survive a stop",
         "a copied launchctl/osascript binary is not covered by the exec denial",
     ]
@@ -217,17 +220,79 @@ def test_linux_wrap_runs_the_isolated_helper_over_existing_writable_paths(tmp_pa
         home=home,
         tmpdir=tmpdir,
     )
-    assert argv[:3] == [sys.executable, "-I", str(SOLUS_DIR / "landlock_exec.py")]
+    # -S: no `site`, so nothing in the env's site-packages runs before the helper applies Landlock
+    assert argv[:4] == [sys.executable, "-I", "-S", str(SOLUS_DIR / "landlock_exec.py")]
     separator = argv.index("--")
     assert argv[separator + 1 :] == ["/opt/ros/bin/colcon", "build"]
-    assert argv[3:5] == ["--home", os.path.realpath(home)]
-    granted = argv[5:separator:2]
-    assert set(argv[5:separator:2]) == {"--rw"}
-    paths = argv[6:separator:2]
+    assert argv[4:6] == ["--home", os.path.realpath(home)]
+    granted = argv[6:separator:2]
+    assert set(argv[6:separator:2]) == {"--rw"}
+    paths = argv[7:separator:2]
     assert paths[0] == os.path.realpath(workspace) and paths[1] == os.path.realpath(tmpdir)
     assert os.path.realpath(home / ".ros") in paths and os.path.realpath(home / ".cache") in paths
     assert not any(path.endswith(".npm") for path in paths), "missing caches grant nothing"
     assert "/dev/null" in paths and granted
+
+
+SERIAL_NODES = ("/dev/ttyUSB0", "/dev/ttyACM0")
+
+
+def test_linux_grants_no_serial_device_node_whatever_is_plugged_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SOLUSDEV-326: a sandboxed command never gets a writable serial port. The nodes
+    only 'exist' through patched lookups; nothing here opens a device."""
+    real_exists = os.path.exists
+    monkeypatch.setattr(
+        glob,
+        "glob",
+        lambda pattern, **_: [node for node in SERIAL_NODES if fnmatch.fnmatch(node, pattern)],
+    )
+    monkeypatch.setattr(
+        os.path, "exists", lambda path: str(path) in SERIAL_NODES or real_exists(path)
+    )
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    writable = sandbox.linux_writable(workspace, home, tmp_path)
+    argv = sandbox.wrap(
+        "landlock-abi5", ["/usr/bin/true"], workspace=workspace, home=home, tmpdir=tmp_path
+    )
+    grants = argv[: argv.index("--")]
+    for node in SERIAL_NODES:
+        assert node not in writable and node not in grants, node
+    # /dev/tty is not granted either: a session leader that opens a port read-only
+    # gets it as controlling terminal, and /dev/tty would reopen it for writing.
+    assert not any(path.startswith("/dev/tty") for path in (*writable, *grants))
+    assert sandbox.LINUX_DEVICES == ("/dev/null", "/dev/zero") and "/dev/null" in writable
+    assert not hasattr(sandbox, "LINUX_SERIAL_GLOBS")
+
+
+def test_macos_profile_denies_serial_devices_for_read_and_write() -> None:
+    profile = sandbox.MACOS_PROFILE
+    allow = profile.split("(allow file-write*", 1)[1].split("(deny file-write*", 1)[0]
+    serial = ('(regex #"^/dev/cu\\.")', '(regex #"^/dev/tty\\.")')
+    for regex in serial:
+        assert regex not in allow, "no write allow for a serial device"
+    for literal in ('(literal "/dev/null")', '(literal "/dev/tty")', '(regex #"^/dev/fd/")'):
+        assert literal in allow, literal
+    deny = "(deny file-read* file-write*" + "".join(serial) + ")"
+    assert deny in profile
+    # SBPL: the last matching rule wins, so the denial follows `(allow default)` and the allow.
+    assert profile.index(deny) > profile.index("(allow file-write*")
+
+
+def test_every_helper_start_is_built_in_one_place_without_site() -> None:
+    """The three places that start the Landlock helper (approved runs, confined runs, Git
+    operations) share one argv head: `-I -S`, so no `.pth` file or `sitecustomize` from the
+    env's site-packages runs before Landlock is applied (final review of the merge)."""
+    helper = str(SOLUS_DIR / "landlock_exec.py")
+    assert sandbox.helper_argv("/x/python") == ["/x/python", "-I", "-S", helper]
+    for name in ("sandbox.py", "confine.py", "git_execution.py"):
+        source = (SOLUS_DIR / name).read_text(encoding="utf-8")
+        assert "helper_argv(" in source, name
+        assert '"-I", str(' not in source and "LANDLOCK_HELPER)," not in source, name
 
 
 def test_linux_wrap_passes_the_environment_descriptor(tmp_path: Path) -> None:
@@ -240,7 +305,7 @@ def test_linux_wrap_passes_the_environment_descriptor(tmp_path: Path) -> None:
         tmpdir=tmp_path,
         env_fd=9,
     )
-    assert argv[3:5] == ["--env-fd", "9"] and argv[-2:] == ["--", "/bin/true"]
+    assert argv[4:6] == ["--env-fd", "9"] and argv[-2:] == ["--", "/bin/true"]
     assert set(sandbox.helper_env({"PATH": "/evil", "LANG": "C.UTF-8", "LD_PRELOAD": "x"})) == {
         "PATH",
         "LANG",
@@ -606,11 +671,15 @@ def test_foreign_writable_covers_tmp_and_caches_but_not_the_workspace(tmp_path: 
     def foreign(path: Path, ws: Path | None = workspace) -> bool:
         return bool(sandbox.foreign_writable(str(path), ws, home=home, tmpdir=tmpdir))
 
-    assert not foreign(inside)
-    assert foreign(in_tmp) and foreign(in_cache) and foreign(in_cargo_cache)
-    assert foreign(link), "a workspace symlink into TMP is judged by its realpath"
-    assert not foreign(uv_python), "~/.local/share/uv is no longer writable"
-    assert foreign(inside, None), "without a workspace every writable root counts"
+    with pytest.MonkeyPatch.context() as patch:
+        # On Linux tmp_path lies under /tmp, a shared writable root that would make all of
+        # this fake HOME writable; the HOME and TMPDIR roots are judged without it.
+        patch.setattr(sandbox, "SHARED_TMP", ())
+        assert not foreign(inside)
+        assert foreign(in_tmp) and foreign(in_cache) and foreign(in_cargo_cache)
+        assert foreign(link), "a workspace symlink into TMP is judged by its realpath"
+        assert not foreign(uv_python), "~/.local/share/uv is no longer writable"
+        assert foreign(inside, None), "without a workspace every writable root counts"
     assert foreign(Path("/private/tmp/x") if sys.platform == "darwin" else Path("/tmp/x"))
 
 

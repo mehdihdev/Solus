@@ -175,9 +175,25 @@ class ProjectCreate(StrictModel):
     _name_not_blank = field_validator("name")(_not_blank)
 
 
+class ProjectSettings(StrictModel):
+    """Validated project preferences (SOLUSDEV-326, user decision 2026-11-18): the ROS domain
+    and middleware the five `code.ros2_*` reads run with. The model never chooses them. Null
+    means unset (ROS defaults). Every key has a default so reads merge cleanly."""
+
+    ros_domain_id: int | None = Field(default=None, strict=True, ge=0, le=232)
+    ros_middleware: (
+        Literal["rmw_fastrtps_cpp", "rmw_cyclonedds_cpp", "rmw_connextdds", "rmw_zenoh_cpp"] | None
+    ) = None
+
+
+PROJECT_SETTINGS_DEFAULTS: dict[str, Any] = ProjectSettings().model_dump()
+
+
 class ProjectUpdate(StrictModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=4000)
+    #: Provided keys replace, an explicit null clears a key, absent keys stay.
+    settings: ProjectSettings | None = None
 
     _name_not_blank = field_validator("name")(_not_blank)
 
@@ -694,6 +710,8 @@ def serialize_project(
         "name": project.name,
         "description": project.description,
         "archived_at": project.archived_at,
+        # Defaults merged so a project that set nothing reads complete settings.
+        "settings": {**PROJECT_SETTINGS_DEFAULTS, **project.settings},
         "created_at": project.created_at,
         "updated_at": project.updated_at,
     }
@@ -845,6 +863,7 @@ class ProjectRead(_SoftDeletable):
     name: str
     description: str | None
     created_by: UUID | None
+    settings: ProjectSettings
 
 
 class ProjectMembershipRead(_SoftDeletable):

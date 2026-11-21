@@ -102,7 +102,8 @@ function CompletePreview({
   rows: readonly ConfirmationRow[]
   /** Command cards always open their (bounded, scrollable) preview. */
   expanded: boolean
-  regionRef: (element: HTMLElement | null) => void
+  /** Only a command card watches its preview come into view. */
+  regionRef?: (element: HTMLElement | null) => void
 }): React.JSX.Element {
   const brief =
     expanded ||
@@ -134,7 +135,8 @@ function CompletePreview({
   )
 }
 
-function CardPreview(props: Parameters<typeof CompletePreview>[0]): React.JSX.Element {
+/** The stored rows of a parked action, bounded and as text nodes. ChatCard draws them too. */
+export function CardPreview(props: Parameters<typeof CompletePreview>[0]): React.JSX.Element {
   if (props.rows.length > 0) return <CompletePreview {...props} />
   return (
     <Mono style={{ color: 'var(--mut)' }}>

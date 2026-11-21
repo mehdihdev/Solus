@@ -6,6 +6,7 @@ import type { MoveOrigin } from '../useWorkspaceLayout'
 import type { FindingsBySubject } from '../useFindings'
 import { GraphBreadcrumb } from './GraphBreadcrumb'
 import { GraphCard } from './GraphCard'
+import type { CardBadge } from './cardBadge'
 import { GraphLinkDrawing, type StructureLine } from './GraphLinks'
 import { HelpPopover } from './HelpPopover'
 import { buildNavigationIndex, type NavigationStep } from './graphIndex'
@@ -52,6 +53,17 @@ export interface GraphNavigatorProps {
   onRelayout?: (levelIds: readonly string[]) => void
   /** Open findings per entity id → each card's badge (SOLUSDEV-320 P4-T3). */
   findings?: FindingsBySubject
+  /** Each card's one badge (Design B5) and an owner's meta line. Both are resolved per card into
+   *  primitives, so a poll re-renders only the cards whose answer changed. */
+  badgeFor?: (entity: Entity) => CardBadge | null
+  metaFor?: (entity: Entity) => string | undefined
+  /** A level its owner draws instead of the cards (SOLUSDEV-326 P4: a robot as wired). Return
+   *  null to keep the cards. The breadcrumb, Escape, wheel-out, drag-pan and zoom − / + still
+   *  work on it; Fit does nothing there. */
+  renderLevel?: (
+    parent: Entity,
+    nav: Pick<NavigationModel, 'select' | 'enter' | 'back'>
+  ) => ReactNode
   /** Escape outside any editor or dialog: return true to consume it (e.g. a side panel
    *  closed); otherwise the navigator goes up one level. */
   onEscape?: () => boolean
@@ -109,6 +121,24 @@ function useChildPreviews(
   )
 }
 
+/** What the owner says about one card, as primitives the card's memo can compare. A card with
+ *  its own meta line draws no child chips, so it takes no reveal handler: that one is new on
+ *  every render and would re-render the card with each poll. */
+function ownerMarks(
+  props: Pick<GraphNavigatorProps, 'findings' | 'badgeFor' | 'metaFor'>,
+  entity: Entity,
+  scopeRootIds: GraphNavigatorProps['scopeRootIds'],
+  reveal: NavigationModel['revealEntity']
+) {
+  const meta = props.metaFor?.(entity)
+  return {
+    finding: props.findings?.get(entity.id) ?? null,
+    badge: props.badgeFor?.(entity) ?? null,
+    meta,
+    onRevealChild: !meta && scopeRootIds?.includes(entity.id) ? reveal : undefined
+  }
+}
+
 function NavigationCards({
   model,
   scopeRootIds,
@@ -135,9 +165,8 @@ function NavigationCards({
           focused={props.focusedId === entity.id}
           highlighted={highlightedIds.includes(entity.id)}
           childCount={previews.get(entity.id)?.length ?? 0}
-          onRevealChild={scopeRootIds?.includes(entity.id) ? model.revealEntity : undefined}
           childPreviews={previews.get(entity.id)}
-          finding={props.findings?.get(entity.id) ?? null}
+          {...ownerMarks(props, entity, scopeRootIds, model.revealEntity)}
           onSelect={select}
           onEnter={enter}
           onBack={back}
@@ -164,6 +193,13 @@ function NavigationViewport({
   const menu = useRelayoutMenu(model, props.onRelayout)
   const structure = useStructureLines(model)
   useDragPan(viewportRef)
+  const custom = model.parent ? props.renderLevel?.(model.parent, model) : null
+  if (custom)
+    return (
+      <div className="graph-viewport" ref={viewportRef}>
+        {custom}
+      </div>
+    )
   return (
     <div className="graph-viewport" ref={viewportRef} onContextMenu={menu.onContextMenu}>
       {menu.element}

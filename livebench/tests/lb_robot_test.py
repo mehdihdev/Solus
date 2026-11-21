@@ -140,6 +140,7 @@ async def test_a_legacy_session_holds_its_port_while_it_streams() -> None:
             break
         await asyncio.sleep(0.01)
     assert seen and seen[0].values == {"imu.ax": 0.5}
+    assert seen[0].device_id == REF  # a generic line is named by the device ref, not the tty path
     mine = Claimant("session", str(project), str(member))
     assert pytest.raises(DeviceBusyError, owner.hold, REF, mine, _never).value.holder == "session"
     listener = owner.claim(REF, Claimant("interrogation", str(project), str(member)), _never)

@@ -23,15 +23,15 @@ server = overlay_module("server")
 class Recorder:
     """A runner that records what would run and answers a fixed stdout."""
 
-    def __init__(self, stdout: bytes = b"", code: int = 0) -> None:
+    def __init__(self, stdout: bytes = b"", code: int = 0, stderr: bytes = b"") -> None:
         self.calls: list[list[str]] = []
         self.cwds: list[tuple[Path, list[str]]] = []
-        self.stdout, self.code = stdout, code
+        self.stdout, self.code, self.stderr = stdout, code, stderr
 
     def __call__(self, argv: list[str], cwd: Path, env: dict[str, str], timeout: int) -> Any:
         self.calls.append(list(argv))
         self.cwds.append((cwd, sorted(os.listdir(cwd))))
-        return execute.Outcome(self.code, self.stdout, b"", False)
+        return execute.Outcome(self.code, self.stdout, self.stderr, False)
 
 
 @pytest.fixture
@@ -107,6 +107,37 @@ def test_requires_system_scope_and_no_daemon(ws: Path, tmp_path: Path) -> None:
     assert not cwd.exists()  # removed once the read returned
     assert ros2_reads.NODE_ARGV == ("ros2", "node", "list", "--no-daemon", "--spin-time", "2")
     assert ros2_reads.TOPIC_ARGV == ("ros2", "topic", "list", "--no-daemon", "-t")
+
+
+def test_a_profile_that_names_a_device_or_was_captured_in_the_folder_is_refused(
+    ws: Path, tmp_path: Path
+) -> None:
+    """SOLUSDEV-326 T21 review: the ungated read trusts SYSTEM scope, so a profile whose TZ
+    or pip config is a device, or whose setup file (or its `extends`) is project code, never
+    runs here. A pseudo-terminal stands in for the device; it is only stat'ed."""
+    import pty
+
+    bin_dir = tmp_path / "opt_ros" / "jazzy" / "bin"
+    _fake_ros2(bin_dir)
+    path = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+    controller, terminal = pty.openpty()
+    try:
+        node = os.ttyname(terminal)
+        ros_setup = "/opt/ros/jazzy/setup.bash"
+        profiles.save(ws, "tz", ros_setup, None, {**path, "TZ": f":{node}"})
+        profiles.save(ws, "pip", ros_setup, None, {**path, "PIP_CONFIG_FILE": node})
+        # a monorepo's own tools ahead of the pinned roots: outside the linked folder
+        profiles.save(ws, "repo", str(ws / "setup.bash"), None, path)
+        profiles.save(ws, "onrepo", ros_setup, "repo", path)
+        runner = Recorder(b"/talker\n")
+        for profile in ("tz", "pip", "repo", "onrepo"):
+            for read, key in ((ros2_reads.ros2_nodes, "nodes"), (ros2_reads.ros2_topics, "topics")):
+                refused = read(ws, profile, runner=runner)
+                assert refused == ros2_reads.read_refusal(key, ros2_reads.OVERLAY), profile
+        assert runner.calls == []
+    finally:
+        os.close(controller)
+        os.close(terminal)
 
 
 def test_topics_carry_their_types_and_bad_lines_are_dropped(ws: Path, tmp_path: Path) -> None:

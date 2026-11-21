@@ -8,11 +8,12 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Final, Protocol
+from typing import Any, Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from solus_api.agent.command_auto import AUTO_COMMAND_TOOL, AUTO_CONFINED
 from solus_api.agent.command_gate import COMPLETE_PREVIEW_TOOLS, PLAN_PREVIEW_TOOLS
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import (
@@ -38,7 +39,8 @@ logger = logging.getLogger(__name__)
 PLANNED_TOOLS: Final = PLAN_PREVIEW_TOOLS
 
 
-ScopeReader = Callable[[dict[str, Any]], str | None]
+#: args -> (program_scope, why it was withheld) of the latest preview.
+ScopeReader = Callable[[dict[str, Any]], tuple[str | None, str | None]]
 
 
 class PlannedTool(InProcessTool):
@@ -61,7 +63,11 @@ class PlannedTool(InProcessTool):
     def program_scope(self, args: dict[str, Any]) -> str | None:
         """The `program_scope` of the plan the latest preview of `args` showed
         (§10.1); None when there is no such snapshot or the plan named none."""
-        return self._scope(args)
+        return self._scope(args)[0]
+
+    def scope_withheld(self, args: dict[str, Any]) -> str | None:
+        """Why that scope was dropped (`not_confinable`, `not_isolated`), else None."""
+        return self._scope(args)[1]
 
 
 class EnvironmentFetch(Protocol):
@@ -75,6 +81,13 @@ class _Observed(BaseModel):
 class _Interpreter(_Observed):
     path: str = Field(min_length=1, max_length=1024)
     version: str | None = Field(default=None, max_length=64)
+    #: SOLUSDEV-326 T34a (code-environment.md §4): where a user-controlled program's
+    #: version came from, and the file stamp a checked version is valid for.
+    version_source: (
+        Literal["cellar", "pyvenv.cfg", "lib", "uv-receipt", "conda-meta", "checked"] | None
+    ) = None
+    size: int | None = Field(default=None, ge=0)
+    mtime_ns: int | None = Field(default=None, ge=0)
 
 
 class _Venv(_Observed):
@@ -134,10 +147,14 @@ def observed_environments(value: Any, *, now: datetime | None = None) -> dict[st
     }
 
 
-def _snapshot(rows: list[dict[str, Any]]) -> tuple[str, str | None]:
-    """The rows a card showed plus the plan's `program_scope` (§10.1)."""
-    scope = getattr(rows, "program_scope", None)
-    return json.dumps(rows, sort_keys=True), scope if isinstance(scope, str) else None
+def _snapshot(rows: list[dict[str, Any]]) -> tuple[str, str | None, str | None]:
+    """The rows a card showed, the plan's `program_scope` (§10.1) and why it was withheld."""
+    scope, withheld = getattr(rows, "program_scope", None), getattr(rows, "withheld", None)
+    return (
+        json.dumps(rows, sort_keys=True),
+        scope if isinstance(scope, str) else None,
+        withheld if isinstance(withheld, str) else None,
+    )
 
 
 def with_environment_recording(
@@ -156,8 +173,8 @@ def with_environment_recording(
     if tool.descriptor.name not in PLANNED_TOOLS:
         return tool
 
-    #: args → (the rows the card showed, the plan's program_scope).
-    previews: OrderedDict[str, tuple[str, str | None]] = OrderedDict()
+    #: args → (the rows the card showed, program_scope, withheld reason).
+    previews: OrderedDict[str, tuple[str, str | None, str | None]] = OrderedDict()
 
     def key(args: dict[str, Any]) -> str:
         return json.dumps(args, sort_keys=True, separators=(",", ":"))
@@ -181,9 +198,9 @@ def with_environment_recording(
             previews.popitem(last=False)
         return rows
 
-    def scope(args: dict[str, Any]) -> str | None:
+    def scope(args: dict[str, Any]) -> tuple[str | None, str | None]:
         shown = previews.get(key(args))
-        return None if shown is None else shown[1]
+        return (None, None) if shown is None else (shown[1], shown[2])
 
     async def invoke(args: dict[str, Any]) -> dict[str, Any]:
         shown = previews.pop(key(args), None)
@@ -192,7 +209,9 @@ def with_environment_recording(
                 "The command plan changed or was not previewed; request approval again.",
                 code=ToolErrorCode.UNAUTHORIZED,
             )
-        result = await tool.invoke(args)
+        # §3.1: Build's auto branch runs this command confined; an approved run never is.
+        confined = tool.descriptor.name == AUTO_COMMAND_TOOL and AUTO_CONFINED.get()
+        result = await tool.invoke({**args, "confine": True} if confined else args)
         return await _record_environment(
             tool.descriptor.name, args, result, fetch, sessions, project_id, user_id
         )

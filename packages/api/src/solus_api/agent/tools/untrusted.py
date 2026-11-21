@@ -18,10 +18,31 @@ modules re-export from each other is an import cycle, not a re-export.
 import json
 import re
 import unicodedata
-from typing import Any, Final, Literal
+from collections import deque
+from collections.abc import Iterator
+from typing import Any, Final, Literal, NamedTuple
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
+
+from solus_api.agent.tools.command_redaction import (
+    _CURL_USER,
+    _QUOTES,
+    _closing_quote,
+    _command_open,
+    _curl_open,
+    _eol,
+    _mask_mysql,
+    _mask_sshpass,
+    _quoted_value_end,
+    _sshpass_open,
+)
+from solus_api.agent.tools.command_redaction import (
+    REDACTED as REDACTED,  # re-exported: other modules import it from here
+)
+from solus_api.agent.tools.command_redaction import (
+    Pending as Pending,  # re-exported
+)
 
 # Server-authored text (tool descriptions, error text) is UNTRUSTED ingested
 # content — length-cap it before it reaches a descriptor or an error message
@@ -87,8 +108,6 @@ _ENTROPIC_CHARSET = re.compile(r"^[A-Za-z0-9+/=_.-]+$")
 # with a real detector (e.g. detect-secrets) if field data shows leaks.
 _ENTROPIC_MIN_LEN = 40
 _ENTROPIC_MIN_DISTINCT = 16
-
-REDACTED = "[REDACTED]"
 
 #: Provider-prefixed credentials, by their public shapes. Most are shorter than the entropy
 #: floor above (an AWS access key id is 20 characters), so the length/charset heuristic never
@@ -300,20 +319,85 @@ def redact_value(value: Any, *, allowed_paths: frozenset[str] = frozenset()) -> 
 
 #: The words that make `<label> = value` / `<label>: value` a secret assignment.
 #: A label pattern, not a credential (hence the S105 waiver).
-_SECRET_LABEL: Final = (
-    r"(?:token|secret|passw(?:or)?d|api[_-]?key|authorization|cookie|private[_-]?key|credential)"  # noqa: S105
+_SECRET_LABEL_CORE: Final = (
+    r"token|secret|passw(?:or)?d|api[_-]?key|authorization|cookie|private[_-]?key|credential"  # noqa: S105
+    r"|(?<![A-Za-z])psk|(?<![A-Za-z])passphrase(?![A-Za-z])"  # noqa: S105 - SOLUSDEV-326 P6-T8
+    r"|sshpass|mysql_pwd"  # the `sshpass -e` / mysql env-var forms (phase review)
 )
-_SECRET_ASSIGNMENT = re.compile(
-    rf"({_SECRET_LABEL}[A-Za-z0-9_-]*\s*[=:]\s*)(\S+)",
-    re.IGNORECASE,
+#: Bare `pass` (no letter beside it) is a secret label wherever it stands in a key, as at
+#: `9b9c31da`: `pass`, `db_pass`, `pass1`, `wifi_pass2`, `pass_word`, `ROOT_PASS_B64`.
+_PASS_WORD: Final = r"(?<![A-Za-z])pass(?![A-Za-z])"  # noqa: S105 - label pattern
+_SECRET_LABEL: Final = rf"(?:{_SECRET_LABEL_CORE}|{_PASS_WORD})"
+#: `key = value` / `key: value`, quoted keys too (`"password": "x"`). Each key is matched once as a
+#: whole word (anchored, possessive), then judged for a secret label anywhere in it: linear, no
+#: key length capped. Whitespace may stand before the separator (`password\n: x`, as at `9b9c31da`);
+#: the blanks AFTER it never cross a newline (a lone CR is read through): that is `_lines_below`'s.
+_ASSIGNMENT = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]++[\"']?\s*+[=:]=?[ \t\r]*+")
+_SECRET_LABEL_IN_KEY = re.compile(_SECRET_LABEL, re.IGNORECASE)
+_CORE_LABEL_IN_KEY = re.compile(_SECRET_LABEL_CORE, re.IGNORECASE)
+_KEY_WORDS = re.compile(r"[A-Za-z]++")
+#: THE EXCEPTION for robot filter and iteration settings (`low_pass_cutoff`, `pass_through`). An
+#: assignment under a `pass` key is exempt only when ALL hold: (a) the word before `pass` is in
+#: `_PASS_BEFORE` or the word after it is in `_PASS_NEXT`; (b) EVERY word after `pass` is in
+#: `_PASS_AFTER`; (c) the key holds `pass` once, no digit beside it; (d) the value is a plain number
+#: or boolean (`_FILTER_VALUE`). Words are the key's letter runs, case-insensitive. Everything else
+#: stays masked. Known over-masking: `low_pass_filter: butterworth`, a test runner's `PASS: name`.
+_PASS_BEFORE: Final = frozenset(
+    "low high band notch all first second last single multi two by".split()
 )
-#: SOLUSDEV-326: text ENDING in a secret label whose value has not arrived yet (`password:`,
-#: `Authorization: Bearer`). A streamed text cut there would mask the label and the value apart —
-#: and neither half matches `_SECRET_ASSIGNMENT` — so agent/thinking.py never cuts after one.
-PENDING_SECRET_LABEL: Final = re.compile(
-    rf"{_SECRET_LABEL}[A-Za-z0-9_-]*\s*[=:]\s*(?:(?:Bearer|Basic)\s*)?$",
-    re.IGNORECASE,
+_PASS_NEXT: Final = frozenset(("through", "count"))
+_PASS_AFTER: Final = _PASS_NEXT | frozenset(
+    "filter cutoff freq frequency hz order coeff coefficient gain band width enable enabled".split()
 )
+_PASS_BESIDE_DIGIT = re.compile(r"pass\d|\dpass", re.IGNORECASE)
+_PLAIN_VALUE: Final = r"(?:[+-]?(?:\d++\.?\d*+|\.\d++)(?:[eE][+-]?\d++)?|true|false|yes|no|on|off)"
+#: A plain number or boolean, bare or in ONE pair of matching quotes, with an optional `,` or `;`.
+_FILTER_VALUE = re.compile(rf"=?(?:([\"']){_PLAIN_VALUE}\1|{_PLAIN_VALUE})[,;]?", re.IGNORECASE)
+
+
+def _pass_words_exempt(key: str) -> bool:
+    """Whether the key's one `pass` word sits in a filter/iteration name (see `_PASS_BEFORE`)."""
+    words = [w.lower() for w in _KEY_WORDS.findall(key)]
+    if words.count("pass") != 1 or _PASS_BESIDE_DIGIT.search(key):
+        return False
+    i = words.index("pass")
+    after = words[i + 1 :]
+    near = (i > 0 and words[i - 1] in _PASS_BEFORE) or (bool(after) and after[0] in _PASS_NEXT)
+    return near and all(w in _PASS_AFTER for w in after)
+
+
+def _key_has_secret_label(key: str) -> bool:
+    """Whether an `_ASSIGNMENT` match (key, optional quote, separator) carries any secret label."""
+    return _SECRET_LABEL_IN_KEY.search(key) is not None
+
+
+def _is_filter_setting(key: str, value: str) -> bool:
+    """The one exception: a `pass`-only key naming a filter/iteration setting with a plain value."""
+    return (
+        _CORE_LABEL_IN_KEY.search(key) is None
+        and _pass_words_exempt(key)
+        and _FILTER_VALUE.fullmatch(value) is not None
+    )
+
+
+_VALUE = re.compile(r"\S+")
+#: SOLUSDEV-326 (P6-T8 review): a whole private-key block, written out or JSON-escaped (a body of
+#: `\n`-joined base64 is one token no entropy rule sees). Without its END line (a cut key), the
+#: base64 chunks that follow the header go, and prose after it stays. Bounded, so linear.
+_PEM_BLOCK = re.compile(
+    r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----"
+    r"(?:[\s\S]{0,8192}?-----END [A-Z ]{0,32}PRIVATE KEY-----"
+    r"|(?:(?:\\n|\s){0,8}[A-Za-z0-9+/=]{16,128}){0,512})"
+)
+#: `scheme://user:secret@host`: the userinfo goes, however long. The scheme is anchored and the
+#: userinfo runs are possessive (no backtracking), so each `://` costs one forward scan: linear
+#: without a length cap a long secret could slip past (automated review 2026-11-20).
+_URL_USERINFO = re.compile(
+    # userinfo runs to the LAST `@` before the first `/`, so `user:pa@ss@host` leaves nothing of
+    # the password (phase review). One greedy run per `://`, bounded by whitespace or `/`.
+    r"(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^\s/@:]*+:[^\s/]*@"
+)
+
 _AUTHORIZATION = re.compile(r"(authorization\s*[=:]\s*)(?:Bearer|Basic)\s+\S+", re.IGNORECASE)
 
 
@@ -342,6 +426,181 @@ def _trim(token: str) -> str:
     return token[start:end]
 
 
+#: A YAML block-scalar indicator: `|` or `>`, a chomping sign and an indentation digit in either
+#: order, optional spaces or a `# comment`, then the end of the line (or of the text, which may
+#: still be streaming in).
+_BLOCK_SCALAR = re.compile(r"[|>](?:[+-]\d?|\d[+-]?)?[ \t]*+(?:#[^\r\n]*+)?(?=\r?\n|\Z)")
+
+
+def _key_indent(text: str, key_start: int) -> int:
+    """The indentation of the line a key stands on."""
+    line_start = text.rfind("\n", 0, key_start) + 1
+    return key_start - line_start - len(text[line_start:key_start].lstrip(" \t"))
+
+
+def _block_scalar_end(text: str, pos: int, key_start: int) -> int:
+    """End of the lines indented deeper than the key's line that follow `pos` (the end of the key's
+    line; blank lines inside included); `len(text)` when no line at the key's depth has arrived."""
+    indent = _key_indent(text, key_start)
+    end = pos
+    probe = pos + text.startswith("\r\n", pos)
+    while probe < len(text) and text[probe] == "\n":
+        stop = _eol(text, probe)
+        line = text[probe + 1 : stop]
+        if line.strip() and len(line) - len(line.lstrip(" \t")) <= indent:
+            break
+        end = probe = stop
+    return end
+
+
+class _Value(NamedTuple):
+    """A secret-labelled value: its key, its span, how it was read (`none`: no value yet, `block`:
+    lines below the key, `line`: a bracketed value, `plain`: a word or quoted run), and whether the
+    filter exception spares it."""
+
+    key_start: int
+    start: int
+    end: int
+    kind: Literal["none", "plain", "block", "line"]
+    exempt: bool = False
+
+
+#: YAML tags and anchors that may stand between a label and its value (`!!str 123456`, `&a x`).
+_TAG_PREFIX = re.compile(r"(?:[!&]\S*+[ \t]*+)++")
+#: The next non-blank line is itself a `key:` / `key =`: the label names a parent map.
+#: A `:` is a key's only when blank or the line's end follows (`user:pass` and `http://host` are
+#: values, as at `9b9c31da`); an `=` is one only after a blank and never doubled (`Abcd1234=`,
+#: `X==` and `a=X` are base64-padded or assignment-shaped values, masked as at `9b9c31da`).
+_NEXT_KEY = re.compile(
+    r"(?:\r?\n[ \t]*+)++[A-Za-z0-9_-]++[\"']?(?:[ \t]++=(?!=)|[ \t]*+:(?=\s|\Z))"
+)
+_NEXT_WORD_BELOW = re.compile(r"(?:\r?\n[ \t]*+)++(\S++)")
+
+
+def _lines_below(text: str, key_start: int, pos: int, vp: int, key: str) -> _Value:
+    """A label whose line holds no value (or only a `# comment`) at `vp`: its value is the deeper
+    lines below, or else the first word of the next line, unless that line is another key (a parent
+    map, or the next setting: the walk goes on into it)."""
+    comment = text.startswith("#", vp)
+    below = None if comment or vp > pos else _NEXT_WORD_BELOW.match(text, vp)
+    if below and _is_filter_setting(key, below.group(1)):  # `two_pass:\n  7`, a filter setting
+        return _Value(key_start, below.start(1), below.end(), "plain", exempt=True)
+    eol = _eol(text, vp) if comment else vp
+    end = max(eol, _block_scalar_end(text, eol, key_start))
+    blank = not text[eol:end].strip()  # no deeper line: only blank lines lie between
+    if comment or (not blank and not _NEXT_KEY.match(text, eol)):
+        return _Value(key_start, pos, end, "block")
+    if below and blank and not _NEXT_KEY.match(text, eol):  # a value on a line of its own
+        return _Value(key_start, below.start(1), below.end(), "plain")
+    return _Value(key_start, pos, vp, "plain" if vp > pos else "none")
+
+
+def _quoted_value(text: str, key_start: int, pos: int, vp: int) -> _Value:
+    """A quoted value runs to its closing quote; unclosed on its line it runs on over the deeper
+    lines (a YAML quoted scalar may continue there)."""
+    end = _quoted_value_end(text, vp)
+    if _closing_quote(text, vp) != -1:
+        return _Value(key_start, pos, end, "plain")
+    return _Value(key_start, pos, max(end, _block_scalar_end(text, end, key_start)), "block")
+
+
+def _value_after(text: str, key_start: int, pos: int, key: str) -> _Value:
+    """The value of the secret-labelled `key`, whose separator ends at `pos`."""
+    tag = _TAG_PREFIX.match(text, pos)
+    vp = tag.end() if tag else pos
+    if (block := _BLOCK_SCALAR.match(text, vp)) is not None:
+        end = max(block.end(), _block_scalar_end(text, block.end(), key_start))
+        return _Value(key_start, pos, end, "block")
+    if vp >= len(text) or text[vp] in "\r\n#":
+        return _lines_below(text, key_start, pos, vp, key)
+    word = _VALUE.match(text, vp)
+    end = word.end() if word else vp
+    if vp == pos and _is_filter_setting(key, text[vp:end]):
+        # an exempt value is a plain number or boolean, so consuming it hides no later key
+        return _Value(key_start, pos, end, "plain", exempt=True)
+    if text[vp] in _QUOTES:
+        return _quoted_value(text, key_start, pos, vp)
+    if text[vp] in "[{":
+        return _Value(key_start, pos, _eol(text, vp), "line")
+    return _Value(key_start, pos, end, "plain")
+
+
+def _labelled_values(text: str) -> Iterator[_Value]:
+    """Every value under a secret label, in order. Another key's value is NOT consumed (scanning
+    resumes right after its separator), so `a=1&token=x` and compact JSON still reach the secret key
+    inside it. Each search starts where the last ended: linear."""
+    pos = 0
+    while (key := _ASSIGNMENT.search(text, pos)) is not None:
+        pos = key.end()
+        if not _key_has_secret_label(key.group(0)):
+            continue
+        value = _value_after(text, key.start(), pos, key.group(0))
+        yield value
+        if value.kind != "none":
+            pos = value.end
+
+
+def _masked_assignments(text: str) -> str:
+    """Mask the value of every assignment whose key carries a secret label."""
+    out: list[str] = []
+    pos = 0
+    for value in _labelled_values(text):
+        if value.kind == "none":
+            continue
+        out.append(text[pos : value.start])
+        out.append(text[value.start : value.end] if value.exempt else REDACTED)
+        pos = value.end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _bare_label(text: str) -> Pending | None:
+    """Text that ends in a secret label and blanks: its separator has not arrived (`password `)."""
+    body = text.rstrip()
+    end = len(body) - (bool(body) and body[-1] in _QUOTES)
+    start = end
+    while start and (
+        body[start - 1] in "_-" or (body[start - 1].isascii() and body[start - 1].isalnum())
+    ):
+        start -= 1
+    if start == end or not _key_has_secret_label(body[start:end]):
+        return None
+    return Pending(start, len(text), "line")
+
+
+def _open_value(text: str, value: _Value) -> Pending | None:
+    """The value, if more text could still extend it: it runs to the end of the text, or only
+    `Bearer` (or blanks, after a label with no value on its line) has arrived."""
+    scheme = (
+        value.kind == "plain" and text[value.start : value.end].lower() in ("bearer", "basic")
+    ) or value.kind == "none"
+    if value.end < len(text) and not (scheme and not text[value.end :].strip()):
+        return None
+    if value.kind in ("block", "none"):
+        return Pending(value.key_start, value.start, "block", _key_indent(text, value.key_start))
+    return Pending(value.key_start, value.start, "line" if value.kind == "line" else "word")
+
+
+def pending_secret_start(text: str) -> Pending | None:
+    """Whether `text` ENDS inside a secret value `redact_text` would mask but whose end has not
+    arrived (a label with no value yet, an unclosed quote, a word cut short, a block scalar not
+    over, a continued or mysql command, an `sshpass` or `curl -u` still being written), and where it
+    begins. agent/thinking.py never cuts after one. Linear."""
+    last = deque(_labelled_values(text), maxlen=1)  # only the last value can reach the end
+    found = [
+        p
+        for p in (
+            last and _open_value(text, last[0]),
+            _bare_label(text),
+            _sshpass_open(text),
+            _curl_open(text),
+            _command_open(text),
+        )
+        if p
+    ]
+    return min(found) if found else None
+
+
 def redact_text(text: str, *, allowed_paths: frozenset[str] = frozenset()) -> str:
     """Scalar redaction for untrusted free text (SEC-M3): secret-shaped
     `key=value`/`key: value` assignments and entropic tokens are masked before
@@ -351,9 +610,14 @@ def redact_text(text: str, *, allowed_paths: frozenset[str] = frozenset()) -> st
     space-separated line) and judged with their surrounding punctuation trimmed;
     a token that reads as a secret is replaced whole, punctuation included.
     """
-    masked = _PROVIDER_KEY.sub(REDACTED, text)
+    masked = _PEM_BLOCK.sub(REDACTED, text)
+    masked = _PROVIDER_KEY.sub(REDACTED, masked)
+    masked = _URL_USERINFO.sub(lambda m: m.group(1) + REDACTED + "@", masked)
+    masked = _CURL_USER.sub(lambda m: m.group(1) + REDACTED, masked)
+    masked = _mask_sshpass(masked)
+    masked = _mask_mysql(masked)
     masked = _AUTHORIZATION.sub(lambda m: m.group(1) + REDACTED, masked)
-    masked = _SECRET_ASSIGNMENT.sub(lambda m: m.group(1) + REDACTED, masked)
+    masked = _masked_assignments(masked)
     parts = _WHITESPACE_SPLIT.split(masked)
     return "".join(REDACTED if _secret_token(part, allowed_paths) else part for part in parts)
 

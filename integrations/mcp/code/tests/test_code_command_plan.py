@@ -20,6 +20,7 @@ command_plan = overlay_module("command_plan")
 profiles = overlay_module("profiles")
 sandbox = overlay_module("sandbox")
 execute = overlay_module("execute")
+ros2_env = overlay_module("ros2_env")
 
 
 @pytest.fixture
@@ -516,7 +517,6 @@ def test_more_project_runners_are_workspace_scope(
         ["pip", "--version"],
         ["pip3", "list"],
         ["uv", "--help"],
-        ["poetry", "--version"],
         ["conda", "info"],
     ],
 )
@@ -537,6 +537,33 @@ def test_subcommand_runner_info_stays_system_scope(
         ["ctest", "-h"],
         ["pytest", "--help"],
         ["tox", "--version"],
+        # SOLUSDEV-326 T22: the cloud's list, mirrored. poetry loads <pyproject dir>/.poetry
+        # plugins before it answers; a rustup proxy runs what rust-toolchain.toml names.
+        ["poetry", "--version"],
+        ["poetry", "show"],
+        ["rustc", "--version"],
+        ["rustup", "--version"],
+        ["rustdoc", "--help"],
+        ["rustfmt", "--version"],
+        ["cargo-fmt", "--version"],
+        ["cargo-clippy", "--version"],
+        ["clippy-driver", "--version"],
+        ["rust-analyzer", "--version"],
+        ["rust-gdb", "--version"],
+        ["rust-gdbgui", "--help"],
+        ["rust-lldb", "--version"],
+        ["rls", "--version"],
+        ["cargo-miri", "--version"],
+        ["flake8", "--version"],
+        ["pylint", "--help"],
+        ["idf.py", "--version"],
+        ["conan", "--version"],
+        ["sbt", "--version"],
+        ["west", "--version"],
+        ["mix", "--version"],
+        ["rebar3", "--version"],
+        ["dotnet", "--version"],
+        ["fab", "--version"],
     ],
 )
 def test_project_runners_are_workspace_even_for_version_or_help(
@@ -582,6 +609,12 @@ def test_project_runners_are_workspace_even_for_version_or_help(
         "OPENSSL_CONF",
         "OPENSSL_MODULES",
         "OPENSSL_ENGINES",
+        # SOLUSDEV-326: the Connext and Zenoh files of the middleware rule (`ros2_env`). Its
+        # ZENOH_SESSION_CONFIG_URI is judged too, but no profile can hold it (the store's secret
+        # filter never keeps a `…SESSION…` name).
+        "NDDS_QOS_PROFILES",
+        "ZENOH_ROUTER_CONFIG_URI",
+        "ZENOH_CONFIG_OVERRIDE",
     ],
 )
 def test_a_profile_search_path_into_the_workspace_is_workspace_scope(
@@ -598,13 +631,15 @@ def test_a_profile_search_path_into_the_workspace_is_workspace_scope(
     assert _scope(ws, "exec", {"argv": ["ls"], "profile": "relative"}) == "workspace"
 
 
-def test_the_judge_reads_exactly_the_twenty_six_search_path_variables() -> None:
+def test_the_judge_reads_exactly_the_thirty_search_path_variables() -> None:
     """The count moved deliberately (SOLUSDEV-321 P6): 13 → 17 (R136: PYTHONUSERBASE,
     PYTHONHOME, PYTHONPLATLIBDIR, PYTHONEXECUTABLE), then 17 → 26 (R137: PYTHONPYCACHEPREFIX and
     `__PYVENV_LAUNCHER__`, the Fast DDS and Cyclone DDS configuration files, and libcrypto's
     OPENSSL_CONF, OPENSSL_MODULES and OPENSSL_ENGINES), since `ros2`, a Python program over a
-    DDS layer, loads code or configuration from each."""
-    assert len(command_plan.SEARCH_PATH_VARIABLES) == 26
+    DDS layer, loads code or configuration from each. 26 → 30 (SOLUSDEV-326): the middleware
+    files are `ros2_env.MIDDLEWARE_CONFIG` itself, which also names Connext's and Zenoh's."""
+    assert len(command_plan.SEARCH_PATH_VARIABLES) == 30
+    assert ros2_env.MIDDLEWARE_CONFIG <= command_plan.SEARCH_PATH_VARIABLES
     assert {
         "PYTHONUSERBASE",
         "PYTHONHOME",
@@ -612,10 +647,6 @@ def test_the_judge_reads_exactly_the_twenty_six_search_path_variables() -> None:
         "PYTHONEXECUTABLE",
         "PYTHONPYCACHEPREFIX",
         "__PYVENV_LAUNCHER__",
-        "FASTRTPS_DEFAULT_PROFILES_FILE",
-        "FASTDDS_DEFAULT_PROFILES_FILE",
-        "FASTDDS_ENVIRONMENT_FILE",
-        "CYCLONEDDS_URI",
         "OPENSSL_CONF",
         "OPENSSL_MODULES",
         "OPENSSL_ENGINES",

@@ -89,11 +89,12 @@ class AmbiguousDeviceError(Exception):
 
 
 #: What holds a serial device in the local runner (SOLUSDEV-326, livebench's serial owner).
-SerialPurpose = Literal["session", "interrogation", "upload"]
+SerialPurpose = Literal["session", "interrogation", "upload", "chip_read"]
 _HELD_BY: dict[str, str] = {
     "session": "a Live Bench session has it open",
     "interrogation": "Solus is listening to it",
     "upload": "firmware is being uploaded to it",
+    "chip_read": "its chip is being read",
 }
 
 

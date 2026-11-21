@@ -6,6 +6,13 @@ INPUT="$(cat)" || true
 [[ ",${SOLUS_DISABLED_HOOKS:-}," == *",H13,"* ]] && exit 0
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")"
 cd "$ROOT" 2>/dev/null || true
+# H10's scope: remember the commit this session started at. The first SessionStart for an id wins,
+# so a resume or a compaction (same id) keeps the original base.
+SID="$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null | tr -cd 'A-Za-z0-9_-' || true)"
+if [[ -n "$SID" ]]; then
+  mkdir -p .claude/state/session_base
+  [[ -f ".claude/state/session_base/$SID" ]] || git rev-parse HEAD > ".claude/state/session_base/$SID" 2>/dev/null || true
+fi
 BR="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 TICKET="$(printf '%s' "$BR" | grep -oE '^SOLUSDEV-[0-9]+' || echo 'n/a')"
 DIRTY="$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"

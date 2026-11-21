@@ -200,7 +200,12 @@ class PhysicalRobotService:
         return root
 
     async def delete(
-        self, project_id: uuid.UUID, entity_id: uuid.UUID, version: int
+        self,
+        project_id: uuid.UUID,
+        entity_id: uuid.UUID,
+        version: int,
+        *,
+        actor_id: uuid.UUID | None = None,
     ) -> RobotRemoval:
         root = await self._editable_root(project_id, entity_id, version)
         edges = list(
@@ -221,7 +226,9 @@ class PhysicalRobotService:
             )
         )
         from solus_api.hardware.bindings import disable_part_bindings
+        from solus_api.hardware.ssh_host_release import release_unheld, ssh_brains_of
 
+        computers = await ssh_brains_of(self.session, project_id, root.id)
         await disable_part_bindings(self.session, project_id, [], retired_owner_ids=[root.id])
         now = utcnow()
         root.deleted_at = now
@@ -229,6 +236,10 @@ class PhysicalRobotService:
         for edge in edges:
             edge.deleted_at = now
         await self.session.flush()
+        # a robot computer stays connected only while a robot holds it
+        await release_unheld(
+            self.session, project_id, computers, reason="robot_deleted", actor_id=actor_id
+        )
         return RobotRemoval(
             root=root,
             retained_part_ids=retained,

@@ -14,11 +14,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from solus_api.core.errors import APIError
 from solus_api.graph.edges import write_edge
+from solus_api.graph.read_scope import flags_of
 from solus_api.hardware.config import HardwareConfig, TransportBinding
 from solus_api.hardware.runtime import resolve_runtime_config
 from solus_api.hardware.topology import endpoint_id, read_topology
 from solus_api.livebench.sessions import DeviceBusyError
-from solus_api.models import Domain, GraphEntity, Project, SolusSection, User
+from solus_api.models import (
+    Domain,
+    GraphEntity,
+    Project,
+    SolusEntry,
+    SolusEntryKind,
+    SolusSection,
+    User,
+)
 from solus_api.services.artifacts import create_artifact, fetch_artifact_bytes
 from solus_api.services.events import emit_event
 from solus_api.services.solus_config import add_artifact_entry
@@ -48,6 +57,65 @@ class PreparePresence(BaseModel):
 
 def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+async def robot_flags(
+    session: AsyncSession, project_id: uuid.UUID, robot_id: uuid.UUID
+) -> dict[str, Any]:
+    """The robot's visibility attrs as stored now, for what is prepared for it (§1a: a plan, its
+    documents and a wiring proposal are as visible as their robot). The caller holds the lock."""
+    attrs = await session.scalar(
+        select(GraphEntity.attrs).where(
+            GraphEntity.id == robot_id,
+            GraphEntity.project_id == project_id,
+            GraphEntity.deleted_at.is_(None),
+        )
+    )
+    return flags_of(attrs or {})
+
+
+async def robot_presence(
+    session: AsyncSession, project_id: uuid.UUID, robot_id: uuid.UUID
+) -> list[GraphEntity]:
+    """The robot's presence plans and wiring proposals and the `.solus` documents its plans were
+    filed as: what Add/Remove from graph moves with the robot (SOLUSDEV-326), like its runs. A
+    plan is read under its row lock, since a flash rewrites its attrs whole."""
+    from solus_api.hardware.presence_topology import KIND as WIRING_KIND
+
+    plans = list(
+        await session.scalars(
+            select(GraphEntity)
+            .where(
+                GraphEntity.project_id == project_id,
+                GraphEntity.kind.in_([KIND, WIRING_KIND]),
+                GraphEntity.origin == "system",
+                GraphEntity.deleted_at.is_(None),
+                GraphEntity.attrs["robot_id"].astext == str(robot_id),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    )
+    filed = [
+        uuid.UUID(artifact)
+        for plan in plans
+        for key in ("source_artifact_id", "binary_artifact_id")
+        if (artifact := plan.attrs.get(key))
+    ]
+    documents = await session.scalars(
+        select(GraphEntity)
+        .join(SolusEntry, SolusEntry.entity_id == GraphEntity.id)
+        .where(
+            SolusEntry.project_id == project_id,
+            SolusEntry.kind == SolusEntryKind.ARTIFACT,
+            SolusEntry.artifact_id.in_(filed),
+            SolusEntry.deleted_at.is_(None),
+            GraphEntity.project_id == project_id,
+            GraphEntity.deleted_at.is_(None),
+        )
+        .execution_options(populate_existing=True)
+    )
+    return [*plans, *documents]
 
 
 class PresenceService:
@@ -148,7 +216,9 @@ class PresenceService:
             raise APIError(409, "presence_changed", "Connection changed; prepare again")
         if await self._wiring(robot_id, brain_id, body) != (wiring, wiring_digest):
             raise APIError(409, "wiring_changed", "Wiring changed while compiling; prepare again")
+        flags = await robot_flags(self.session, self.project_id, robot_id)
         attrs: dict[str, Any] = {
+            **flags,
             "created_by": str(self.user_id),
             "robot_id": str(robot_id),
             "brain_id": str(brain_id),
@@ -185,6 +255,7 @@ class PresenceService:
                 artifact_id=artifact.id,
                 name=f"Presence {key}",
                 created_by=self.user_id,
+                attrs=flags,
             )
             attrs[key + "_artifact_id"], attrs[key + "_sha256"] = str(artifact.id), actual
         entity = GraphEntity(
@@ -350,6 +421,19 @@ class PresenceService:
             },
         )
 
+    async def _set_status(self, plan_id: uuid.UUID, status: str) -> None:
+        """Write `status` onto the plan as it is now, row-locked. `execute` holds no lock across
+        its `unknown` checkpoint, so a Remove from graph can stamp the plan there (hardware.md
+        §1a); writing from the attrs read before it would erase the stamp and show the plan."""
+        plan = await self.session.scalar(
+            select(GraphEntity)
+            .where(GraphEntity.id == plan_id, GraphEntity.project_id == self.project_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if plan is not None:
+            plan.attrs = {**plan.attrs, "status": status}
+
     async def execute(self, plan_id: uuid.UUID) -> dict[str, Any]:
         await lock_project(self.session, self.project_id)
         entity, _, binary = await self.checked(plan_id)
@@ -380,7 +464,7 @@ class PresenceService:
                 user_id=self.user_id,
             )
         except (PresenceRefusalError, DeviceBusyError) as exc:
-            entity.attrs = {**attrs, "status": "prepared"}
+            await self._set_status(plan_id, "prepared")
             await self.record_outcome(plan_id, attrs, "unchanged")
             await self.session.commit()
             if isinstance(exc, DeviceBusyError):  # SOLUSDEV-326: refused before writing, too
@@ -402,7 +486,7 @@ class PresenceService:
                     "Inspect the board before preparing again"
                 ),
             ) from None
-        entity.attrs = {**attrs, "status": "flashed"}
+        await self._set_status(plan_id, "flashed")
         await self.record_outcome(plan_id, attrs, "flashed")
         await self.session.commit()
         return {

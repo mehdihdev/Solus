@@ -182,3 +182,42 @@ export function groupParts(
   if (lone.length) groups.push(loneGroup(lone))
   return { groups, count: groups.reduce((sum, group) => sum + group.rows.length, 0) }
 }
+
+/** How much a status says is there now: connected, then identifying, then remembered. */
+const PRESENCE: Record<PartStatus['kind'], number> = {
+  connected: 3,
+  streaming: 3,
+  identifying: 2,
+  last_seen: 1,
+  not_connected: 0,
+  not_seen: 0
+}
+
+/** A robot on the Workspace (SOLUSDEV-326 P4): its parts' rows and its own status, read the way
+ *  this page reads them. A robot is as present as its most present part: a part that names its
+ *  own device is plugged in without that device being bound to the robot. */
+export function robotRows(
+  robot: Entity,
+  parts: readonly Entity[],
+  machines: readonly Entity[],
+  devices: readonly DetectedDeviceOut[],
+  left: readonly DetectedDeviceOut[] = []
+): { rows: PartRow[]; status: PartStatus } {
+  const status = statusReader(devices, left, memory(machines))
+  const rows = [...parts]
+    .sort(oldestFirst)
+    .map((part) => partRow({ ...part, parent_id: robot.id }, robot, status))
+  const own = status(
+    text(robot.source_key),
+    [robot.id, ...parts.map((part) => part.id)],
+    isLive(robot),
+    parts.length === 0
+  )
+  return {
+    rows,
+    status: rows.reduce(
+      (best, row) => (PRESENCE[row.status.kind] > PRESENCE[best.kind] ? row.status : best),
+      own
+    )
+  }
+}

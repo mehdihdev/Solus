@@ -27,7 +27,6 @@ from solus_api.models import (
     Domain,
     GraphEdge,
     GraphEntity,
-    Project,
     Team,
     utcnow,
 )
@@ -192,6 +191,21 @@ async def _seed_entry(
     return entry_id
 
 
+async def insert_project(session: AsyncSession, team_id: uuid.UUID, name: str) -> uuid.UUID:
+    """A project row for a schema OLDER than the ORM model, inserted by SQL like `_seed_entry`:
+    the ORM INSERT names every mapped column, and `projects.settings` (a32600000003) does not
+    exist at the revisions these migration tests seed. Shared by the other migration tests."""
+    project_id = uuid.uuid4()
+    await session.execute(
+        text(
+            "INSERT INTO projects (id, team_id, name, created_at, updated_at) "
+            "VALUES (:id, :team, :name, now(), now())"
+        ),
+        {"id": project_id, "team": team_id, "name": name},
+    )
+    return project_id
+
+
 async def _seed(url: str, variant: str) -> dict[str, uuid.UUID]:
     engine = create_async_engine(url)
     try:
@@ -199,16 +213,14 @@ async def _seed(url: str, variant: str) -> dict[str, uuid.UUID]:
             team = Team(name="Migration fixture")
             session.add(team)
             await session.flush()
-            project = Project(team_id=team.id, name="Migration fixture")
-            session.add(project)
-            await session.flush()
+            project_id = await insert_project(session, team.id, "Migration fixture")
             payload = json.loads(FIXTURE.read_text())
             owner = uuid.UUID(payload["robot_entity_id"])
             part_ids = [uuid.UUID(value) for value in payload["parts"]]
             nodes = [
                 GraphEntity(
                     id=value,
-                    project_id=project.id,
+                    project_id=project_id,
                     domain=Domain.PROJECT,
                     origin="manual",
                     kind="physical_robot" if value == owner else "part",
@@ -217,7 +229,7 @@ async def _seed(url: str, variant: str) -> dict[str, uuid.UUID]:
                 for value in [owner, *part_ids]
             ]
             section = GraphEntity(
-                project_id=project.id,
+                project_id=project_id,
                 domain=Domain.PROJECT,
                 origin="manual",
                 kind="solus_section",
@@ -225,7 +237,7 @@ async def _seed(url: str, variant: str) -> dict[str, uuid.UUID]:
                 attrs={"section": "hardware"},
             )
             config_node = GraphEntity(
-                project_id=project.id,
+                project_id=project_id,
                 domain=Domain.PROJECT,
                 origin="manual",
                 kind="hardware_config",
@@ -242,12 +254,12 @@ async def _seed(url: str, variant: str) -> dict[str, uuid.UUID]:
             if variant == "missing_subject":
                 payload["robot_entity_id"] = str(uuid.uuid4())
             entry_id = await _seed_entry(
-                session, project.id, config_node.id, "Original configuration", payload
+                session, project_id, config_node.id, "Original configuration", payload
             )
             session.add_all(
                 [
                     GraphEdge(
-                        project_id=project.id,
+                        project_id=project_id,
                         src_id=section.id,
                         dst_id=config_node.id,
                         relation_type="contains",
@@ -255,7 +267,7 @@ async def _seed(url: str, variant: str) -> dict[str, uuid.UUID]:
                         origin="manual",
                     ),
                     GraphEdge(
-                        project_id=project.id,
+                        project_id=project_id,
                         src_id=config_node.id,
                         dst_id=owner,
                         relation_type="configures",
@@ -267,7 +279,7 @@ async def _seed(url: str, variant: str) -> dict[str, uuid.UUID]:
             await session.flush()
             if variant in {"duplicate", "conflict"}:
                 duplicate_node = GraphEntity(
-                    project_id=project.id,
+                    project_id=project_id,
                     domain=Domain.PROJECT,
                     origin="manual",
                     kind="hardware_config",
@@ -279,12 +291,12 @@ async def _seed(url: str, variant: str) -> dict[str, uuid.UUID]:
                 if variant == "conflict":
                     duplicate["parts"][str(part_ids[0])]["calibration"]["values"]["offset"] = 99
                 await _seed_entry(
-                    session, project.id, duplicate_node.id, "Duplicate configuration", duplicate
+                    session, project_id, duplicate_node.id, "Duplicate configuration", duplicate
                 )
                 session.add_all(
                     [
                         GraphEdge(
-                            project_id=project.id,
+                            project_id=project_id,
                             src_id=section.id,
                             dst_id=duplicate_node.id,
                             relation_type="contains",
@@ -292,7 +304,7 @@ async def _seed(url: str, variant: str) -> dict[str, uuid.UUID]:
                             origin="manual",
                         ),
                         GraphEdge(
-                            project_id=project.id,
+                            project_id=project_id,
                             src_id=duplicate_node.id,
                             dst_id=owner,
                             relation_type="configures",
@@ -303,7 +315,7 @@ async def _seed(url: str, variant: str) -> dict[str, uuid.UUID]:
                 )
             await session.commit()
             return {
-                "project": project.id,
+                "project": project_id,
                 "owner": owner,
                 "part": part_ids[0],
                 "part2": part_ids[1],

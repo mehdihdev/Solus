@@ -30,8 +30,13 @@ from pydantic import BaseModel
 from sqlalchemy import ColumnElement, select, update
 
 from solus_api.agent.cards import oldest_showable_card
-from solus_api.agent.confirmations import ASK_USER_TOOL
-from solus_api.contracts.action_gate import OpenCard, OpenCards, QuestionAnswer
+from solus_api.agent.confirmations import (
+    _LABEL_CAP,
+    _MAX_PREVIEW_ROWS,
+    _VALUE_CAP,
+    ASK_USER_TOOL,
+)
+from solus_api.contracts.action_gate import DiffRow, OpenCard, OpenCards, QuestionAnswer
 from solus_api.core.errors import APIError
 from solus_api.core.responses import envelope
 from solus_api.deps import ProjectCtx, SessionDep, require_role
@@ -50,6 +55,25 @@ class OpenCardsEnvelope(BaseModel):
     data: OpenCards
 
 
+def _stored_rows(stored: object) -> list[DiffRow]:
+    """The row's stored preview as the contract's rows. The gate bounded and redacted them at
+    park time (`confirmations._cleaned_rows`); they are clipped to the same bounds again here,
+    so a row kept under other bounds costs a tail and never the card."""
+
+    def text(value: object) -> str | None:
+        return value[:_VALUE_CAP] if isinstance(value, str) else None
+
+    return [
+        DiffRow(
+            label=row["label"][:_LABEL_CAP],
+            before=text(row.get("before")),
+            after=text(row.get("after")),
+        )
+        for row in (stored if isinstance(stored, list) else [])
+        if isinstance(row, dict) and isinstance(row.get("label"), str)
+    ][:_MAX_PREVIEW_ROWS]
+
+
 @router.get("/cards/open", response_model=OpenCardsEnvelope)
 async def open_cards(ctx: ProjectCtx, session: SessionDep) -> dict[str, Any]:
     """The slot's card: the caller's oldest open card here, and how many more wait (`queued`)."""
@@ -66,6 +90,7 @@ async def open_cards(ctx: ProjectCtx, session: SessionDep) -> dict[str, Any]:
         tool=row.tool,
         card=shown,
         expires_at=row.expires_at.isoformat(),
+        preview=_stored_rows(row.preview),
     )
     return envelope(OpenCards(card=card, queued=total - 1).model_dump(mode="json"))
 

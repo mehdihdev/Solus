@@ -5,6 +5,7 @@ import asyncio
 import builtins
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -601,35 +602,7 @@ async def test_open_replay_paces_by_recorded_time_only_when_asked(
 # ── SOLUSDEV-326: the serial owner's keys and scope ────────────────────────────
 
 
-async def test_a_legacy_serial_session_claims_the_device_under_its_device_ref(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The legacy line reader holds the device under the key every other open of it uses, for
-    the requesting member of the project."""
-    from livebench.telemetry import robot
-
-    from livebench import local
-
-    opened: list[dict[str, Any]] = []
-
-    def fake_open(device: str, baud: int, **kwargs: Any) -> None:
-        opened.append({"device": device, "baud": baud, **kwargs})
-
-    monkeypatch.setattr(robot.SerialRobotConnection, "open", fake_open)
-    monkeypatch.setattr(local, "resolve_serial_device", lambda serial, **_: "/dev/serial/by-id/x")
-    project, member = uuid4(), uuid4()
-    await local.open_serial("5B42135040", project_id=project, user_id=member, baud=9600)
-    assert opened == [
-        {
-            "device": "/dev/serial/by-id/x",
-            "baud": 9600,
-            "project_id": project,
-            "user_id": member,
-            "device_ref": "usb:5B42135040",
-        }
-    ]
-    await local.open_serial(None, project_id=project, confirmed_device_path="/dev/ttyUSB0")
-    assert opened[-1]["device_ref"] is None  # a pick with no binding is keyed by its path
+# The legacy line reader's device-ref key is in lb_local_serial_owner_test.py.
 
 
 async def test_driver_and_robot_opens_claim_for_the_requesting_member(
@@ -751,3 +724,25 @@ def test_listen_restarts_asks_the_serial_owner_about_the_devices_current_node(
     assert asked == [("usb:5B42135040", "/dev/serial/by-id/x")]
     assert local.listen_restarts("usb:NOT-HERE") is False
     assert asked == [("usb:5B42135040", "/dev/serial/by-id/x")]
+
+
+def test_pause_serial_pauses_through_the_serial_owner_as_the_requesting_member(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livebench.hardware import serial_owner
+
+    from livebench import local
+
+    project, member = uuid4(), uuid4()
+    paused: list[tuple[str, serial_owner.Claimant]] = []
+
+    def pause(device_ref: str, claimant: serial_owner.Claimant) -> Callable[[], None]:
+        paused.append((device_ref, claimant))
+        return lambda: None
+
+    monkeypatch.setattr(serial_owner.SERIAL_OWNER, "pause", pause)
+    assert "pause_serial" in local.__all__
+    assert callable(local.pause_serial("usb:5B42135040", project, member, "chip_read"))
+    assert paused == [
+        ("usb:5B42135040", serial_owner.Claimant("chip_read", str(project), str(member)))
+    ]

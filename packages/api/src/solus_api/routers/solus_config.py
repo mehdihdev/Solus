@@ -200,7 +200,7 @@ async def remove_entry(
     require_role(ctx, Role.MEMBER)
     entry = await get_entry(session, ctx.project.id, entry_id)
     store: ArtifactStore = request.app.state.artifact_store
-    await delete_entry(session, store, entry)
+    await delete_entry(session, store, entry, actor_id=ctx.user.id)
     _emit_solus_event(
         ctx,
         session,

@@ -24,6 +24,7 @@ MAX_NAME_CHARS: Final = 128
 MAX_CONFIG_ID_CHARS: Final = 256
 _MAX_DEPTH: Final = 256
 _CPP_SUFFIXES: Final = frozenset({".ino", ".cpp", ".c"})
+_SUFFIXES: Final = _CPP_SUFFIXES | {".py"}
 _CPP_BRANCHES: Final = frozenset(
     {
         "if_statement",
@@ -55,7 +56,15 @@ class _RefuseError(Exception):
 
 
 #: What one hostile file may raise; it skips only itself (repo content is untrusted, §7).
-_FILE_ERRORS: Final = (_RefuseError, OSError, RecursionError, ValueError, UnicodeDecodeError)
+#: OverflowError: `Serial.begin(inf)` is a rate no integer holds — refused, never guessed.
+_FILE_ERRORS: Final = (
+    _RefuseError,
+    OSError,
+    RecursionError,
+    ValueError,
+    UnicodeDecodeError,
+    OverflowError,
+)
 
 
 @dataclass
@@ -239,23 +248,44 @@ class SketchConfigParser:
                 matches.append(match)
         return matches
 
+    def extract_bytes(
+        self, source: bytes, *, suffix: str, source_ref: str
+    ) -> list[RepoConfigMatch]:
+        """One supplied file (SOLUSDEV-326: a workspace sketch read through the companion),
+        labelled by its opaque `source_ref`. Untrusted like a scanned file: what the parser
+        cannot read gives no match and never raises."""
+        if not isinstance(source, bytes) or len(source) > MAX_SKETCH_BYTES:
+            return []
+        try:
+            source.decode("utf-8")  # strict: bytes that are not text name no channel
+            match = _match(source, suffix=suffix, label=source_ref, origin=source_ref)
+        except _FILE_ERRORS:
+            return []
+        return [match] if match is not None else []
+
 
 def _match_file(root: Path, path: Path) -> RepoConfigMatch | None:
-    if path.suffix not in _CPP_SUFFIXES | {".py"} or path.stat().st_size > MAX_SKETCH_BYTES:
+    if path.suffix not in _SUFFIXES or path.stat().st_size > MAX_SKETCH_BYTES:
         return None
     relative = path.relative_to(root).as_posix()
-    config_id = f"sketch:{relative}"
-    if len(config_id) > MAX_CONFIG_ID_CHARS:
+    if len(f"sketch:{relative}") > MAX_CONFIG_ID_CHARS:
+        return None  # refused before the file is read
+    return _match(path.read_bytes(), suffix=path.suffix, label=relative, origin=str(path))
+
+
+def _match(source: bytes, *, suffix: str, label: str, origin: str) -> RepoConfigMatch | None:
+    config_id = f"sketch:{label}"
+    if suffix not in _SUFFIXES or len(config_id) > MAX_CONFIG_ID_CHARS:
         return None  # refused, never truncated
-    reader = _cpp_sketch if path.suffix in _CPP_SUFFIXES else _py_sketch
-    sketch = reader(path.read_bytes())
+    reader = _cpp_sketch if suffix in _CPP_SUFFIXES else _py_sketch
+    sketch = reader(source)
     if sketch is None or not sketch.channels:
         return None
     return RepoConfigMatch(
         config_id=config_id,
         parser_id=PARSER_ID,
-        label=relative,
-        source=str(path),
+        label=label,
+        source=origin,
         protocol_hint="raw-lines",
         parts=[
             RepoPartDecl(name=name, address=str(index))

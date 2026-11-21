@@ -1,0 +1,5 @@
++;eth0;IPv4;jetson;_ssh._tcp;local
+=;eth0;IPv4;jetson;_ssh._tcp;local;jetson.local;192.168.1.50;22;"txt"
+=;eth0;IPv6;jetson;_ssh._tcp;local;jetson.local;fe80::1;22;
+=;eth0;IPv4;evil;_ssh._tcp;local;-oProxyCommand=x;192.168.1.66;22;
+=;eth0;IPv4;bad port;_ssh._tcp;local;pi.local;192.168.1.67;99999;

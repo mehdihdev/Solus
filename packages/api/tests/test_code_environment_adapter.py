@@ -47,6 +47,33 @@ def test_adapter_refuses_missing_or_malformed_probe(bad: Any) -> None:
         observed_environments(bad)
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"version": "3.12.4", "version_source": "cellar"},
+        {"version": None, "size": 5904904, "mtime_ns": 1795146524437031716},
+        {"version": "3.11.9", "version_source": "checked", "size": 1, "mtime_ns": 2},
+    ],
+)
+def test_adapter_accepts_the_version_evidence_of_a_program_the_user_controls(
+    extra: dict[str, Any],
+) -> None:
+    """SOLUSDEV-326 T34a: the fork names where a version came from, and stamps the file."""
+    document = probe()
+    document["interpreters"].append({"path": "/opt/homebrew/bin/python3.12", **extra})
+    assert observed_environments(document)["environments"]
+
+
+@pytest.mark.parametrize(
+    "extra", [{"version_source": "guessed"}, {"size": -1}, {"mtime_ns": "2"}, {"checked": True}]
+)
+def test_adapter_still_refuses_an_interpreter_field_it_does_not_know(extra: dict[str, Any]) -> None:
+    document = probe()
+    document["interpreters"][0].update(extra)
+    with pytest.raises(ToolException):
+        observed_environments(document)
+
+
 def test_truncated_packages_are_not_filed_as_a_complete_inventory() -> None:
     document = probe()
     document["venv"]["truncated"] = True

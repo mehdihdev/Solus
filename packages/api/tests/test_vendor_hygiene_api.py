@@ -92,6 +92,10 @@ def test_sols_hardware_tools_are_under_the_ratchet() -> None:
         "agent/tools/hardware_onboarding.py",
         "agent/tools/hardware_cards.py",
         "agent/tools/hardware_graph_cards.py",
+        "agent/tools/hardware_hosts.py",
+        "agent/tools/hardware_host_cards.py",
+        "agent/tools/hardware_host_connect.py",
+        "agent/tools/hardware_host_files.py",
     } <= swept
 
 

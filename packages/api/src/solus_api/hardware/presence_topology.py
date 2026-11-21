@@ -11,7 +11,7 @@ from sqlalchemy import select
 from solus_api.core.errors import APIError
 from solus_api.graph.edges import write_edge
 from solus_api.graph.read_scope import resolve_scope
-from solus_api.hardware.presence import digest
+from solus_api.hardware.presence import digest, robot_flags
 from solus_api.livebench.runs import store as runs
 from solus_api.livebench.runs.models import RunManifest
 from solus_api.models import Domain, GraphEdge, GraphEntity, Source, SourceType
@@ -277,6 +277,7 @@ class WiringService:
             origin="system",
             name="Reviewed MCU wiring proposal",
             attrs={
+                **await robot_flags(self.session, self.project_id, robot),
                 "created_by": str(self.presence.user_id),
                 "robot_id": str(robot),
                 "brain_id": str(brain),

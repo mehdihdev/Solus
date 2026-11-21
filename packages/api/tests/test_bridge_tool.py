@@ -521,3 +521,21 @@ async def test_output_byte_budget_and_sender_marker_are_explicit() -> None:
     finally:
         task.cancel()
         current_output.reset(token)
+
+
+async def test_a_raw_chip_read_previews_with_the_forks_dry_run_never_its_arguments() -> None:
+    """SOLUSDEV-326 P5-C1: wherever the raw `code.arduino_read_chip` could park, its rows are
+    the fork's complete dry-run preview, and an answer without one is no preview at all."""
+    name = "code.arduino_read_chip"
+    args = {"sketch": "blink", "fqbn": "arduino:avr:uno", "device_ref": "usb:port-1-2"}
+    tool = _machine_tool(InMemoryBridgeSessionRegistry(), _fresh_scope(), name)
+    assert tool.requires_complete_preview is True
+    diff = [
+        {"label": "Device", "before": None, "after": "usb:port-1-2"},
+        {"label": "Reads", "before": None, "after": "chip signature and flash; writes nothing"},
+    ]
+    rows, seen = await _rows(name, args, {"ok": True, "dry_run": True, "preview": diff})
+    assert rows == diff
+    assert seen == [{**args, "dry_run": True}]
+    rows, _ = await _rows(name, args, {"dry_run": True, "argv": ["avrdude"]})
+    assert rows == []

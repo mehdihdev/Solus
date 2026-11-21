@@ -35,7 +35,7 @@ import re
 import uuid
 from collections import OrderedDict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -50,6 +50,8 @@ from solus_api.checkers.fact_store import FactStore, build_fact_store
 from solus_api.graph import kinds
 from solus_api.graph.neighborhood import Neighborhood, load_neighborhood, to_graph_context
 from solus_api.graph.read_scope import bind_scope, resolve_scope
+from solus_api.hardware.runtime import brains_of
+from solus_api.hardware.topology import endpoint_id
 from solus_api.models import User
 from solus_api.orchestration import gateway
 from solus_api.orchestration.enums import Complexity, RouteType
@@ -62,6 +64,7 @@ if TYPE_CHECKING:
     from solus_api.agent.interfaces import EntityRead, GraphContext
     from solus_api.agent.tools.registry import ToolRegistry
     from solus_api.connectors.secrets import SecretStore
+    from solus_api.hardware.config import HardwareConfig
 
 logger = logging.getLogger("solus.agent.firmware_recipe")
 
@@ -93,13 +96,57 @@ FIRMWARE_RECIPE: Final = (
     "unit. Follow the code style. Answer with the whole file in ONE fenced code block and nothing "
     "else: never elide, abbreviate or truncate any part of it."
 )
-TELEMETRY_LIBRARY: Final = (
-    "C++ (libs/solus-telemetry): `#include <SolusTelemetry.h>`; `SolusTelemetry telemetry(Serial, "
-    '"<device id>")`; `telemetry.begin()` once in setup; `telemetry.add(name, value, unit)` queues '
-    "one channel (at most 16 a line; name and unit must be string literals or outlive send); "
-    "`telemetry.send()` prints one JSON line and clears the queue. Names are `<part>.<quantity>`."
+UNBOUND_NEXT: Final = (
+    "No device id is bound to this board, so the file keeps the placeholder <device id>: the "
+    "person replaces it with the device ref Solus shows for the board"
 )
+_TELEMETRY_LIBRARY: Final = (
+    "C++ (libs/solus-telemetry): `#include <SolusTelemetry.h>`; `SolusTelemetry telemetry(Serial, "
+    '"{device_id}")`{unbound}; `telemetry.begin()` once in setup; `telemetry.add(name, value, '
+    "unit)` queues one channel (at most 16 a line; name and unit must be string literals or "
+    "outlive send); `telemetry.send()` prints one JSON line and clears the queue. Names are "
+    "`<part>.<quantity>`."
+)
+_UNBOUND: Final = (
+    " (no device id is bound to this board: keep the placeholder exactly as written, for the "
+    "person to replace)"
+)
+#: A device ref that can sit in a C++ string literal as it is: no quote, backslash or blank.
+_PLAIN_REF: Final = re.compile(r"[A-Za-z0-9:._+@=,#-]{1,196}")
 _FENCE: Final = r"^```[^\n`]*\n(.*?)^```[ \t]*$"
+
+
+def telemetry_library(device_ref: str | None) -> str:
+    """The SolusTelemetry API as the model is shown it, constructed with the board's own device
+    id (SOLUSDEV-326 P5): the ref Solus shows for the board, or the placeholder, said as one."""
+    return _TELEMETRY_LIBRARY.format(
+        device_id=device_ref or "<device id>", unbound="" if device_ref else _UNBOUND
+    )
+
+
+def device_ref_of(
+    project_id: uuid.UUID, board: EntityRead, configs: Mapping[uuid.UUID, HardwareConfig]
+) -> str | None:
+    """The device ref the board's bound identity carries. The board's node id is derived from
+    that ref (`topology.endpoint_id`), so a candidate — a bound brain of a robot in reach, or
+    the node's own name, which is the ref until someone renames it — counts only when it derives
+    this very node: no name, ref or model text can claim another device's id."""
+    bound = [
+        brain.identity.device_ref
+        for config in configs.values()
+        for brain in brains_of(config)
+        if brain.identity is not None
+    ]
+    return next(
+        (
+            ref
+            for ref in (*bound, board.name, board.external_ref)
+            if isinstance(ref, str)
+            and _PLAIN_REF.fullmatch(ref)
+            and endpoint_id(project_id, ref) == board.id
+        ),
+        None,
+    )
 
 
 class RecipeArgs(BaseModel):
@@ -151,6 +198,8 @@ class Topology:
     channels: list[dict[str, Any]]
     #: The code files the commands cite: the only files the recipe reads.
     firmware: frozenset[str]
+    #: The board's own device ref (`device_ref_of`); None when no bound identity derives it.
+    device_ref: str | None = None
 
     def counts(self) -> dict[str, int]:
         return {
@@ -288,7 +337,8 @@ class FirmwareRecipe:
                 )
             await self._emit(session, {"card_rows": rows, **topology.counts()})
             await session.commit()
-        return {"path": parsed.path, "content": content, "card_rows": rows, "next": NEXT}
+        following = NEXT if topology.device_ref else f"{NEXT}. {UNBOUND_NEXT}"
+        return {"path": parsed.path, "content": content, "card_rows": rows, "next": following}
 
     async def _topology(self, session: AsyncSession, board_id: uuid.UUID) -> Topology:
         with bind_scope(await resolve_scope(session, self._project_id, self._user_id)):
@@ -300,7 +350,10 @@ class FirmwareRecipe:
         board = next((entity for entity in graph.entities if entity.id == board_id), None)
         if board is None or board.kind != kinds.HARDWARE_BRAIN:
             raise _refuse("board_id names no board in this project.", ToolErrorCode.NOT_FOUND)
-        return read_topology(board, graph, facts)
+        return replace(
+            read_topology(board, graph, facts),
+            device_ref=device_ref_of(self._project_id, board, facts.runtime_configs),
+        )
 
     async def _around(
         self, session: AsyncSession, roots: list[uuid.UUID], *, depth: int
@@ -342,7 +395,7 @@ class FirmwareRecipe:
             "robots": topology.robots,
             "commands": topology.commands,
         }
-        library = {"api": TELEMETRY_LIBRARY, "channels": topology.channels}
+        library = {"api": telemetry_library(topology.device_ref), "channels": topology.channels}
         blocks = "\n".join(
             [
                 prompt.data_block(nonce, "topology", view),

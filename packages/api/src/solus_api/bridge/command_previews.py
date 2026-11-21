@@ -19,11 +19,23 @@ from typing import Any, Final
 
 from solus_api.agent.command_names import is_workspace_relative
 from solus_api.agent.command_policy import Risk, classify
+from solus_api.agent.command_readonly import INFO_ONLY
 from solus_api.agent.preview_refusal import PreviewRefusal
 from solus_api.agent.tools.untrusted import redact_text
 
 #: §10.1: where the server resolved the program. Anything else is "unknown".
-PROGRAM_SCOPES: Final = frozenset({"system", "workspace"})
+#: "user" (SOLUSDEV-326 T22): not project code, but under HOME or writable by the person.
+#: "outside" (T33): an argument resolves outside the linked folder. A card, no badge.
+PROGRAM_SCOPES: Final = frozenset({"system", "user", "workspace", "device", "outside"})
+#: T22: what the card shows for a plan the fork runs isolated (`[program, --version|--help]`).
+ISOLATED_CWD: Final = "an empty private directory (not the linked folder)"
+ISOLATION: Final = (
+    "RUSTUP_TOOLCHAIN, ASDF_*, MISE_*, PYENV_VERSION, NODENV_VERSION, RBENV_VERSION, "
+    "GOENV_VERSION, JENV_VERSION, PLENV_VERSION and VIRTUAL_ENV are unset"
+)
+#: SOLUSDEV-326 T21: the fork saw an argv value resolve to a character or block
+#: device (through any spelling or symlink). The card shows the hardware risk.
+DEVICE_SCOPE: Final = "device"
 #: The fixed Solus capture script (§2.4); the setup file is `$1`, never interpolated.
 CAPTURE_SCRIPT: Final = 'source "$1" >/dev/null 2>&1 </dev/null || exit 97; exec /usr/bin/env -0'
 _CAPTURE_PREFIX: Final = (
@@ -36,10 +48,15 @@ _CAPTURE_PREFIX: Final = (
 )
 #: `sandbox-exec`, `landlock` or `landlock-abi<N>` (the server names the ABI).
 SANDBOX_KIND: Final = re.compile(r"^(?:sandbox-exec|landlock(?:-abi[0-9]{1,2})?)$")
-_LIMITS_CAP: Final = 300
+#: One `sandbox limits` row holds whole limitations up to the gate's 500-character value bound.
+_LIMITS_ROW: Final = 500
+_LIMITS_JOIN: Final = " | "
 _SANDBOX_NOTE: Final = "writes limited to the workspace, temp and tool caches"
 _CHUNK: Final = 400
-#: 40 chunks + at most 9 other rows stays inside the gate's 50-row bound.
+#: The gate's row bound (`agent/confirmations._MAX_PREVIEW_ROWS`). `_fitted` refuses past it.
+_MAX_ROWS: Final = 50
+#: 40 chunks + at most 9 other rows; the `sandbox limits` rows come on top, so the longest
+#: commands under the longest limitation list refuse (`_fitted`) instead of losing a row.
 _JSON_COMMAND_CAP: Final = 16000
 #: The legacy shlex rendering keeps its SOLUSDEV-250 bound (45 chunks + 3 rows).
 _SHELL_COMMAND_CAP: Final = 18000
@@ -66,15 +83,26 @@ class CommandPlan:
     sandbox_kind: str
     sandbox_limits: tuple[str, ...] = ()
     program_scope: str | None = None
+    isolated: bool = False
+    #: §3.1: the server can run this exec confined. Only then may Build trust its scope.
+    confinable: bool = False
 
 
 class PlanRows(list[dict[str, Any]]):
     """Card rows plus the plan's `program_scope` (§10.1), which is not a card
     row: it decides only whether Build may skip the card, never what it shows."""
 
-    def __init__(self, rows: list[dict[str, Any]], *, program_scope: str | None) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        program_scope: str | None,
+        withheld: str | None = None,
+    ) -> None:
         super().__init__(rows)
         self.program_scope = program_scope
+        #: Why the scope was dropped (`not_confinable` | `not_isolated`), for the deferral log.
+        self.withheld = withheld
 
 
 def _refuse(detail: str) -> PreviewRefusal:
@@ -140,6 +168,8 @@ def parse_plan(plan: object) -> CommandPlan:
         kind,
         _strings(sandbox.get("limitations")),
         scope if isinstance(scope, str) and scope in PROGRAM_SCOPES else None,
+        plan.get("isolated") is True,
+        plan.get("confinable") is True,
     )
 
 
@@ -185,12 +215,31 @@ def _chunked(label: str, text: str, cap: int) -> list[dict[str, Any]]:
     return [_row(f"{label} {i + 1}/{len(chunks)}", chunk) for i, chunk in enumerate(chunks)]
 
 
-def _sandbox_row(plan: CommandPlan) -> dict[str, Any]:
-    text = f"{plan.sandbox_kind} — {_SANDBOX_NOTE}"
-    limits = "; ".join(filter(None, (_reason(item) for item in plan.sandbox_limits)))
-    if limits:
-        text += f"; limits: {limits[:_LIMITS_CAP]}"
-    return _row("sandbox", text)
+def _sandbox_rows(plan: CommandPlan) -> list[dict[str, Any]]:
+    """`sandbox`, then every limitation the server reported: whole, in order, none cut. They
+    are packed into as few `sandbox limits` rows as hold them (each is at most 200 characters,
+    `_reason`), so a long list never pushes one off the card."""
+    packed: list[str] = []
+    for item in filter(None, (_reason(item) for item in plan.sandbox_limits)):
+        if packed and len(packed[-1]) + len(_LIMITS_JOIN) + len(item) <= _LIMITS_ROW:
+            packed[-1] += _LIMITS_JOIN + item
+        else:
+            packed.append(item)
+    label = "sandbox limits"
+    return [
+        _row("sandbox", f"{plan.sandbox_kind} — {_SANDBOX_NOTE}"),
+        *(
+            _row(label if len(packed) == 1 else f"{label} {i}/{len(packed)}", text)
+            for i, text in enumerate(packed, 1)
+        ),
+    ]
+
+
+def _fitted(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The gate keeps 50 rows: a card that would lose one is refused, never cut."""
+    if len(rows) > _MAX_ROWS:
+        raise _refuse("The command plan cannot fit the approval card; split the action.")
+    return rows
 
 
 def _profile_text(plan: CommandPlan) -> str:
@@ -232,15 +281,24 @@ def command_rows(raw: object, args: Mapping[str, Any], *, process: bool = False)
                 f"The command is denied: {verdict.reason}. Propose a direct argv instead "
                 "(no shell, no &&, no pipes)."
             )
-    found = set(requested.risks) | ({Risk.PROJECT_SCRIPTS} if _venv_program(plan) else set())
+    # §10.1: only an info-only plan argv is ever isolated, so a wrong `isolated: true` cannot
+    # hide another command's cwd; and an info-only plan the server did not isolate (a code
+    # server older than T22) has no scope Build may trust, so it keeps its card.
+    info_only = len(plan.argv) == 2 and plan.argv[1] in INFO_ONLY
+    isolated = info_only and plan.isolated
+    found = set(requested.risks) | _plan_risks(plan)
     risks = ", ".join(risk.value for risk in Risk if risk in found) or "none flagged"
     rows = [
         _row("program", plan.argv[0]),
         *command,
-        _row("cwd", plan.cwd),
+        *(
+            [_row("cwd", ISOLATED_CWD), _row("isolation", ISOLATION)]
+            if isolated
+            else [_row("cwd", plan.cwd)]
+        ),
         _row("environment", plan.environment or "none"),
         _row("profile", _profile_text(plan)),
-        _sandbox_row(plan),
+        *_sandbox_rows(plan),
         _row("risk", risks),
         *(
             [_row("max runtime", _max_runtime(args)), _row("interactive", _interactive(args))]
@@ -249,7 +307,28 @@ def command_rows(raw: object, args: Mapping[str, Any], *, process: bool = False)
         ),
         _row("plan fingerprint", _fingerprint(plan)),
     ]
-    return PlanRows(rows, program_scope=plan.program_scope)
+    # §3.1: Build auto-runs only what the server can confine. A plan that is not confinable
+    # (macOS, no trusted bubblewrap, a runtime folder, or a server older than the sandbox that
+    # never answers it) has no scope Build may trust, so the command keeps its card.
+    withheld = (
+        "not_confinable"
+        if not plan.confinable
+        else "not_isolated"
+        if not isolated and info_only
+        else None
+    )
+    return PlanRows(
+        _fitted(rows),
+        program_scope=None if withheld else plan.program_scope,
+        withheld=withheld,
+    )
+
+
+def _plan_risks(plan: CommandPlan) -> set[Risk]:
+    """Risks only the server's plan can see: where the program and its arguments
+    resolved on the person's filesystem."""
+    risks = {Risk.PROJECT_SCRIPTS} if _venv_program(plan) else set()
+    return risks | ({Risk.HARDWARE} if plan.program_scope == DEVICE_SCOPE else set())
 
 
 def _venv_program(plan: CommandPlan) -> bool:
@@ -295,24 +374,28 @@ def capture_rows(
     if not (isinstance(name, str) and _PROFILE_NAME.fullmatch(name)):
         raise _refuse("The profile name is invalid.")
     extends = args.get("extends")
-    return [
-        _row("profile", f"{name} (replaces existing)" if name in existing else name),
-        _row("setup file", plan.argv[-1]),
-        _row("extends", extends if isinstance(extends, str) and extends else "none"),
-        *_chunked("command", json.dumps(list(plan.argv)), _JSON_COMMAND_CAP),
-        _sandbox_row(plan),
-        _row("risk", _capture_risk(args.get("setup_file"), plan.argv[-1])),
-        _row("plan fingerprint", _fingerprint(plan, name)),
-    ]
+    return _fitted(
+        [
+            _row("profile", f"{name} (replaces existing)" if name in existing else name),
+            _row("setup file", plan.argv[-1]),
+            _row("extends", extends if isinstance(extends, str) and extends else "none"),
+            *_chunked("command", json.dumps(list(plan.argv)), _JSON_COMMAND_CAP),
+            *_sandbox_rows(plan),
+            _row("risk", _capture_risk(args.get("setup_file"), plan.argv[-1])),
+            _row("plan fingerprint", _fingerprint(plan, name)),
+        ]
+    )
 
 
 def legacy_rows(raw: object) -> list[dict[str, Any]]:
     """`create_environment`/`install`/`run`/`test`: the SOLUSDEV-250 rows plus
     the sandbox and the §5.2 fingerprint."""
     plan = parse_plan(raw)
-    return [
-        *_chunked("command", shlex.join(plan.argv), _SHELL_COMMAND_CAP),
-        _row("cwd", plan.cwd),
-        _sandbox_row(plan),
-        _row("plan fingerprint", _fingerprint(plan)),
-    ]
+    return _fitted(
+        [
+            *_chunked("command", shlex.join(plan.argv), _SHELL_COMMAND_CAP),
+            _row("cwd", plan.cwd),
+            *_sandbox_rows(plan),
+            _row("plan fingerprint", _fingerprint(plan)),
+        ]
+    )

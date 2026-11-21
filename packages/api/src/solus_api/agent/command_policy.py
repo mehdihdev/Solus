@@ -64,14 +64,16 @@ WRAPPERS: Final = frozenset(
     }
 )
 ELEVATION: Final = frozenset(
-    {"sudo", "su", "doas", "pkexec", "runuser", "chroot", "unshare", "nsenter"}
+    {"sudo", "su", "doas", "pkexec", "runuser", "chroot", "unshare", "nsenter", "run0"}
 )
-#: Programs SOL never runs through `code.exec`: git has dedicated, previewed tools.
-DENIED_PROGRAMS: Final = frozenset({"git"})
+#: Programs SOL never runs through `code.exec`: git has dedicated, previewed tools; robot
+#: computers are reached through the hardware host tools (ssh, scp, sftp and ssh-* helpers).
+DENIED_PROGRAMS: Final = frozenset({"git", "ssh", "scp", "sftp"})
 _GIT_MESSAGE: Final = (
     "git is not run through code.exec; use code.git_status, code.git_log, code.git_diff, "
     "code.git_commit or code.git_push"
 )
+_SSH_MESSAGE: Final = "ssh — Solus reaches robot computers through the hardware host tools"
 
 #: §10.2: the only shells that may run, and only as `[bash|sh, <script>, *args]`.
 SCRIPT_SHELLS: Final = frozenset({"bash", "sh"})
@@ -132,8 +134,9 @@ def _denial(program: str, args: Sequence[str], *, exact: bool) -> str | None:
         return f"{base} runs another program"
     if name_match(base, ELEVATION, exact=exact) is not None:
         return f"{base} elevates privileges"
-    if name_match(base, DENIED_PROGRAMS, exact=exact) is not None:
-        return _GIT_MESSAGE
+    denied = name_match(base, DENIED_PROGRAMS, exact=exact)
+    if denied is not None:
+        return _GIT_MESSAGE if denied == "git" else _SSH_MESSAGE
     interpreter = _interpreter(base, exact=exact)
     if interpreter is not None and interpreter in GRAMMARS:
         reason = interpreter_denial(interpreter, args)

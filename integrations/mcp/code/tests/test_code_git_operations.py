@@ -280,11 +280,16 @@ async def test_actual_mcp_commit_readback_failure_remains_uncertain_in_history(
     command(repo, "add", "a.txt")
     state = git.git_status(repo)
     original_run = git.Repository.run
+    moved: list[str] = []
 
     def fail_readback(self: object, args: list[str], **kwargs: object) -> bytes:
-        if args[0] == "cat-file":
+        # The read of HEAD that follows the branch update: the commit is in, unconfirmed.
+        if moved and args[0] == "rev-parse":
             raise git.GitOperationError("git_failed")
-        return cast(bytes, original_run(self, args, **kwargs))
+        output = cast(bytes, original_run(self, args, **kwargs))
+        if args[0] == "update-ref":
+            moved.append(args[0])
+        return output
 
     monkeypatch.setattr(git.Repository, "run", fail_readback)
     monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(repo))

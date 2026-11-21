@@ -1,12 +1,17 @@
 """Unit tests for the shared untrusted-input gates (extracted from mcp_tool)."""
 
+import re
+
 import pytest
+from solus_api.agent.thinking import ThinkingRelay
+from solus_api.agent.tools import untrusted
 from solus_api.agent.tools.untrusted import (
     REDACTED,
     SAFE_REMOTE_NAME,
     SCHEMA_BYTES_CAP,
     UNTRUSTED_TEXT_CAP,
     contains_ref,
+    pending_secret_start,
     redact_text,
     redact_value,
     schema_oversized,
@@ -232,3 +237,521 @@ def test_ordinary_accented_text_is_left_alone() -> None:
         "the e" + chr(0x301) + "lan of AKIA-free prose",
     ):
         assert redact_text(text) == text and redact_value(text) == text
+
+
+# --- SOLUSDEV-326 P6-T8 review: secret shapes the redactor missed ------------------------------
+
+_PEM_BODY = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ('{"password": "hunter2", "user": "pi"}', "hunter2"),
+        ("{'api_key': 'k1x9Q', 'n': 1}", "k1x9Q"),
+        ('network={\n  ssid="lab"\n  psk="Abc12345!"\n}', "Abc12345!"),
+        ("pass: hunter2", "hunter2"),
+        ("passphrase=correct-horse", "correct-horse"),
+        ("curl -u admin:s3cr3tpw https://h.example/x", "s3cr3tpw"),
+        ("curl --user=admin:s3cr3tpw https://h.example/x", "s3cr3tpw"),
+        ("url = https://bob:hunter2@gitlab.example/r.git", "hunter2"),
+        (
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n" + _PEM_BODY + "\nAAAA\n"
+            "-----END OPENSSH PRIVATE KEY-----\n",
+            _PEM_BODY,
+        ),
+        (
+            '{"k": "-----BEGIN RSA PRIVATE KEY-----\\n'
+            + _PEM_BODY
+            + '\\n-----END RSA PRIVATE KEY-----\\n"}',
+            _PEM_BODY,
+        ),
+        ("-----BEGIN EC PRIVATE KEY-----\n" + _PEM_BODY + "\n(truncated", _PEM_BODY),
+    ],
+)
+def test_secret_shapes_found_in_robot_files_are_masked(text: str, secret: str) -> None:
+    assert secret not in redact_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The pass rate is 99% and two tests passes: 3",
+        "bypass=1 and upskill=2 stay",
+        "see the password reset docs at https://h.example/docs",
+        "clone ssh://git@host.example/o/r.git or https://user@host.example/r",
+        "curl -u admin https://h.example/x",
+    ],
+)
+def test_ordinary_text_near_those_shapes_is_left_alone(text: str) -> None:
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize("size", [300, 5000])
+def test_a_long_secret_is_masked_whole_however_long(size: int) -> None:
+    """Automated review 2026-11-20: a length cap on the secret part let a long one through."""
+    secret = "Zq9" * (size // 3)
+    for text in (
+        f"url = https://u:{secret}@h.example/r.git",
+        f"curl -u admin:{secret} https://h/x",
+    ):
+        masked = redact_text(text)
+        assert secret[:40] not in masked and secret[-40:] not in masked
+
+
+def test_secret_assignments_stay_linear_and_keep_their_coverage() -> None:
+    """P6-T8 review: a run of label words (`tokentoken...`) made the assignment rule quadratic.
+    Uncapped and linear now, and every key that carries a label anywhere still masks."""
+    import time
+
+    for body in ("token" * 52429, "password" * 32768, "a_token-" * 32768, "pass " * 52429):
+        start = time.monotonic()
+        redact_text(body)
+        assert time.monotonic() - start < 1.0
+    long_key = "token_for_the_production_database_on_the_rover_in_the_robotics_lab_basement"
+    for text, secret in (
+        ("mytoken=abc123xyz", "abc123xyz"),
+        ("export GITHUB_TOKEN=ghx9q2", "ghx9q2"),
+        ('{"password": "hunter2"}', "hunter2"),
+        (f"{long_key} = s3cr3tvalue", "s3cr3tvalue"),
+        ("db.password: hunter2", "hunter2"),
+    ):
+        assert secret not in redact_text(text), text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ('{"a":"1","password":"hunter2"}', "hunter2"),
+        ("a=1&token=abc123xyz", "abc123xyz"),
+        ("x=1,password=s3cr3t", "s3cr3t"),
+        ("name: robot secret_key: k3y9", "k3y9"),
+        ('cfg={"user":"pi","api_key":"k1x9Q"}', "k1x9Q"),
+    ],
+)
+def test_a_secret_inside_another_keys_value_is_still_masked(text: str, secret: str) -> None:
+    """Automated review 2026-11-20: a non-secret key's value must not hide the secret after it."""
+    assert secret not in redact_text(text)
+
+
+def test_the_new_rules_stay_linear_on_long_hostile_lines() -> None:
+    import time
+
+    pem = "-----BEGIN RSA PRIVATE KEY-----"
+    for text in ("a" * 524288, "a:" * 262144, "x://" + "a" * 524288, pem + "A" * 524288):
+        start = time.monotonic()
+        redact_text(text)
+        assert time.monotonic() - start < 2.0
+
+
+_FILTER_SETTINGS = [
+    "low_pass: 20",
+    "high_pass_hz=0.5",
+    "low_pass_cutoff: 20.0",
+    "low_pass_filter_coeff: 2.0",
+    "pass_through: true",
+    "first_pass: false",
+    "pass_count: 3",
+    "band_pass = 3.5",
+    "LOW_PASS_HZ=30",
+    "LOW_PASS_HZ=1e-3,",
+    "by-pass: 1",
+    "notch_pass: 2",
+    "all_pass: -4",
+    "second_pass: On;",
+    "multi_pass: 'yes'",
+    '"low_pass": 12',
+    '"low_pass": "12"',
+    "'single_pass': NO",
+    "two_pass:\n  7",
+    "--ros-args -p low_pass_cutoff:=20.0",
+    "-DENABLE_LOW_PASS=ON",
+    "last_pass=+.5",
+    "wifi_low_pass: 5",
+    "low_pass_filter_order: 4",
+    "high_pass_freq=0.5",
+    "band_pass_width: 3",
+    "first_pass_enabled: true",
+    "notch_pass_gain: -3.5",
+]
+
+
+@pytest.mark.parametrize("text", _FILTER_SETTINGS)
+def test_a_filter_setting_with_a_numeric_or_boolean_value_stays_visible(text: str) -> None:
+    """Phase review (transport #1): the ONE exception to the fail-closed `pass` label."""
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("low_pass: hunter2", "hunter2"),
+        ("first_pass: s3cret", "s3cret"),
+        ("pass_through: abc123", "abc123"),
+        ("low_pass_filter: butterworth", "butterworth"),  # known over-masking
+        ("low_pass: 2x0", "2x0"),
+        ("low_pass: 20.0.1", "20.0.1"),
+        ("low_pass: truely", "truely"),
+        ("low_pass: 123456789012:abc", "abc"),
+        ("low_pass=-p", "-p"),
+        ("-p low_pass:=hunter2", "hunter2"),
+        ("pass_through_password: 5", "5"),
+        ("low_pass_token=5", "5"),
+        ("low_pass_pass: 5", "5"),
+        ("pass_through: 5\nlow_pass_x_pass: 6", "6"),
+        ("pass: 5", "5"),
+        ("db_pass_count_pass: 5", "5"),
+        ("pass_word: 5", "5"),
+        ("pass_count_password: 5", "5"),
+        ("low_pass: ${SECRET}", "${SECRET}"),
+        ("low_pass: 20.0}", "20.0}"),
+        ("FIRST_PASS_CODE=482913", "482913"),
+        ("SINGLE_PASS_WORD=839201", "839201"),
+        ("ALL_PASS_PIN=4821", "4821"),
+        ("BY_PASS_KEY=1234", "1234"),
+        ("low_pass_phrase: 5", "5"),
+        ("two_pass_hash=5", "5"),
+        ("by_pass_enc: 5", "5"),
+        ("by_pass_b64: 5", "5"),
+        ("by_pass_wd: 5", "5"),
+        ("first_pass_secret: 5", "5"),
+        ("first_pass_pwd: 1234", "1234"),
+        ("low_pass_otp=123456", "123456"),
+        ("all_pass_num: 42", "42"),
+        ("low_pass_key: 5", "5"),
+        ("by_pass_pass: 1", "1"),
+        ("low_pass_user_pin: 5", "5"),
+        ("first_pass1: 5", "5"),
+        ("two_pass_filter_pwd=7", "7"),
+        ("pass_through_pwd: 5", "5"),
+    ],
+)
+def test_a_filter_key_with_any_other_value_is_still_masked(text: str, secret: str) -> None:
+    assert secret not in redact_text(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("pass: hunter2", "hunter2"),
+        ("PASS=hunter2", "hunter2"),
+        ("db_pass = hunter2", "hunter2"),
+        ("SMTP-PASS: hunter2", "hunter2"),
+        ('{"pass": "hunter2"}', "hunter2"),
+        ("'db_pass': 'hunter2'", "hunter2"),
+        ("wifi_passphrase=hunter2", "hunter2"),
+        ("passphrase: hunter2", "hunter2"),
+        ("psk=hunter2", "hunter2"),
+        ("low_pass_password: hunter2", "hunter2"),
+        ("pass_word: hunter2", "hunter2"),
+        ("pass_phrase: hunter2", "hunter2"),
+        ("pass_key: hunter2", "hunter2"),
+        ("pass_code=hunter2", "hunter2"),
+        ("pass_hash: hunter2", "hunter2"),
+        ("pass_enc: hunter2", "hunter2"),
+        ("ROOT_PASS_B64=aHVudGVyMg==", "aHVudGVyMg=="),
+        ("pass1: hunter2", "hunter2"),
+        ("pass2: hunter2", "hunter2"),
+        ("wifi_pass2=hunter2", "hunter2"),
+        ("pass_2: hunter2", "hunter2"),
+        ("pass_1:=hunter2", "hunter2"),
+        ("DB_PASS_1=hunter2", "hunter2"),
+        ("SMTP_PASS_2: hunter2", "hunter2"),
+        ("MQTT_PASS_2=hunter2", "hunter2"),
+        ("pass1:\n  hunter2", "hunter2"),
+        ('{"PASS": "hunter2"}', "hunter2"),
+        ("'PASS': 'hunter2'", "hunter2"),
+        ("PASS : hunter2", "hunter2"),
+        ("PASS:hunter2", "hunter2"),
+        ("environment:\n  PASS: hunter2", "hunter2"),
+        ("--- PASS: hunter2 (0.00s)", "hunter2"),
+        ("SSHPASS=hunter2", "hunter2"),
+        ("export SSHPASS=hunter2", "hunter2"),
+        ("MYSQL_PWD=hunter2", "hunter2"),
+        ("password := hunter2", "hunter2"),
+        ("pass := hunter2", "hunter2"),
+        ("pass:=hunter2", "hunter2"),
+        ("password: |\n  hunter2", "hunter2"),
+        ("pass: >-\n  hunter2\n  more2", "more2"),
+        ("a:\n  password: |+\n    hunter2\n\n    blank3\nnext: 1", "blank3"),
+    ],
+)
+def test_bare_pass_in_a_key_is_a_secret_label_as_at_9b9c31da(text: str, secret: str) -> None:
+    assert secret not in redact_text(text)
+
+
+@pytest.mark.parametrize("text", ["PASS: test_motor_limits", "--- PASS: TestX (0.00s)"])
+def test_test_runner_result_lines_are_masked_a_known_over_masking(text: str) -> None:
+    assert redact_text(text) != text
+
+
+# The `9b9c31da` rule for bare `pass`, copied as the oracle for the differential test below.
+_OLD_LABEL = re.compile(
+    r"(?:token|secret|passw(?:or)?d|api[_-]?key|authorization|cookie|private[_-]?key|credential"
+    r"|(?<![A-Za-z])psk|(?<![A-Za-z])pass(?:phrase)?(?![A-Za-z]))",
+    re.IGNORECASE,
+)
+_CORPUS = [
+    *[(t, True) for t in _FILTER_SETTINGS],
+    ("pass: hunter2", False),
+    ("db_pass_1=hunter2", False),
+    ("pass_word: x", False),
+    ("PASS: name", False),
+    ("low_pass: hunter2", False),
+    ("pass_through: abc", False),
+    ("low_pass_filter: butterworth", False),
+    ("rate: 5\nname: robot\ntoken: abc", False),
+    ("password=x", False),
+    ("a=1&low_pass=3&pass=4", False),
+]
+
+
+@pytest.mark.parametrize(("text", "exempt"), _CORPUS)
+def test_only_the_exempt_filter_settings_differ_from_the_9b9c31da_rule(
+    monkeypatch: pytest.MonkeyPatch, text: str, exempt: bool
+) -> None:
+    new = redact_text(text)
+    with monkeypatch.context() as patch:
+        patch.setattr(untrusted, "_key_has_secret_label", lambda key: bool(_OLD_LABEL.search(key)))
+        patch.setattr(untrusted, "_is_filter_setting", lambda key, value: False)
+        old = redact_text(text)
+    assert (new != old) is (exempt and old != text)
+    if exempt:
+        assert new == text
+
+
+def test_a_filter_key_waits_for_its_value_in_the_stream() -> None:
+    """Streaming hold (fail closed): any `pass` label is held until the value arrives."""
+    for key, value in (
+        ("low_pass_cutoff: ", "20.0"),
+        ("wifi_pass2=", "hunter2"),
+        ("pass_through: ", "abc"),
+    ):
+        relay = ThinkingRelay()
+        first = relay.feed("Reading the robot's settings from the file now, it says " + key)
+        shown = "".join(e.data["text"] for e in first)
+        assert key.strip() not in shown
+        rest = "".join(e.data["text"] for e in relay.feed(value + "\n") + relay.flush())
+        whole = shown + rest
+        assert (value in whole) is (value == "20.0")
+
+
+def test_one_exempt_value_does_not_unmask_a_later_pass_key() -> None:
+    assert redact_text("pass_count: 3 and pass: x") == "pass_count: 3 and pass: [REDACTED]"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "low_pass_cutoff:",
+        "wifi_pass2 =",
+        "PASS:",
+        "pass_through: ",
+        "DB_PASS_1=",
+        "password :=",
+        "pass:= ",
+        "the token = ",
+        "authorization: Bearer ",
+        'password="abc. def',
+        "password: abc",
+        "password: |\n  a\n",
+        "password: |",
+        "password: >-\n  a\n\n",
+        "mysql -uroot \\\n",
+        "mysql -uroot \\",
+        "a \\\n  b \\\r\n",
+    ],
+)
+def test_text_ending_inside_a_secret_value_is_pending(text: str) -> None:
+    assert pending_secret_start(text) is not None, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hello there.\n",
+        "password: abc \n",
+        'password="abc def" and so on. ',
+        "password: |\n  a\nnext: 1\n",
+        "  password: >\n    a\n  next: 1",
+        "mysql -uroot db\n",
+        "a \\\n\n",
+        "a = 1. ",
+    ],
+)
+def test_text_that_is_whole_is_not_pending(text: str) -> None:
+    assert pending_secret_start(text) is None, text
+
+
+def test_pending_reports_where_the_value_begins() -> None:
+    text = "see\nthe db:\n  password: |\n    a\n"
+    pending = pending_secret_start(text)
+    assert pending is not None and text[pending.start :].startswith("password")
+    assert text[: pending.value].endswith("password: ") and pending.kind == "block"
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("sshpass -p secretx ssh h", "secretx"),
+        ("sshpass -psecretx ssh h", "secretx"),
+        ("sshpass -v -p secretx ssh h", "secretx"),
+        ("sshpass -vp secretx ssh h", "secretx"),
+        ("sshpass -vpsecretx ssh h", "secretx"),
+        ("sshpass -P assword -p secretx ssh h", "secretx"),
+        ("sshpass -Password -p secretx ssh h", "secretx"),
+        ("sshpass -f /tmp/f -p secretx ssh h", "secretx"),
+        ("sshpass -d 3 -vp secretx ssh h", "secretx"),
+        ("sshpass -ep secretx ssh h", "secretx"),
+        ("sudo sshpass -p secretx scp a b:", "secretx"),
+        ("sshpass -p sshpass -p secretx ssh h", "secretx"),
+        ("sshpass -v \\\n  -p secretx ssh h", "secretx"),
+        ("sshpass -p \\\n  secretx ssh h", "secretx"),
+        ("sshpass '-p' secretx ssh h", "secretx"),
+        ("sshpass -v '-psecretx' ssh h", "secretx"),
+        ('sshpass -p "secret x2" ssh h', "x2"),
+    ],
+)
+def test_sshpass_masks_p_among_its_own_options(text: str, secret: str) -> None:
+    assert secret not in redact_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "sshpass -e ssh -p 2222 pi@robot",
+        "sshpass -v ssh -p 2222 pi@robot",
+        "sshpass -f /tmp/pw ssh -p 2222 pi@robot",
+        "sshpass -P assword -e ssh pi@robot",
+        "sshpass -d 3 ssh pi@robot",
+        "sshpass --help",
+    ],
+)
+def test_sshpass_leaves_the_wrapped_commands_own_options_alone(text: str) -> None:
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("mysql -p1234:5678", "1234:5678"),
+        ("mysql -u root -p3306:3306 db", "3306:3306"),
+        ("sudo mysqldump -uroot -phunter2 db", "hunter2"),
+        ("exec mariadb -phunter2", "hunter2"),
+        ("/usr/bin/mysql -phunter2", "hunter2"),
+        ("cd /x; mysql -phunter2", "hunter2"),
+        ("cat a | mysql -phunter2", "hunter2"),
+        ("a && mysqldump -phunter2 db", "hunter2"),
+        ("(mysql -phunter2)", "hunter2"),
+        ("echo hi\nmysql -phunter2", "hunter2"),
+        ("docker exec db mysql -uroot -pS3cret", "S3cret"),
+        ("docker exec db mysql -phunter2", "hunter2"),
+        ("docker exec -it db mysql -uroot -phunter2", "hunter2"),
+        ("docker exec db mysql -p3306:3306", "3306:3306"),
+        ("kubectl exec pod -- mysql -phunter2", "hunter2"),
+        ("kubectl exec x -- run mysql -p3306:3306", "3306:3306"),
+        ("sudo -u app mysql -phunter2", "hunter2"),
+        ("env X=1 mysql -phunter2", "hunter2"),
+        ("time mysql -phunter2", "hunter2"),
+        ("nohup mysql -phunter2", "hunter2"),
+        ("watch mysql -phunter2", "hunter2"),
+        ("xargs mysql -phunter2", "hunter2"),
+        ('bash -c "mysql -phunter2"', "hunter2"),
+        ("`mysql -phunter2`", "hunter2"),
+        ("ssh h mysql -phunter2", "hunter2"),
+        ("ssh h 'mysql -phunter2'", "hunter2"),
+        ("MYSQL=1 mysql -phunter2", "hunter2"),
+        ("mysql -uroot -pone -ptwo99", "two99"),
+        ("docker run mysql -phunter2", "hunter2"),
+        ("docker run -d mysql -p3306:3306x", "3306:3306x"),
+        ("docker exec x mysql -p3306:3306 run", "3306:3306"),
+    ],
+)
+def test_an_attached_p_after_mysql_is_masked_wherever_it_stands(text: str, secret: str) -> None:
+    assert secret not in redact_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "docker run --name mysql -p3306:3306 mysql:8",
+        "docker run -d --name mysql -p3306:3306 mysql:8",
+        "docker run --name mysql -p 3306:3306 mysql:8",
+        "podman run --name mariadb -p3306:3306 mariadb",
+        "podman create --name mariadb -p3306:3306 mariadb",
+        "podman create --name mysql -p 127.0.0.1:3306:3306/tcp mysql",
+        "docker run --name mysql -p127:3306:3306/tcp mysql:8",
+    ],
+)
+def test_a_container_named_mysql_with_a_port_mapping_is_left_alone(text: str) -> None:
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("curl -uadmin:hunter2x https://h/x", "hunter2x"),
+        ("curl --user=admin:hunter2x https://h/x", "hunter2x"),
+        ("sshpass -p hunter2x ssh pi@robot", "hunter2x"),
+        ("sshpass -phunter2x ssh pi@robot", "hunter2x"),
+        ("mysql -u root -phunter2x db", "hunter2x"),
+        ("mysqldump -phunter2x db", "hunter2x"),
+        ("mariadb -phunter2x", "hunter2x"),
+        ("https://user:pa@ss@host/x", "ss@"),
+        ("https://user:pa@ss@host/x", "pa@"),
+        ("url = https://u:p@a@b@host/r.git", "p@a"),
+    ],
+)
+def test_credential_bypass_shapes_are_masked(text: str, secret: str) -> None:
+    assert secret not in redact_text(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "mysql -u root db",
+        "ssh -p 2222 pi@robot",
+        "scp -P 22 a b",
+        "curl -u admin https://h/x",
+        "https://h.example/a@b",
+        "https://user@host.example/r",
+    ],
+)
+def test_ordinary_commands_near_the_bypass_shapes_are_left_alone(text: str) -> None:
+    assert redact_text(text) == text
+
+
+def test_the_bypass_rules_stay_linear_on_crafted_input() -> None:
+    import time
+
+    for text in (
+        "curl -u" + "a" * 200_000,
+        "curl -u" + "a:" * 100_000,
+        "sshpass -p" + " " * 200_000,
+        "mysql -p" + "a" * 200_000,
+        "x://u:" + "@" * 200_000,
+        "x://u:" + "a@" * 100_000,
+        "-u " * 70_000,
+        "low_pass:" + "1" * 200_000,
+        "pass_" * 40_000 + ":",
+        "low_pass: 1 " * 18_000,
+        "low_pass:" * 22_000,
+        "pass:1 " * 30_000,
+        "sshpass -" + "v" * 200_000,
+        "sshpass " + "-v " * 70_000,
+        "sshpass -p " * 18_000,
+        "sudo mysql " * 18_000,
+        "mysql " + "-x " * 70_000,
+        ";" * 200_000 + "mysql",
+        "sshpass -f " * 18_000,
+        "sshpass -d " * 18_000,
+        "sshpass -P " * 18_000,
+        "sshpass" + " --x-sshpass" * 18_000,
+        "mysql" + " -p1:1" * 40_000,
+        "docker run mysql" + " -p1:1" * 40_000,
+        "pass: |\n" * 20_000,
+    ):
+        start = time.monotonic()
+        redact_text(text)
+        pending_secret_start(text)
+        assert time.monotonic() - start < 1.0

@@ -66,6 +66,25 @@ describe('ProjectMenu', () => {
     expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull()
   })
 
+  it('edits the project’s ROS 2 settings: prefilled from the project, only the change saved', async () => {
+    const a = actions(true)
+    vi.mocked(a.editProject).mockResolvedValue(true)
+    const project: Project = {
+      ...PROJECT,
+      settings: { ros_domain_id: 42, ros_middleware: 'rmw_zenoh_cpp' }
+    }
+    render(<ProjectMenu project={project} canDelete actions={a} onActionFailed={vi.fn()} />)
+    await openMenu()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Edit details' }))
+    expect(screen.getByLabelText('Middleware')).toHaveValue('rmw_zenoh_cpp')
+    const domain = screen.getByLabelText('Domain ID')
+    expect(domain).toHaveValue('42')
+    await userEvent.clear(domain)
+    await userEvent.type(domain, '7')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(a.editProject).toHaveBeenCalledWith('p1', 'Rover MK2', '', { ros_domain_id: 7 })
+  })
+
   it('renders the menu outside the clipping table, at a fixed position', async () => {
     const { container } = render(
       <div style={{ overflowX: 'auto' }}>

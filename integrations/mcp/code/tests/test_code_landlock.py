@@ -69,11 +69,36 @@ def test_rights_bits_match_the_kernel_uapi() -> None:
 
 @pytest.mark.parametrize(
     ("abi", "extra"),
-    [(1, 0), (2, 1 << 13), (3, (1 << 13) | (1 << 14)), (6, (1 << 13) | (1 << 14))],
+    [
+        (1, 0),
+        (2, 1 << 13),
+        (3, (1 << 13) | (1 << 14)),
+        (4, (1 << 13) | (1 << 14)),
+        (5, (1 << 13) | (1 << 14) | (1 << 15)),
+        (8, (1 << 13) | (1 << 14) | (1 << 15)),
+    ],
 )
 def test_handled_write_rights_follow_the_best_abi(abi: int, extra: int) -> None:
+    """From ABI 5 the device-ioctl right is handled too (SOLUSDEV-326 P5-T5b)."""
+    assert landlock.IOCTL_DEV == 1 << 15
     assert landlock.handled_access(abi) == WRITE_V1 | extra
     assert not landlock.handled_access(abi) & (1 << 0 | 1 << 2 | 1 << 3)  # exec/read stay open
+
+
+@pytest.mark.parametrize("abi", [5, 6, 8])
+def test_no_grant_carries_the_device_ioctl_right(tmp_path: Path, abi: int) -> None:
+    """Handled and never granted: no path, a directory's subtree included, gives a
+    device opened after restriction its ioctls back."""
+    fake = FakeSyscalls(abi=abi)
+    directory = tmp_path / "ws"
+    directory.mkdir()
+    device = tmp_path / "null"
+    device.write_text("")
+    landlock.Landlock(fake).restrict([str(directory), str(device)])
+    handled = landlock.handled_access(abi)
+    assert fake.calls[1][:2] == ("create", handled) and handled & landlock.IOCTL_DEV
+    assert fake.calls[2] == ("add", 77, handled & ~landlock.IOCTL_DEV)
+    assert fake.calls[3] == ("add", 77, landlock.WRITE_FILE | landlock.TRUNCATE)
 
 
 def test_restrict_grants_directories_and_files_then_restricts(tmp_path: Path) -> None:
@@ -394,3 +419,161 @@ def test_standard_streams_reach_the_program_untouched(tmp_path: Path) -> None:
     )
     writer.join()
     assert code == 0 and seen == [streams]
+
+
+# --- the session keyring (§3.1: confined runs only) ------------------------------------
+
+KEYRING = "--new-session-keyring"
+
+
+def _main_with_keyring(argv: list[str], detach: Any) -> tuple[int, list[object]]:
+    execs: list[object] = []
+    code = landlock.main(
+        argv,
+        landlock=landlock.Landlock(FakeSyscalls()),
+        execve=lambda *args: execs.append(args),
+        detach=detach,
+        seccomp=lambda: None,
+    )
+    return code, execs
+
+
+def test_the_keyring_flag_leaves_the_session_keyring_before_the_exec() -> None:
+    order: list[str] = []
+    code = landlock.main(
+        [KEYRING, *HOME_ARGS, "--", "/bin/true"],
+        landlock=landlock.Landlock(FakeSyscalls()),
+        execve=lambda *_args: order.append("exec"),
+        detach=lambda: order.append("detach"),
+        seccomp=lambda: None,
+    )
+    assert code == 0 and order == ["detach", "exec"]
+
+
+def test_without_the_flag_the_session_keyring_is_kept() -> None:
+    """An approved run (`sandbox.wrap`) never carries the flag and runs as before."""
+    detached: list[str] = []
+    code, execs = _main_with_keyring([*HOME_ARGS, "--", "/bin/true"], lambda: detached.append("x"))
+    assert code == 0 and len(execs) == 1 and detached == []
+
+
+def test_a_keyring_that_cannot_be_left_refuses_the_exec() -> None:
+    def failing() -> None:
+        raise OSError(38, "Function not implemented")
+
+    code, execs = _main_with_keyring([KEYRING, *HOME_ARGS, "--", "/bin/true"], failing)
+    assert code == landlock.EXIT_REFUSED and execs == []
+
+
+def test_the_keyring_flag_is_first_or_a_usage_error() -> None:
+    code, execs = _main_with_keyring([*HOME_ARGS, KEYRING, "--", "/bin/true"], lambda: None)
+    assert code == landlock.EXIT_USAGE and execs == []
+
+
+def test_leaving_the_keyring_is_refused_on_an_unknown_machine() -> None:
+    """keyctl has no generic syscall number: an unknown machine fails closed."""
+    with pytest.raises(OSError, match="keyctl"):
+        landlock.new_session_keyring("riscv64")
+
+
+# --- the status pipe (SOLUSDEV-326 F7) -----------------------------------------------
+
+
+def _drain(read: int) -> bytes:
+    try:
+        return os.read(read, 16)
+    except BlockingIOError:
+        return b""
+
+
+def _with_status(execve: Any) -> tuple[int, bytes, bool]:
+    """(exit code, what the pipe holds, whether the descriptor was made non-inheritable)."""
+    read, write = os.pipe()
+    os.set_blocking(read, False)
+    os.set_inheritable(write, True)
+    try:
+        code = landlock.main(
+            [KEYRING, "--status-fd", str(write), *HOME_ARGS, "--", "/bin/true"],
+            landlock=landlock.Landlock(FakeSyscalls()),
+            execve=execve,
+            detach=lambda: None,
+            seccomp=lambda: None,
+        )
+        return code, _drain(read), os.get_inheritable(write)
+    finally:
+        os.close(read)
+        os.close(write)
+
+
+def test_the_status_pipe_gets_one_marker_just_before_the_exec() -> None:
+    seen: list[bytes] = []
+
+    def execve(*_args: object) -> None:
+        seen.append(b"at exec")
+
+    code, written, inheritable = _with_status(execve)
+    assert code == 0 and seen == [b"at exec"] and written == b"x" and inheritable is False
+
+
+def test_the_marker_is_already_in_the_pipe_when_execve_is_called() -> None:
+    read, write = os.pipe()
+    os.set_blocking(read, False)
+    seen: list[bytes] = []
+
+    def execve(*_args: object) -> None:
+        seen.append(os.read(read, 8))
+
+    try:
+        landlock.main(
+            [KEYRING, "--status-fd", str(write), *HOME_ARGS, "--", "/bin/true"],
+            landlock=landlock.Landlock(FakeSyscalls()),
+            execve=execve,
+            detach=lambda: None,
+            seccomp=lambda: None,
+        )
+    finally:
+        os.close(read)
+        os.close(write)
+    assert seen == [b"x"]
+
+
+def test_a_non_oserror_from_the_exec_also_marks_not_started() -> None:
+    def execve(*_args: object) -> None:
+        raise ValueError("embedded null byte")
+
+    code, written, _ = _with_status(execve)
+    assert code == landlock.EXIT_NOT_EXECUTED and written == b"xn"
+
+
+def test_a_failed_exec_adds_a_second_marker() -> None:
+    def execve(*_args: object) -> None:
+        raise FileNotFoundError(2, "No such file")
+
+    code, written, _ = _with_status(execve)
+    assert code == landlock.EXIT_NOT_EXECUTED and written == b"xn"
+
+
+def test_a_refusal_before_the_exec_writes_no_marker() -> None:
+    read, write = os.pipe()
+    os.set_blocking(read, False)
+    try:
+        code = landlock.main(
+            [KEYRING, "--status-fd", str(write), *HOME_ARGS, "--", "/bin/true"],
+            landlock=landlock.Landlock(FakeSyscalls()),
+            execve=lambda *_a: None,
+            detach=lambda: (_ for _ in ()).throw(OSError(38, "nope")),
+            seccomp=lambda: None,
+        )
+        assert code == landlock.EXIT_REFUSED and _drain(read) == b""
+    finally:
+        os.close(read)
+
+
+@pytest.mark.parametrize("value", ["x", "2", "-1", ""])
+def test_a_bad_status_fd_is_a_usage_error(value: str) -> None:
+    code = landlock.main(
+        [KEYRING, "--status-fd", value, *HOME_ARGS, "--", "/bin/true"],
+        landlock=landlock.Landlock(FakeSyscalls()),
+        execve=lambda *_a: None,
+    )
+    assert code == landlock.EXIT_USAGE

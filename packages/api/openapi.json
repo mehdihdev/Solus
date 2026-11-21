@@ -4116,6 +4116,66 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/code-environment/check-versions": {
+      "post": {
+        "summary": "Check Code Environment Versions",
+        "description": "The person's own \"Check versions\" button: the only sender of `check_versions`.",
+        "operationId": "check_code_environment_versions_api_v1_projects__project_id__code_environment_check_versions_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "machine_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 32,
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Machine Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Check Code Environment Versions Api V1 Projects  Project Id  Code Environment Check Versions Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects/{project_id}/code-environment": {
       "get": {
         "summary": "Get Code Environment",
@@ -17051,6 +17111,44 @@
         "title": "DeviceNotice",
         "description": "`MessageCreate.notice`: something was plugged in. The server checks the device is on the\ncaller's own machine now and writes the turn text itself (authored by Solus)."
       },
+      "DiffRow": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Label"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["label"],
+        "title": "DiffRow",
+        "description": "One row of the diff being approved.\n\nGeneric across every tool kind by construction \u2014 a CAD edit, a firmware\nflash and a robot command all render the same three fields. `before` is\nNone for an action that does not REPLACE a value; the row then reports the\nargument the action will run with, read from the same stored dict that\nexecutes."
+      },
       "DismissBody": {
         "properties": {
           "cooldown_hours": {
@@ -19587,6 +19685,14 @@
           "expires_at": {
             "type": "string",
             "title": "Expires At"
+          },
+          "preview": {
+            "items": {
+              "$ref": "#/components/schemas/DiffRow"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Preview"
           }
         },
         "additionalProperties": false,
@@ -20382,6 +20488,44 @@
         "required": ["name"],
         "title": "ProjectCreate"
       },
+      "ProjectSettings": {
+        "properties": {
+          "ros_domain_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 232.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ros Domain Id"
+          },
+          "ros_middleware": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "rmw_fastrtps_cpp",
+                  "rmw_cyclonedds_cpp",
+                  "rmw_connextdds",
+                  "rmw_zenoh_cpp"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ros Middleware"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectSettings",
+        "description": "Validated project preferences (SOLUSDEV-326, user decision 2026-11-18): the ROS domain\nand middleware the five `code.ros2_*` reads run with. The model never chooses them. Null\nmeans unset (ROS defaults). Every key has a default so reads merge cleanly."
+      },
       "ProjectUpdate": {
         "properties": {
           "name": {
@@ -20408,6 +20552,16 @@
               }
             ],
             "title": "Description"
+          },
+          "settings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectSettings"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -22753,7 +22907,8 @@
           "bt_classic",
           "wifi",
           "ethernet",
-          "ros2"
+          "ros2",
+          "ssh"
         ],
         "title": "TransportKind"
       },

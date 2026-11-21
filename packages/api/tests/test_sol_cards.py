@@ -86,6 +86,7 @@ async def _parked_card(
     status: ConfirmationStatus = ConfirmationStatus.PENDING,
     expires_in: timedelta = CONFIRMATION_TTL,
     age: timedelta = timedelta(0),
+    preview: list[dict[str, Any]] | None = None,
 ) -> uuid.UUID:
     """A row parked by the conversation's owner, `age` ago."""
     owner = await db.get(Conversation, uuid.UUID(conversation))
@@ -101,6 +102,7 @@ async def _parked_card(
         expires_at=utcnow() + expires_in,
         status=status,
         card=card,
+        preview=preview or [],
         created_at=utcnow() - age,
     )
     db.add(row)
@@ -216,6 +218,57 @@ async def test_another_teams_project_and_cards_stay_theirs(
     theirs = await _open(client, bob_project["id"], bob_headers)
     assert mine["card"]["confirmation_id"] == str(alice_card)
     assert theirs["card"]["confirmation_id"] == str(bob_card)
+
+
+async def test_the_slot_carries_the_cards_stored_rows_and_never_another_members(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    db: AsyncSession,
+) -> None:
+    """§Cards 3: `preview` is the row's stored rows, as the gate kept them at park time."""
+    team, project = await _project(client, alice_headers)
+    alice_chat = await _create_conversation(client, alice_headers, project["id"])
+    rows: list[dict[str, Any]] = [
+        {"label": "Content", "before": "id usb:5B42", "after": "id usb:port-5-1.2.3"},
+        {"label": "Bytes", "before": None, "after": "412"},
+    ]
+    await _parked_card(db, alice_chat["id"], tool="machine.write_file", preview=rows)
+    await me(client, bob_headers)
+    await add_member(client, alice_headers, bob_headers, BOB, team["id"])
+    bob_chat = await _create_conversation(client, bob_headers, project["id"])
+    bobs = [{"label": "Port", "before": None, "after": "bob's own board"}]
+    await _parked_card(db, bob_chat["id"], preview=bobs, age=timedelta(minutes=30))
+
+    assert (await _open(client, project["id"], alice_headers))["card"]["preview"] == rows
+    bob_sees = await _open(client, project["id"], bob_headers)
+    assert bob_sees["queued"] == 0 and bob_sees["card"]["preview"] == bobs
+
+
+async def test_a_card_with_no_stored_rows_or_rows_past_the_bounds_still_shows(
+    client: AsyncClient, alice_headers: dict[str, str], db: AsyncSession
+) -> None:
+    """Presentation only: rows stored under other bounds are clipped to the contract's, a row
+    that is not a row is dropped, and the card is never lost to them."""
+    _, project = await _project(client, alice_headers)
+    chat = await _create_conversation(client, alice_headers, project["id"])
+    card = await _parked_card(db, chat["id"])
+    assert (await _open(client, project["id"], alice_headers))["card"]["preview"] == []
+
+    stored: list[Any] = [
+        {"label": "L" * 300, "before": None, "after": "v" * 900},
+        "not a row",
+        {"before": "no label"},
+        *({"label": f"row {n}", "before": None, "after": 7} for n in range(60)),
+    ]
+    await db.execute(
+        update(ToolConfirmation).where(ToolConfirmation.id == card).values(preview=stored)
+    )
+    await db.commit()
+    shown = (await _open(client, project["id"], alice_headers))["card"]
+    assert shown["confirmation_id"] == str(card) and len(shown["preview"]) == 50
+    assert shown["preview"][0] == {"label": "L" * 200, "before": None, "after": "v" * 500}
+    assert shown["preview"][1] == {"label": "row 0", "before": None, "after": None}
 
 
 # ----------------------------------------------------------------------------- answering

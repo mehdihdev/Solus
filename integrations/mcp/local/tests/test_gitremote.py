@@ -129,11 +129,9 @@ def test_worktree_gitdir_relative_path(tmp_path: Path) -> None:
         ("https://user:token@github.com/o/r.git", "https://github.com/o/r.git"),
         ("https://ghp_abc@github.com/o/r.git", "https://github.com/o/r.git"),
         ("ssh://git@github.com/o/r.git", "ssh://github.com/o/r.git"),
-        ("oauth2:glpat-x@gitlab.com:o/r.git", "gitlab.com:o/r.git"),
         ("git@github.com:o/r.git", "git@github.com:o/r.git"),
         ("credential-user@github.com:o/r.git", "github.com:o/r.git"),
         ("https://github.com/o/r.git", "https://github.com/o/r.git"),
-        ("https://github.com/o/r@v2.git", "https://github.com/o/r@v2.git"),
     ],
 )
 def test_origin_url_never_carries_userinfo_credentials(
@@ -150,6 +148,68 @@ def test_strip_userinfo_is_pure() -> None:
     assert gitremote.strip_userinfo("https://a:b@h/p") == "https://h/p"
     assert gitremote.strip_userinfo("a:b@h:p") == "h:p"
     assert gitremote.strip_userinfo("a@h:p") == "h:p"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://user:pa/ss@host/r",
+        "https://user:1234/s3cr3t@host.example/r.git",
+        "https://ghtok/en123@host.example/o/r.git",
+        "https://user:p#ss@host/r",
+        "https://host.example?t=/glpat-SECRET",
+        "https://host.example#/glpat-SECRET",
+        "https://u:t@host.example?x=/glpat-SECRET",
+        "https://host.example/r.git ; oauth2:glpat-SECRET",
+        "https://host.example/r.git token=glpat-SECRET",
+        "https://host.example/r.git;glpat-SECRET",
+        "https://host.example/o/glpat-SECRET@r.git",
+        "user:glpat-SECRET@host.example:o/r.git",
+    ],
+)
+def test_strip_userinfo_fails_closed_or_leaks_no_secret(raw: str) -> None:
+    result = gitremote.strip_userinfo(raw)
+    assert result is None or ("SECRET" not in result and "s3cr3t" not in result)
+    assert result is None or not any(x in result for x in ("pa/ss", "ss@", "ghtok", "1234"))
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("https://user:pa/ss@host/r", None),
+        ("https://user:p#ss@host/r", "https://host/r"),
+        ("oauth2:glpat-x@gitlab.com:o/r.git", "gitlab.com:o/r.git"),
+        ("u:pa@ss@host:o/r.git", None),
+        ("credential-user@github.com:o/r.git", "github.com:o/r.git"),
+        ("https://github.com/o/r@v2.git", None),
+        ("https://host.example/r.git ; oauth2:glpat-SECRET", None),
+        ("https://host.example?t=/glpat-SECRET", "https://host.example"),
+        ("https://host.example#/glpat-SECRET", "https://host.example"),
+        ("https://u:t@host.example?x=/glpat-SECRET", "https://host.example"),
+        ("https://[::1]:22/r", "https://[::1]:22/r"),
+        ("ssh://git@host:2222/o/r.git", "ssh://host:2222/o/r.git"),
+        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+        ("host:o/r.git", "host:o/r.git"),
+        # automated review 2026-11-20: what precedes "://" must be a scheme name
+        ("a:secret@host://x/y", None),
+        ("tok@host://x/y", None),
+        ("1http://h/r", None),
+        ("git+ssh://git@host/r.git", "git+ssh://host/r.git"),
+        # doc verification 2026-11-20: an @ inside the scp path is no userinfo boundary
+        ("git@host:o/r@glpat-SECRET", None),
+        ("u:pa@ss@host:o/r", None),
+        ("tok@host:o/r@x", None),
+    ],
+)
+def test_strip_userinfo_exact_answers(raw: str, expected: str | None) -> None:
+    assert gitremote.strip_userinfo(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["https://user:pa/ss@host/r", "https://h/r ; glpat-SECRET"])
+def test_origin_url_is_none_when_the_url_cannot_be_cleaned(tmp_path: Path, raw: str) -> None:
+    git = _git_dir(tmp_path)
+    (git / "config").write_text(f'[remote "origin"]\n\turl = {raw}\n')
+    assert gitremote.git_info(tmp_path) is None
 
 
 def test_worktree_pointer_outside_home_is_none(tmp_path: Path) -> None:

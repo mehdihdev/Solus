@@ -395,6 +395,22 @@ function homeProjectMutationsTests(): void {
     expect(vi.mocked(resources.listProjects).mock.calls.length).toBe(5)
   })
 
+  it('editProject sends the changed settings in the one PATCH, and no settings key without them', async () => {
+    vi.mocked(resources.updateProject).mockResolvedValue({} as resources.ProjectDetail)
+    const { result } = renderHook(() => useHomeData())
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    await act(async () => {
+      expect(await result.current.actions.editProject('p1', 'n', 'd', { ros_domain_id: 7 })).toBe(
+        true
+      )
+      expect(await result.current.actions.editProject('p1', 'n', 'd')).toBe(true)
+    })
+    expect(vi.mocked(resources.updateProject).mock.calls).toEqual([
+      ['p1', { name: 'n', description: 'd', settings: { ros_domain_id: 7 } }],
+      ['p1', { name: 'n', description: 'd' }]
+    ])
+  })
+
   it('project actions return false on failure', async () => {
     vi.mocked(resources.archiveProject).mockRejectedValue(new Error('403'))
     const { result } = renderHook(() => useHomeData())

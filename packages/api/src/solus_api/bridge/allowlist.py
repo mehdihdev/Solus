@@ -52,6 +52,9 @@ _COMPLETE_PREVIEW_TOOLS: Final = frozenset(
         "code.arduino_prepare",
         "code.arduino_compile",
         "code.arduino_upload",
+        # SOLUSDEV-326 P5-C1: gated as the upload is, wherever the raw tool could park. SOL is
+        # offered only its wrapper (agent/tools/board_flash.py::ChipReadTool).
+        "code.arduino_read_chip",
         "isaac.start",
         "isaac.stop",
         "isaac.load_model",

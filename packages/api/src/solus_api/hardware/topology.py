@@ -37,6 +37,12 @@ from solus_api.hardware.config import (
 )
 from solus_api.hardware.in_graph import stamp
 from solus_api.hardware.runtime import brains_of, resolve_runtime_config
+from solus_api.hardware.ssh_host_facts import (
+    ApprovedFolders,
+    HostCodeList,
+    HostKeyFacts,
+    SshFacts,
+)
 from solus_api.models import Domain, GraphEdge, GraphEntity, utcnow
 from solus_api.services.physical_robots import ownership_edge
 
@@ -82,6 +88,10 @@ class BrainFacts(BaseModel):
     model_config = ConfigDict(extra="forbid")
     clock: BrainClock | None = None
     software: str | None = Field(default=None, min_length=1, max_length=256)
+    ssh: SshFacts | None = None
+    host_key: HostKeyFacts | None = None
+    code: HostCodeList | None = None
+    approved_folders: ApprovedFolders | None = None
 
 
 class TopologyNode(BaseModel):
@@ -469,7 +479,10 @@ async def _node(
             raise APIError(
                 409, "topology_conflict", "Shared hardware channel requires joint review"
             )
-    node.attrs = {**node.attrs, **facts}
+    from solus_api.hardware.ssh_host_release import inherited_attrs
+
+    # an orphaned computer's facts are never inherited by whoever adopts it (the release's backstop)
+    node.attrs = {**await inherited_attrs(session, project_id, node), **facts}
     node.deleted_at = None
     await session.flush()
 
@@ -519,13 +532,15 @@ async def upsert_onboard_brain(
     via: str | None = None,
     facts: BrainFacts | None = None,
     created_by: uuid.UUID | None,
+    allow_ssh_identity: bool = False,
 ) -> uuid.UUID:
     """The writer for a robot computer (P6's survey): its `onboard` identity item enters, or
     replaces the same device's item in, the robot's stored config — whose write runs
     `sync_topology`, which derives the brain node — then `facts` land on that node, where every
     resync keeps them. An unchanged item writes no config version. Returns the node's id.
     `via` names another brain of the config; a config that would not validate is refused with
-    its reason (`brain_refusal`) before anything is written."""
+    its reason (`brain_refusal`) before anything is written. An ssh identity enters only with
+    `allow_ssh_identity` (the Trust and pin card's connect); a kept one needs none."""
     from solus_api.hardware.store import (
         _same,
         brain_refusal,
@@ -549,6 +564,7 @@ async def upsert_onboard_brain(
             config,
             expected_version=entry.config_version if entry else 0,
             created_by=created_by,
+            allow_ssh_identity=allow_ssh_identity,
         )
     node = await session.get(GraphEntity, endpoint_id(project_id, binding.device_ref))
     if node is None or node.deleted_at is not None or node.project_id != project_id:

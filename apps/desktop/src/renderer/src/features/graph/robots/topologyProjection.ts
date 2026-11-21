@@ -1,23 +1,6 @@
 import type { Entity, Relation } from '../../../lib/api/resources'
 import type { HardwareTopology } from '../../../lib/api/hardwareTopology'
 
-function matchingAncestors(topology: HardwareTopology, category: string | null): Set<string> {
-  const kept = new Set(
-    topology.nodes.filter((node) => !category || node.category === category).map((node) => node.id)
-  )
-  let changed = Boolean(category)
-  while (changed) {
-    changed = false
-    for (const edge of topology.edges) {
-      if (kept.has(edge.target) && !kept.has(edge.source)) {
-        kept.add(edge.source)
-        changed = true
-      }
-    }
-  }
-  return kept
-}
-
 class TopologyProjection {
   private readonly hidden = new Set<string>()
   private readonly replaced = new Set<string>()
@@ -31,16 +14,11 @@ class TopologyProjection {
     this.byId = new Map(entities.map((entity) => [entity.id, entity]))
   }
 
-  add(topology: HardwareTopology, category: string | null): void {
+  add(topology: HardwareTopology): void {
     if (!this.byId.has(topology.robot_id)) return
     const ids = new Set(topology.nodes.map((node) => node.id).filter((id) => this.byId.has(id)))
-    const kept = matchingAncestors(topology, category)
-    for (const id of ids) {
-      this.replaced.add(id)
-      if (!kept.has(id)) this.hidden.add(id)
-    }
-    this.flattenCategories(topology.robot_id, ids)
-    const visible = (id: string): boolean => ids.has(id) && kept.has(id)
+    for (const id of ids) this.replaced.add(id)
+    const visible = (id: string): boolean => ids.has(id)
     for (const edge of topology.edges) {
       if (visible(edge.source) && visible(edge.target))
         this.projected.push({
@@ -58,24 +36,6 @@ class TopologyProjection {
           to_entity_id: id,
           type: 'contains'
         })
-    }
-  }
-
-  private flattenCategories(robotId: string, ids: Set<string>): void {
-    const categories = this.relations.filter(
-      (edge) =>
-        edge.type === 'contains' &&
-        edge.from_entity_id === robotId &&
-        this.byId.get(edge.to_entity_id)?.type === 'robot_category'
-    )
-    for (const edge of categories) {
-      this.hidden.add(edge.to_entity_id)
-      for (const child of this.relations.filter(
-        (candidate) =>
-          candidate.type === 'contains' && candidate.from_entity_id === edge.to_entity_id
-      )) {
-        if (!ids.has(child.to_entity_id)) this.projected.push({ ...child, from_entity_id: robotId })
-      }
     }
   }
 
@@ -121,13 +81,12 @@ export function topologyProjection(
   entities: Entity[],
   relations: Relation[],
   topologies: HardwareTopology[],
-  category: string | null,
   rootId: string | null = null
 ): { entities: Entity[]; relations: Relation[] } {
   const projection = new TopologyProjection(entities, relations)
   if (rootId) projection.scope(topologies, rootId)
   for (const topology of topologies) {
-    if (!rootId || topology.robot_id === rootId) projection.add(topology, category)
+    if (!rootId || topology.robot_id === rootId) projection.add(topology)
   }
   return projection.snapshot()
 }

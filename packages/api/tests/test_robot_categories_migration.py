@@ -26,7 +26,6 @@ from solus_api.models import (
     Domain,
     GraphEdge,
     GraphEntity,
-    Project,
     Source,
     SourceType,
     Team,
@@ -36,7 +35,7 @@ from solus_api.services.physical_robots import orphaned_robot_part_filter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
-from test_hardware_data_migration import MigrationDatabase
+from test_hardware_data_migration import MigrationDatabase, insert_project
 from test_hardware_data_migration import migration_db as migration_db
 
 API_DIR = Path(__file__).resolve().parents[1]
@@ -78,11 +77,9 @@ async def _seed_old_world(db: AsyncSession) -> OldWorld:
     team = Team(name="categories")
     db.add(team)
     await db.flush()
-    project = Project(team_id=team.id, name="categories")
-    db.add(project)
-    await db.flush()
+    pid = await insert_project(db, team.id, "categories")  # by SQL: no projects.settings yet
     source = Source(
-        project_id=project.id,
+        project_id=pid,
         team_id=team.id,
         type=SourceType.ONSHAPE,
         name="CAD",
@@ -91,7 +88,7 @@ async def _seed_old_world(db: AsyncSession) -> OldWorld:
     )
     db.add(source)
     await db.flush()
-    pid, now = project.id, utcnow()
+    now = utcnow()
 
     def node(kind: str, name: str, **extra: Any) -> GraphEntity:
         return GraphEntity(

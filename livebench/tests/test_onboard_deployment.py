@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from livebench.deploy.companion import CompanionDeployer, CompanionTarget
+from livebench.deploy.ssh import common_options
 
 
 def target() -> CompanionTarget:
@@ -57,6 +58,17 @@ async def test_review_install_start_handshake_share_the_real_runner(tmp_path: Pa
     assert stages == ["preflight", "install", "start", "cleanup"]
     assert sum(argv[0] == "/usr/bin/scp" for argv in fixture.calls) == 1
     assert all("StrictHostKeyChecking=yes" in argv for argv in fixture.calls)
+    for argv in fixture.calls:  # the shared pinned options, in the builder's own words
+        assert argv[1:3] == ["-F", "/dev/null"]
+        copy = next(a[19:] for a in argv if a.startswith("UserKnownHostsFile="))
+        assert argv[3:43] == common_options(Path(copy))
+        for option in (
+            "BatchMode=yes",
+            "UpdateHostKeys=no",
+            "ForwardAgent=no",
+            "ProxyCommand=none",
+        ):
+            assert option in argv
 
 
 async def test_denied_review_does_not_contact_target(tmp_path: Path) -> None:
@@ -380,3 +392,25 @@ async def test_explicit_recovery_requires_review_before_restore(
         assert [call[-3] for call in fixture.calls] == ["rollback", "cleanup"]
     else:
         assert result.error_code == "recovery_refused" and fixture.calls == []
+
+
+async def test_real_runner_never_inherits_the_api_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from livebench.deploy import companion
+
+    seen: dict[str, object] = {}
+
+    class Done:
+        returncode = 0
+
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_exec(*argv: str, **kw: object) -> Done:
+        seen.update(kw)
+        return Done()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    await companion._run(["/usr/bin/ssh", "--", "x"])
+    assert seen["stdin"] == asyncio.subprocess.DEVNULL

@@ -206,6 +206,9 @@ class OpenCard(BaseModel):
     card: Card
     #: ISO 8601; the page turns an expired card into a Problem with "Ask again".
     expires_at: str
+    #: The row's stored, redacted rows, shown behind "more". Presentation only: never part of
+    #: consent or the stale check.
+    preview: list[DiffRow] = Field(default_factory=list, max_length=50)
 
 
 class OpenCards(BaseModel):

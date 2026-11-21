@@ -325,8 +325,16 @@ def _shape_clause(best: Interrogation, stream: StreamInfo) -> str:
     return f"{observed} channels at {stream.update_hz:.0f} Hz{shown}"
 
 
+def _same_rate(declared: Any, heard: Any) -> bool:
+    """A sketch's own baud equals the one the stream was heard at; repo text is never a rate."""
+    return type(declared) is int and type(heard) is int and declared == heard
+
+
 def _repo_clause(
-    matches: Sequence[RepoConfigMatch], rows: Sequence[ProposalRow], stream: StreamInfo | None
+    matches: Sequence[RepoConfigMatch],
+    rows: Sequence[ProposalRow],
+    stream: StreamInfo | None,
+    heard_baud: Any = None,
 ) -> str | None:
     if len(matches) > 1:
         return f"{len(matches)} configs in your repo match"
@@ -338,9 +346,17 @@ def _repo_clause(
         text = "your sketch names them " + ", ".join(names)
         text += " …" if len(stream.channel_names) > _SUMMARY_NAMES else ""
         rate = stream.declared_hz
-        if rate and stream.update_hz and abs(rate - stream.update_hz) <= _RATE_AGREEMENT * rate:
-            text += " at your sketch's rate"
-        return text
+        agreed = [
+            *(
+                ["rate"]
+                if rate
+                and stream.update_hz
+                and abs(rate - stream.update_hz) <= _RATE_AGREEMENT * rate
+                else []
+            ),
+            *(["baud"] if _same_rate(match.params.get("baud"), heard_baud) else []),
+        ]
+        return text + (f" at your sketch's {' and '.join(agreed)}" if agreed else "")
     named = [f"{r.address} is {_clip(r.proposed_function)}" for r in rows if r.proposed_function]
     text = f"matches your {_clip(match.label)} config"
     if named:
@@ -422,7 +438,7 @@ def propose(
     calibration = repo_matches[0].calibration_source if len(repo_matches) == 1 else None
     headline = headline_for(device, best)
     lead = [headline, _shape_clause(best, stream)] if stream else [best.summary]
-    clause = _repo_clause(repo_matches, rows, stream)
+    clause = _repo_clause(repo_matches, rows, stream, best.params.get("baud"))
     return Proposal(
         device_ref=device.device_ref,
         identity=device.identity,

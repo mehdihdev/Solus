@@ -11,6 +11,17 @@ validation and Gitleaks. Run Python tests locally before review; the pipeline
 no longer provides a Python test result or JUnit artifact. The September 6
 timings and implementation evidence below describe the former test job.
 
+Updated 2026-11-19 to 2026-11-21 on SOLUSDEV-326. `test:python` came back on 2026-11-19, approved
+in chat, but the 2026-09-12 decision above was not shown to the user when it was proposed. On the
+first merge-request pipeline it ran `pytest -n 8` on the 1 GiB runner and was still running with
+no output long after it started. It was removed again on 2026-11-21: the 2026-09-12 decision
+stands, and the whole Python suite runs locally before a push. `test:sandbox` (the code fork's
+real-sandbox tests on a shell runner tagged `aws-arm-shell`, added 2026-11-20 for user decision
+D3) was removed the same day at the user's request, before its runner was ever registered: the
+local stop gate (`.claude/hooks/stop_validation_gate.sh`) now sets `SOLUS_REQUIRE_SANDBOX=1` on
+Linux when a session changed the code fork, so those tests fail there instead of skipping. CI
+runs no Python tests.
+
 ## Pipeline split
 
 | Pipeline            | Jobs                                                                              |

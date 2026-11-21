@@ -12,6 +12,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text())
+#: No Python test job: the user removed `test:python` on 2026-09-12 (infrastructure/ci/README.md);
+#: it came back on 2026-11-19 without that decision being shown and left again on 2026-11-21.
 PYTHON_JOBS = {"lint:python", "typecheck:python"}
 NODE_JOBS = {"lint:node", "typecheck:node", "test:node"}
 SCAN = {"security:gitleaks"}
@@ -92,6 +94,8 @@ def test_main_contains_only_image_build_and_staging_deploy(source: str) -> None:
         ("libs/solus-telemetry/python/tests/test_emitter.py", PYTHON_JOBS | SCAN),
         ("apps/desktop/src/renderer/main.tsx", NODE_JOBS | SCAN),
         (".gitlab-ci.yml", PYTHON_JOBS | NODE_JOBS | SCAN),
+        ("integrations/mcp/code/solus/confine.py", PYTHON_JOBS | SCAN),
+        ("uv.lock", PYTHON_JOBS | SCAN),
         ("docs/example.md", SCAN),
         ("infrastructure/ci/scan-secrets.sh", PYTHON_JOBS | SCAN),
         (".dockerignore", PYTHON_JOBS | SCAN),
@@ -141,18 +145,26 @@ def test_python_lint_uses_only_the_lockfile_pinned_ruff_image() -> None:
 
 def test_python_installation_is_locked_and_execution_does_not_resync() -> None:
     assert CONFIG[".python-base"]["before_script"] == ["uv sync --all-packages --locked"]
-    script = _job("typecheck:python")["script"]
-    for line in [script] if isinstance(script, str) else script:
-        if line.startswith("uv run "):
-            assert "--no-sync" in shlex.split(line)
+    for name in ("typecheck:python",):
+        script = _job(name)["script"]
+        for line in [script] if isinstance(script, str) else script:
+            if line.startswith("uv run "):
+                assert "--no-sync" in shlex.split(line)
 
 
-def test_python_suite_is_local_only_and_keeps_ci_regression_discovery() -> None:
-    assert "test:python" not in CONFIG
-    for name in CONFIG:
-        if name.startswith(".") or not isinstance(CONFIG[name], dict):
-            continue
-        assert "pytest" not in str(_job(name).get("script", ""))
+def test_no_job_runs_pytest_in_ci() -> None:
+    """CI runs no Python tests (the user's decisions of 2026-09-12 and 2026-11-21). The whole suite
+    runs locally before a push, and the local stop gate requires the code fork's real-sandbox
+    tests on Linux when a session changed the fork (it sets SOLUS_REQUIRE_SANDBOX=1)."""
+    runners = {
+        name
+        for name in CONFIG
+        if not name.startswith(".")
+        and isinstance(CONFIG[name], dict)
+        and "pytest" in str(_job(name).get("script", ""))
+    }
+    assert runners == set()
+    assert "test:python" not in CONFIG and "test:sandbox" not in CONFIG
     with (ROOT / "pyproject.toml").open("rb") as stream:
         project = tomllib.load(stream)
     assert "infrastructure/ci/tests" in project["tool"]["pytest"]["ini_options"]["testpaths"]

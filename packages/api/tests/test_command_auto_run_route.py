@@ -145,7 +145,7 @@ async def test_the_runner_streams_the_command_fields_and_feeds_the_outcome_back(
 
     events = [event async for event in _runner(model).run(ctx)]
 
-    assert machine.executed == [{"argv": _LS}]
+    assert machine.executed == [{"argv": _LS, "confine": True}]  # §3.1: auto-run is confined
     result = next(e for e in events if e.type is AgentEventType.TOOL_RESULT)
     assert {k: result.data[k] for k in ("tool", "auto", "program", "status")} == {
         "tool": "code.exec",

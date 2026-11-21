@@ -85,15 +85,18 @@ to the graph — defeating the point.
 ├── projects/<projectId>/
 │   ├── overrides.json             # machine-specific overrides (tool paths, serial ports)
 │   └── cache/                     # parsed-artifact cache (safe to delete at any time)
+├── ssh/known_hosts                # pinned robot host keys, OpenSSH format, 0600 (ADR-034 2026-11-15)
 └── logs/                          # companion + desktop logs, size-capped rotation
 ```
 
 Rules:
 
-- **JSON only** for machine-written files — both Electron and Python parse it natively, and the
-  companion has a deliberate zero-YAML posture (its allowlist parser is regex-based for that
-  reason).
-- Every file carries a `schema_version` field.
+- **JSON only** for machine-written files — both Electron and Python parse it natively, and
+  the companion has a deliberate zero-YAML posture (its allowlist parser is regex-based for
+  that reason) — except `ssh/known_hosts`, which ssh(1) reads
+  (docs/contracts/local-state.md).
+- Every file carries a `schema_version` field, except `ssh/known_hosts`, whose line grammar
+  is its version.
 - Writes are **atomic** (write temp file, then rename).
 - The directory gets explicit **0700** — today it is created with default umask by
   `mkdir(parents=True)`; tighten this in the same MR as Ticket A.
@@ -205,14 +208,15 @@ ADR-034). **2 and 4 remain open** for Tickets D and C respectively.
 
 ## 9. Boundaries recap — what never goes where
 
-| Data                                       | Home                                  | Never in                  |
-| ------------------------------------------ | ------------------------------------- | ------------------------- |
-| Machine identity (`companion_id`)          | `~/.solus`                            | repo, server              |
-| Project→folder registry, caches, logs      | `~/.solus`                            | repo, renderer-only state |
-| Artifact manifest, env requirements, parts | repo `.solus/` (TOML)                 | `~/.solus`                |
-| `sol_mode`, consent, onboarding step       | server (cross-machine by design)      | `~/.solus`, repo          |
-| Auth tokens (Supabase), BYO-license creds  | Supabase session storage / never disk | `~/.solus`, repo          |
-| Root engineering preferences               | `~/.solus/preferences.json` (user-authored, ADR-034 2026-09-06) | server, repo              |
-| `shared`-flagged preference sections       | mirrored to `.solus` `members/<uid>` (SOLUSDEV-320); `freeText` never | repo                |
-| Machine identity, OS, tool versions        | `.solus` `environment/software` CONFIG bound to the `machine` node (SOLUSDEV-320) | credentials, paths |
-| Team/project SOL instructions              | TBD via Ticket D ADR                  | prompt without gating     |
+| Data                                       | Home                                                                              | Never in                    |
+| ------------------------------------------ | --------------------------------------------------------------------------------- | --------------------------- |
+| Machine identity (`companion_id`)          | `~/.solus`                                                                        | repo, server                |
+| Project→folder registry, caches, logs      | `~/.solus`                                                                        | repo, renderer-only state   |
+| Artifact manifest, env requirements, parts | repo `.solus/` (TOML)                                                             | `~/.solus`                  |
+| `sol_mode`, consent, onboarding step       | server (cross-machine by design)                                                  | `~/.solus`, repo            |
+| Auth tokens (Supabase), BYO-license creds  | Supabase session storage / never disk                                             | `~/.solus`, repo            |
+| Root engineering preferences               | `~/.solus/preferences.json` (user-authored, ADR-034 2026-09-06)                   | server, repo                |
+| Robot host-key pins                        | `~/.solus/ssh/known_hosts` (ADR-034 2026-11-15)                                   | server, repo, model context |
+| `shared`-flagged preference sections       | mirrored to `.solus` `members/<uid>` (SOLUSDEV-320); `freeText` never             | repo                        |
+| Machine identity, OS, tool versions        | `.solus` `environment/software` CONFIG bound to the `machine` node (SOLUSDEV-320) | credentials, paths          |
+| Team/project SOL instructions              | TBD via Ticket D ADR                                                              | prompt without gating       |

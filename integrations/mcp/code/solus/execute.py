@@ -20,13 +20,13 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import IO, Any
 
-from . import profiles, sandbox
-from .plan import Plan
+from . import confine, profiles, sandbox
+from .plan import Plan, info_only
 from .process_os import OBSERVE_SECONDS, TreeTracker
 from .progress import CANCEL_EVENT, OUTPUT_CALLBACK, LineOutput
 from .workspace import resolve_inside
@@ -60,6 +60,9 @@ TREE_SNAPSHOT_SECONDS = OBSERVE_SECONDS
 _VENV_BIN_DIRS = ("bin", "Scripts")
 
 Which = Callable[[str], str | None]
+#: A caller's last word on the child environment (SOLUSDEV-326 T23a): only the fixed-argv ROS 2
+#: reads pass one (`ros2_env.middleware_env`); `code.exec` never does.
+EnvHook = Callable[[dict[str, str]], dict[str, str]]
 
 
 @dataclass(frozen=True)
@@ -294,23 +297,70 @@ def child_env(root: Path, plan: Plan) -> dict[str, str]:
     return {**env, "TERM": "dumb"} if plan.interactive else env
 
 
+#: §10.1 (SOLUSDEV-326 T22): what picks a toolchain version for a version manager's shim.
+#: An info-only run gets none of them, whatever the profile or a workspace venv sets.
+VERSION_SELECTORS: frozenset[str] = frozenset(
+    {"RUSTUP_TOOLCHAIN", "PYENV_VERSION", "NODENV_VERSION", "VIRTUAL_ENV"}
+    | {"RBENV_VERSION", "GOENV_VERSION", "JENV_VERSION", "PLENV_VERSION"}
+)
+VERSION_SELECTOR_PREFIXES: tuple[str, ...] = ("ASDF_", "MISE_")
+#: Where an info-only run's working directory is made, under HOME: `~/.solus` is the one
+#: place no sandboxed command can write (macOS denies it, Linux never grants it, and a linked
+#: folder that holds it is refused, §9.4), so nothing can be planted there or above it.
+INFO_DIRECTORY = (".solus", "code-info")
+NO_PRIVATE_DIRECTORY = "no private directory to run --version/--help from"
+
+
+def isolated_env(env: dict[str, str]) -> dict[str, str]:
+    """`env` without any version selector: the info-only `EnvHook`."""
+    return {
+        name: value
+        for name, value in env.items()
+        if name not in VERSION_SELECTORS and not name.startswith(VERSION_SELECTOR_PREFIXES)
+    }
+
+
+def private_directory(root: Path) -> str | None:
+    """A fresh, empty, 0700 directory for one info-only run, or None when it cannot be made
+    where no sandboxed command writes (then nothing runs)."""
+    base = sandbox.default_home()
+    try:
+        for part in INFO_DIRECTORY:
+            base = base / part
+            base.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(base, 0o700)
+        real = Path(os.path.realpath(base))
+        inside = real.is_relative_to(os.path.realpath(root))
+        if base.is_symlink() or inside or sandbox.foreign_writable(str(real), None):
+            return None
+        return tempfile.mkdtemp(prefix="run-", dir=base)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 @dataclass(frozen=True)
 class Prepared:
     """The sandboxed argv, working directory and environments of an ok plan. `env`
     is what the spawned program gets (the Linux helper's fixed environment);
     `child_env` is what the command itself runs with; `pass_fds` must be inherited
-    by the spawned program and closed by the caller afterwards (`close`)."""
+    by the spawned program and closed by the caller afterwards (`close`), which also
+    removes `scratch`, an info-only run's private working directory."""
 
     argv: list[str]
     cwd: Path
     env: dict[str, str]
     child_env: dict[str, str]
     pass_fds: tuple[int, ...] = ()
+    scratch: str | None = None
+    status_read: int | None = None
 
     def close(self) -> None:
-        for descriptor in self.pass_fds:
-            with contextlib.suppress(OSError):
-                os.close(descriptor)
+        for descriptor in (*self.pass_fds, self.status_read):
+            if descriptor is not None:
+                with contextlib.suppress(OSError):
+                    os.close(descriptor)
+        if self.scratch is not None:
+            shutil.rmtree(self.scratch, ignore_errors=True)
 
     @contextlib.contextmanager
     def handing_over(self) -> Iterator[None]:
@@ -331,6 +381,7 @@ class Ran:
     env: dict[str, str]
 
 
+UNAVAILABLE = confine.UNAVAILABLE
 PROGRAM_CHANGED = "the program changed after it was planned"
 
 
@@ -356,12 +407,20 @@ def _workdir(root: Path, plan: Plan, cwd: Path | None) -> Path | None:
 
 
 def prepare(
-    root: Path, plan: Plan, which: Which = pinned_which, *, cwd: Path | None = None
+    root: Path,
+    plan: Plan,
+    which: Which = pinned_which,
+    *,
+    cwd: Path | None = None,
+    env_hook: EnvHook | None = None,
 ) -> Prepared | str:
     """Resolve argv[0], wrap in the sandbox, or say why nothing may run. Every judgement is
     made on `root`, the linked folder: resolution, the program and scope re-check, the child
     environment and the sandbox's writable workspace. `cwd` (SOLUSDEV-321 P6, R137) moves only
-    where the command runs; without it, the plan's cwd inside the folder."""
+    where the command runs; without it, the plan's cwd inside the folder. `env_hook` rewrites
+    only the finished child environment, after every judgement. An info-only argv (§10.1,
+    `plan.info_only`) runs from a fresh private directory instead, whatever `cwd` says, and
+    with `isolated_env` applied last; `Prepared.close` removes the directory."""
     if not plan.ok:
         return plan.reason or "refused"
     if plan.sandbox is None:
@@ -374,23 +433,85 @@ def prepare(
     workdir = _workdir(root, plan, cwd)
     if workdir is None:
         return "cwd is no longer inside the linked folder"
-    env = child_env(root, plan)
+    env = (env_hook or dict)(child_env(root, plan))
     program = [executable, *plan.argv[1:]]
-    if not plan.sandbox.startswith(sandbox.KIND_LINUX):
+    if not info_only(plan.argv):
+        return _wrapped(root, plan, program, workdir, env)
+    scratch = private_directory(root)
+    if scratch is None:
+        return NO_PRIVATE_DIRECTORY
+    prepared = _wrapped(root, plan, program, Path(scratch), isolated_env(env), private=True)
+    if isinstance(prepared, str):
+        shutil.rmtree(scratch, ignore_errors=True)
+        return prepared
+    return replace(prepared, scratch=scratch)
+
+
+def _wrapped(
+    root: Path,
+    plan: Plan,
+    program: list[str],
+    workdir: Path,
+    env: dict[str, str],
+    private: bool = False,
+) -> Prepared | str:
+    """`program` inside the plan's sandbox, run from `workdir` with `env` (`private`: the
+    workdir is an info-only run's own directory). A `confine` plan
+    (§3.1) runs in the bubblewrap namespace around the Landlock helper, with the namespace's
+    own /tmp as TMPDIR, or not at all."""
+    kind = plan.sandbox or ""
+    if not plan.confine and not kind.startswith(sandbox.KIND_LINUX):
         try:
-            return Prepared(sandbox.wrap(plan.sandbox, program, workspace=root), workdir, env, env)
+            return Prepared(sandbox.wrap(kind, program, workspace=root), workdir, env, env)
         except ValueError as exc:
             return str(exc)
+    if plan.confine:
+        env = {**env, "TMPDIR": confine.TMP}
     try:
         descriptor = sandbox.env_descriptor(env)
     except (ValueError, OSError) as exc:
         return str(exc)
+    status: tuple[int, int] | None = None  # the helper's "the program started" marker
     try:
-        wrapped = sandbox.wrap(plan.sandbox, program, workspace=root, env_fd=descriptor)
-    except ValueError as exc:
-        os.close(descriptor)
-        return str(exc)
-    return Prepared(wrapped, workdir, sandbox.helper_env(env), env, (descriptor,))
+        if plan.confine:
+            status = os.pipe()
+            wrapped = confine.namespace_argv(
+                program,
+                root=root,
+                workdir=workdir,
+                env_fd=descriptor,
+                private=workdir if private else None,
+                status_fd=status[1],
+            )
+        else:
+            wrapped = sandbox.wrap(kind, program, workspace=root, env_fd=descriptor)
+    except (ValueError, OSError) as exc:
+        for opened in (descriptor, *(status or ())):
+            os.close(opened)
+        return UNAVAILABLE if plan.confine and not isinstance(exc, ValueError) else str(exc)
+    if status is None:
+        return Prepared(wrapped, workdir, sandbox.helper_env(env), env, (descriptor,))
+    os.set_blocking(status[0], False)
+    return Prepared(
+        wrapped, workdir, sandbox.helper_env(env), env, (descriptor, status[1]), None, status[0]
+    )
+
+
+def _program_started(prepared: Prepared, outcome: Outcome) -> bool:
+    """A confined run reports through its status pipe (read after the child was reaped, so
+    never blocking): `x` and no `n` means the program began. Anything else is a failure of
+    bubblewrap or the helper (logged once, first stderr line), not the program's own exit."""
+    if prepared.status_read is None:
+        return True
+    try:
+        marker = os.read(prepared.status_read, 16)
+    except OSError:
+        marker = b""
+    if marker == b"x":
+        return True
+    first = outcome.stderr.decode("utf-8", "replace").strip().splitlines()[:1]
+    logger.warning("confined run never started its program (exit %s): %s", outcome.exit_code, first)
+    return False
 
 
 def run_sandboxed(
@@ -400,9 +521,11 @@ def run_sandboxed(
     runner: Runner = default_runner,
     which: Which = pinned_which,
     cwd: Path | None = None,
+    env_hook: EnvHook | None = None,
 ) -> Ran | str:
-    """Run the prepared plan (`cwd` as in `prepare`); detect git metadata changes around it."""
-    prepared = prepare(root, plan, which, cwd=cwd)
+    """Run the prepared plan (`cwd`, `env_hook` as in `prepare`); detect git metadata changes
+    around it."""
+    prepared = prepare(root, plan, which, cwd=cwd, env_hook=env_hook)
     if isinstance(prepared, str):
         return prepared
     before = sandbox.git_metadata_digest(root)
@@ -410,10 +533,17 @@ def run_sandboxed(
     try:
         with prepared.handing_over():
             outcome = runner(prepared.argv, prepared.cwd, prepared.env, plan.timeout_seconds)
+            started_program = _program_started(prepared, outcome)
     except (OSError, ValueError) as exc:
         logger.warning("%s could not start: %s", plan.action, type(exc).__name__)
-        return f"could not start: {type(exc).__name__}"
+        return (
+            UNAVAILABLE
+            if prepared.status_read is not None
+            else f"could not start: {type(exc).__name__}"
+        )
     duration_ms = int((time.monotonic() - started) * 1000)
+    if not started_program:
+        return UNAVAILABLE
     changed = sandbox.git_metadata_digest(root) != before
     if changed:
         logger.warning("%s changed .git/hooks or .git/config", plan.action)
@@ -427,10 +557,11 @@ def execute_plan(
     runner: Runner = default_runner,
     which: Which = pinned_which,
     cwd: Path | None = None,
+    env_hook: EnvHook | None = None,
 ) -> dict[str, Any]:
     """Run EXACTLY `plan.argv` (argv[0] resolved as documented) inside the
-    sandbox and answer the §4 result shape (`cwd` as in `prepare`). Never raises."""
-    ran = run_sandboxed(root, plan, runner=runner, which=which, cwd=cwd)
+    sandbox and answer the §4 result shape (`cwd`, `env_hook` as in `prepare`). Never raises."""
+    ran = run_sandboxed(root, plan, runner=runner, which=which, cwd=cwd, env_hook=env_hook)
     if isinstance(ran, str):
         return refusal(ran)
     outcome = ran.outcome

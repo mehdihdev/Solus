@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from solus_api.core.errors import APIError
 from solus_api.hardware import inspections
 from solus_api.hardware.device_memory import DeviceContext, sees
+from solus_api.hardware.sketch_sources import SketchSources
 
 logger = logging.getLogger("solus.hardware.plug_in")
 
@@ -68,6 +69,20 @@ def arrivals(
     return owed
 
 
+async def _sketches_read(
+    sketches: SketchSources | None, session: AsyncSession
+) -> list[dict[str, Any]]:
+    """The owner's workspace sketches, or none: evidence that cannot be read never stops the
+    listen nobody asked for."""
+    if sketches is None:
+        return []
+    try:
+        return await sketches(session)
+    except Exception as exc:  # noqa: BLE001 — the board is still listened to, unnamed
+        logger.warning("plug-in sketches not read: %s", type(exc).__name__)
+        return []
+
+
 async def inspect_arrival(
     sessions: async_sessionmaker[AsyncSession],
     local: Any,
@@ -75,15 +90,22 @@ async def inspect_arrival(
     project_id: uuid.UUID,
     user_id: uuid.UUID,
     device_ref: str,
+    sketches: SketchSources | None = None,
 ) -> str:
     """Listen to `device_ref` for its machine's owner and keep what was found for them; the state
-    to record. Never raises (cancellation aside): what cannot be listened to is `unknown`."""
+    to record. `sketches` reads the owner's workspace sketches as evidence (P5-T11). Never raises
+    (cancellation aside): what cannot be listened to is `unknown`."""
     try:
         # A board that was already running is never restarted here: SOL's own inspect_device
         # parks that as an approval card.
         if await asyncio.to_thread(local.listen_restarts, device_ref):
             return UNKNOWN
         async with sessions() as session:
+            extra = await _sketches_read(sketches, session)
+            # Asked again as the last step before the listen: the reads take seconds, and a
+            # board that ran past its fresh window meanwhile is running.
+            if await asyncio.to_thread(local.listen_restarts, device_ref):
+                return UNKNOWN
             await inspections.inspect_device(
                 session,
                 local,
@@ -91,6 +113,7 @@ async def inspect_arrival(
                 user_id=user_id,
                 device_ref=device_ref,
                 unasked=True,
+                extra_sources=extra,
             )
             await session.commit()
     except APIError as exc:

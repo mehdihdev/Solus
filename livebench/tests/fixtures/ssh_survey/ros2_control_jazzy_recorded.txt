@@ -1,0 +1,7 @@
+# RECORDED-from-message-class: ros-jazzy controller_manager_msgs 4.48.1 repr, built with no node and no DDS.
+waiting for service to become available...
+requester: making request: controller_manager_msgs.srv.ListHardwareInterfaces_Request()
+
+response:
+controller_manager_msgs.srv.ListHardwareInterfaces_Response(command_interfaces=[controller_manager_msgs.msg.HardwareInterface(name='joint1/position', data_type='double', is_available=True, is_claimed=False)], state_interfaces=[controller_manager_msgs.msg.HardwareInterface(name='joint1/position', data_type='double', is_available=True, is_claimed=False), controller_manager_msgs.msg.HardwareInterface(name='joint1/velocity', data_type='double', is_available=True, is_claimed=False)])
+

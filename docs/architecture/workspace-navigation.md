@@ -1,6 +1,6 @@
 # Architecture — Workspace navigation, Integrations and inspector
 
-**Last updated:** 2026-11-16 (SOLUSDEV-326 Hardware screen, entry points, plug-in toast). **Status:** integrated SOLUSDEV-250/260 navigation, retaining
+**Last updated:** 2026-11-17 (SOLUSDEV-326 P4: robot card, robot as wired, robot panel, B5 badges). **Status:** integrated SOLUSDEV-250/260 navigation, retaining
 explicitly identified 254/255/256 follow-up design, extending
 W1–W4 (SOLUSDEV-240/242). Governing decisions: ADR-001/005/008/025/027/030/034.
 [Wireflow](../wireflows/workspace.md), [workspace routes](../api/workspace.md),
@@ -120,6 +120,63 @@ selects a node that has no card (the Hardware page is where it opens). Adding it
 graph (`PUT …/hardware/entities/{id}/graph`) publishes `graph.changed`, and the next snapshot
 draws it for everyone.
 
+## Hardware in the graph (SOLUSDEV-326 P4)
+
+Desktop only: no route, contract or API model changed. Flow and copy:
+[wireflow §Physical Robot](../wireflows/workspace.md).
+
+**Robot facts** (`features/graph/robots/useRobotFacts.ts`) is what the canvas says about
+hardware, from what is true now:
+
+- _live_: `GET /projects/{id}/bench/telemetry-devices` (the device ids the API saw telemetry
+  from in the last 15 s), polled every 5 s through `features/bench/useExternalBenchDevices`
+  (imported read-only; the Live Bench owns it), and only while a robot that is in the graph is in
+  the snapshot. An entity no connector owns is live when its `source_key` or one of its
+  `properties.ref_aliases` is in the answer; a robot is live when it is, or when a part it
+  contains is. Live never means a session id.
+- _status_: `partsModel.robotRows` over the shell's one copy of the device rows (`deviceStore`,
+  never a second subscription) and the machine nodes' memory, the way the Hardware page derives
+  it. A robot is as present as its most present part. Its card line is
+  `robot · N parts · <status>`.
+
+**Badges and the meta line.** `GraphNavigator` takes `badgeFor(entity)` and `metaFor(entity)` and
+resolves both to per-card primitives, so a poll re-renders no card whose answer is unchanged.
+`navigation/cardBadge.ts` picks the one badge by priority: `source changed`, then `brain`, then
+`live`. `RobotTopologyGraph` supplies `brain` (a `hardware_brain`) and `live`; the Live Bench
+branch adds `sourceChanged` on that one `cardBadge({ … })` line. A `meta` line stands in for a
+card's child chips.
+
+**A level its owner draws.** `GraphNavigator.renderLevel(parent, nav)` may return a node to draw
+in place of the level's cards; null keeps the cards. The breadcrumb, Escape, wheel-out, drag-pan
+and the zoom pill's `−` / `+` still work on it; Fit does not. `RobotTopologyGraph` returns
+`RobotWiredView` for a robot whose topology has roots. A wired node is a button, not a card: it
+carries no `data-node-id` and no `graph-node*` class, because the navigator's wheel, fit and
+focus code treat those as cards. Selection goes through the navigator's `select`, which resolves
+the entity's first-parent path like any card; `enter` opens a brain's or bus's card level. A
+level whose parent leaves the canvas (Remove from graph) returns to the overview.
+
+**`wiredLayout`** (`robots/wiredLayout.ts`, pure) places the topology read:
+
+- Columns (196 apart): 0 the robot; 1 a brain with no brain above it (the host brain of a
+  reviewed host attach, a robot computer, or the endpoint itself when nothing sits above it);
+  2 a brain reached through another brain, and a bus that feeds no brain and does not hang off a
+  column-2 brain; 3 parts. A bus that feeds a brain, or hangs off a column-2 brain, is not drawn.
+  The panel's "M brains" counts column 1 (`wiredColumns`).
+- Lines: a node's drawn parents are, for each edge into it, the source when that is drawn in a
+  lower column, else that source's own drawn ancestors in a lower column; none means the robot.
+  Every drawn parent gets a line.
+- Rows: a tidy tree over each node's first drawn parent, children sorted by name, 52 apart, a
+  parent midway between its first and last child, 20 more after each group.
+- Known ceiling: a second parent's line can pass behind a node in a skipped column, and a brain
+  three hops deep is still drawn in column 2.
+
+`designLinks` lists each CAD, code or schematic node on the canvas that a relation joins to the
+robot or one of its topology nodes, once, with the first such relation in words (`relationWords`);
+`contains`, `part_of` and the hardware wiring relations are the diagram itself and never a link.
+
+The category filter is gone, and with it `matchingAncestors` and `flattenCategories`. A legacy
+`robot_category` row is still tolerated: it draws as an ordinary card holding its parts.
+
 ## Edges with meaning (SOLUSDEV-320)
 
 Every projected link is labelled by its dominant `relation_type` (never "N links"); the bundle
@@ -133,7 +190,9 @@ every evidence item with its ref, created by and when, matrix cell, `attrs.check
 present, and Confirm / Decline on candidates (`POST /edges/{id}/confirm|decline`). Selection
 state for an edge is local to the Workspace screen, like account anchors; synthetic projection ids
 never open the panel. Cards carry a finding badge (highest open severity + count from
-`GET /findings?status=open`, refetched on `graph.changed` and `finding.*`). The viewport context
+`GET /findings?status=open`, refetched on `graph.changed` and `finding.*`). A card's title row
+also carries at most one B5 badge, right of the name: `source changed`, else `brain`, else `live`
+(§Hardware in the graph). The viewport context
 menu offers **Re-layout**, which clears the current level's saved positions through the versioned
 `PUT /workspace-layout` and lets default placement run again. Wheel zoom, free drag, the 24-card
 bound, `.solus` centred, account anchors and reduced motion are unchanged. Route plan:
@@ -189,6 +248,7 @@ world coordinates; explicit `−`/`+` steps clamp 50–200 % around the viewport
 persist coordinates. Drag deltas are converted back into world units before persistence. Framing
 is recomputed for viewport or visible membership changes, never to rearrange a dragged node.
 Cards are 300×184 (`layout.ts`); saved points are centres, so the size change migrates nothing.
+Wired-view nodes are 170×40 (`WIRED_NODE`) and are never layout points.
 
 Keep the documented 24-card visible bound and explicit additional-child navigation until measured
 rendering evidence justifies a separately documented bound. Project snapshots may be complete;
@@ -224,16 +284,42 @@ IDs and makes no provider call. Manual robot edits publish graph hints after com
 
 `NodeSidebar` mounts only for a selection (entity, account anchor or edge) and shares one chrome
 (`sidebar/PanelChrome.tsx`: domain dot, `panelLabel`, ✕, title, real facts; footer strip).
-Robot (and a legacy category row) routes to the robot sidebar; `.solus` root/section/entry routes to its sidebar
+Robot (and a legacy category row) routes to the robot panel (`sidebar/RobotSidebar.tsx`); `.solus` root/section/entry routes to its sidebar
 (now with the Add / Edit · Upload · Ask SOL footer); account anchors use local account details;
 other real entities show `ConnectionsPanel` — the cached neighbourhood's edges touching the node
 as cards (`edgeSentence`, status pill from open findings on either endpoint) — instead of the
 reference widgets, which remain the widget-contract fixtures. `focusStore.clearFocus` deselects
-without dropping the cache. Per-robot detail refresh follows invalidation,
-not a graph refetch for every click. Connection metadata renders connecting/connected/failed/
-disconnected separately from actual packet reception. Serial-less identity copy appears here
-as well as on the device card. Import/note expansion for every arbitrary node remains follow-up
+without dropping the cache. Import/note expansion for every arbitrary node remains follow-up
 work where no existing handler provides it.
+
+The panel is 400px wide (one value in `sidebar/sidebar.css`); under a 900 px window it is a
+full-height sheet over the Workspace canvas, closed with its ✕.
+
+**The robot panel (SOLUSDEV-326 P4, Design B1).** Sections, in order, each drawn only when there
+is something true to say:
+
+| Section             | From                                                                            | Handler                                                                                                                                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Head                | Snapshot; `robotRows` status; topology read (brains)                            | Rename (`RobotRenameEditor`). Chips `Robot` and the derived status; `robot · N parts · M brains`                                                                                                                 |
+| Parts · N           | `robotRows` over the robot's `contains` children                                | None (rows only)                                                                                                                                                                                                 |
+| Config              | `GET …/hardware/entities/{id}/config` (the robot's own `.solus` entry, version) | Open shows `HardwareConfigPanel` inline                                                                                                                                                                          |
+| Calibration         | `GET …/hardware/robots/{id}/config`: provenance `by` of each calibrated part    | Recalibrate: `useSolChat(projectId, 'hardware').send('Recalibrate this robot.', …, [robotId])` (the robot as a mention, never its name; do + force confirmation), then `openSidebar('workspace', 'button')`      |
+| Live Bench          | The shell's `onOpenBench`                                                       | Show on Live Bench navigates to Live Bench; the panel's robot is already the shared focus `BenchScreen` reads. One prop (`onShowOnBench`), which the Live Bench branch replaces                                  |
+| In this workspace   | `properties.onboarded_by` is recorded                                           | Remove from graph: `setInGraph(projectId, robotId, false)`; on success the panel and the robot's level close; the server's 403 or 409 message is shown as written (the desktop cannot tell who the onboarder is) |
+| Pending suggestions | `GET …/hardware/suggestions`, this robot's only                                 | Accept / Reject                                                                                                                                                                                                  |
+| Delete robot        | Editable robot, online                                                          | `TwoStepDelete` → `RobotSession.remove`                                                                                                                                                                          |
+
+The four per-robot reads (`useRobotSidebar.useRobotReads`: suggestions, robot config, the robot's
+own entry, topology) are cached per robot for the life of one snapshot, so selecting never
+refetches; the last reads stay up while a newer snapshot's read is pending, so an open Config
+editor keeps its draft across a graph refresh. A read that failed renders nothing.
+
+The old Connection section is gone. The status chip is the Hardware page's derived status
+(Connected, Not connected, Last seen …, Identifying, Unknown, streaming). A failed local
+connection (`properties.connection`: `managed_by = local_runtime`, `status = failed`) shows an
+alert with its error. Live means telemetry seen in the last 15 s, never a session id. A brain
+bound by its USB port position shows "identity from the USB port — keep it in this port".
+Calibration shows who (a provenance role), never when: no calibration timestamp exists.
 
 Render selected local/cached summary promptly. Load relationships, evidence and connection details
 progressively with honest loading/failure states. All supported nodes expose visible Import files,

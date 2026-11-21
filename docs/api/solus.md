@@ -226,9 +226,13 @@ text/artifact and `environment/software` records (§2.3); PATCH on CONFIG return
 GET is read-only and returns honest absence. Deleting a CONFIG removes its entry/node/manual
 configures and derived binding edges, updates only permissible manual convenience references, and
 invalidates relevant resolver caches after commit. It never deletes the configured subject/part or
-recreates empty configuration on read. The UI's concrete confirmation explains affected connection
-bindings and loss of configuration. Robot deletion retains independent part CONFIG entries, values
-and provenance.
+recreates empty configuration on read. Deleting a robot's CONFIG also releases the robot computers
+the config names (its `ssh` identities), in the same transaction: each one no live robot holds
+loses its connection facts and its survey rows, and `hardware.host_released` (reason
+`identity_removed`) is filed as the member who deleted ([hardware.md](hardware.md) §4, "Releasing
+a computer"). The entry of a robot that is already deleted can still be deleted. The UI's concrete
+confirmation explains affected connection bindings and loss of configuration. Robot deletion
+retains independent part CONFIG entries, values and provenance.
 
 The 500-live-entries cap is per section; entity-bound CONFIG rows (`configured_entity_id` set) do
 not count toward it, because they are bounded by the entities they configure.
@@ -302,10 +306,14 @@ defaulted to `general` for goals). Text/artifact shapes may include optional
 
 The client first uploads the bytes through the existing `POST …/artifacts` (artifacts.md §2,
 all its caps and limiters apply), then files the returned `artifact_id` here. The artifact must
-be live, unconsumed, and belong to **this** project — anything else is `404`. Filing sets
+be live, unconsumed, belong to **this** project, and not be a run's or presence plan's document
+the caller may not see (hardware.md §1a) — anything else is `404`. Filing sets
 `artifacts.retained = true`, creates the `document` node (attrs: `artifact_id`, `media_type`,
 `size_bytes`, `filename`, `section`) and the `.solus → document` `references` edge, and returns
 the entry (`201`). `name` (≤255) is the node's display name; the `ArtifactRef` carries none.
+A filed copy of a run's or presence plan's document is as visible as that run or plan: the node
+also takes the owner's visibility keys and follows its robot in and out of the graph
+(hardware.md §1a).
 
 ```json
 {
@@ -360,8 +368,9 @@ Text and SOL entries only. An artifact entry → `409 conflict` (remove and re-i
 ## 5. DELETE `/entries/{entry_id}` — remove (member+)
 
 Soft-deletes the entry, its graph node and every edge touching it. For an artifact entry,
-it also soft-deletes the artifact row and removes the bytes from the store. `204`; a second
-delete → `404`.
+it also soft-deletes the artifact row and removes the bytes from the store. For a robot's
+hardware CONFIG entry, it also releases the robot computers the config names (§2.2). `204`; a
+second delete → `404`.
 
 ## 6. The SOL tool — `add_solus_entry`
 
@@ -389,12 +398,12 @@ card shows the exact edit (docs/contracts/action-gate.md); nothing runs before a
 preview that changed by decision time is STALE. Scope is bound by Solus code; a foreign or dead id
 is `not_found` (no existence oracle); every failure is `ToolResult(ok=false)`.
 
-| tool                        | params                                              | preview rows                                                                        |
-| --------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `edit_solus_entry`          | `{entry_id, text ≤4000}`                            | `Entry: <current text (≤500)> → <new text>`; artifact/config entry → `invalid_args` |
-| `delete_solus_entry`        | `{entry_id}`                                        | `Entry: <text or file name> → null`; an artifact entry's bytes are removed too      |
-| `set_hardware_config_field` | `{robot_entity_id, path (dotted), value (scalar)}`  | `<path>: <current or "(unset)"> → <value>`                                          |
-| `link_environment`          | `{name}` — the workspace environment observed by I3 | observed `type` / `name` / `packages` / `interpreter` / `path` / `python`           |
+| tool                        | params                                              | preview rows                                                                                                                                                                                                                                                                     |
+| --------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `edit_solus_entry`          | `{entry_id, text ≤4000}`                            | `Entry: <current text (≤500)> → <new text>`; artifact/config entry → `invalid_args`                                                                                                                                                                                              |
+| `delete_solus_entry`        | `{entry_id}`                                        | `Entry: <text or file name> → null`; an artifact entry's bytes are removed too. A hardware CONFIG entry that names robot computers adds `Robot computer: <n> connected → disconnected: its sign-in, host key record, approved folders, found code and survey are cleared` (§2.2) |
+| `set_hardware_config_field` | `{robot_entity_id, path (dotted), value (scalar)}`  | `<path>: <current or "(unset)"> → <value>`                                                                                                                                                                                                                                       |
+| `link_environment`          | `{name}` — the workspace environment observed by I3 | observed `type` / `name` / `packages` / `interpreter` / `path` / `python`                                                                                                                                                                                                        |
 
 `link_environment` records one of this machine's code environments as an
 `environment/software` CONFIG entry (`services/code_env.py`, §2.3) with `author: "sol"`. The model supplies **only the name**:
@@ -567,14 +576,16 @@ Solus code binds it to the project and the requesting user. It is registered in
 - **One model call** (`purpose: "answer"`, `type: CODE`, the turn's id), metered as the requesting
   user and counted against the turn's `max_model_calls`, never its closing round's. The
   instruction is the Solus constant `FIRMWARE_RECIPE`. The facts follow as fenced data blocks:
-  `topology`, `pins`, `telemetry_library` (the SolusTelemetry API and the channels),
+  `topology`, `pins`, `telemetry_library` (the SolusTelemetry API, constructed with the board's
+  own device ref or the placeholder `<device id>` — hardware.md §4 — and the channels),
   `current_file` (whole, never cut) and `code_style`, the turn's `Code style` preference, which
   the runner binds (`PerceptionTurn.code_style`). The reply is one fenced block or plain text.
 - **The card ceiling.** A write card shows `CARD_ROWS` (40) rows of `ROW_CHARS` (400) characters:
   the file and fingerprint rows, then one row per 400-character chunk of the longer side. A reply
   past it is refused, naming the ceiling, and nothing is proposed.
 - **What it returns.** `{path, content, card_rows, next}`, where `next` says to call
-  `machine.write_file` with exactly that path and content.
+  `machine.write_file` with exactly that path and content (and, for a board with no bound device
+  id, that the person replaces the placeholder `<device id>`).
 - **The card is forced.** The recipe routes its turn to `machine.write_file`
   (`routed_by_firmware`), a term of `BuildExecutionPolicy.prepare`'s predicate: in that turn the
   write keeps its card even in Build mode, since the person asked for firmware, not for a write.
@@ -585,7 +596,8 @@ Solus code binds it to the project and the requesting user. It is registered in
 
 `solus.entry_added {entry_id, section, subsection, kind, context_entity_id?}` · `solus.entry_updated {entry_id}` ·
 `solus.entry_deleted {entry_id, section, kind, removed_document}` — plus the upload's own
-`artifact.uploaded`.
+`artifact.uploaded`. A CONFIG delete that releases a robot computer also files
+`hardware.host_released {brain_id, reason}` (§2.2).
 
 ## 8. Error catalogue
 
@@ -611,15 +623,18 @@ envelope (`meta.limit`, `has_next`, `next_cursor`; a malformed cursor is `400`).
 feed (`/teams/{id}/activity`) serializes the same two new fields. Migration
 `a32000000005` adds the columns and the `(project_id, created_at)` index.
 
-| type                               | emitter                                                                                                                                                                        | `entity_ids`                                                                                                       | `why_ref`                 | payload                                                                                                                             |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `sync.completed`                   | `connectors/runtime._commit_success` (every successful sync)                                                                                                                   | the source's root entity (`code_repo` / `local_clone` / `local_folder` / `cad_document` / `design_export`) or `[]` | —                         | `{source_id, sync_id, entities_created, entities_updated, relations_created, relations_deleted, errors}`; `domain` by source family |
-| `topology.confirmed`               | `TopologyAcceptanceService.confirm` (not on replay)                                                                                                                            | `[robot, brain, *reviewed rows]`                                                                                   | —                         | `{robot_id, operation_id, created}`                                                                                                 |
-| `host.confirmed`                   | `HostTopologyService.confirm` (not on replay)                                                                                                                                  | `[robot, endpoint, software?]`                                                                                     | —                         | `{robot_id, machine_id}`                                                                                                            |
-| `edge.confirmed` / `edge.declined` | `POST …/edges/{id}/confirm` / `decline`                                                                                                                                        | `[src, dst]`                                                                                                       | —                         | `{edge_id, relation_type, reason}`                                                                                                  |
-| `firmware.flashed`                 | `agent/tools/flash_history.record_tool_history`, called from the runner's post-dispatch hook and `confirmations.decide_confirmation` — a clean, executed `code.arduino_upload` | the entity the call named, when this project's                                                                     | —                         | `{tool, port}`                                                                                                                      |
-| `config.bumped`                    | `hardware/store.put_entity_config` (every saved version)                                                                                                                       | `[subject]`                                                                                                        | —                         | `{entry_id, config_version}`                                                                                                        |
-| `finding.resolved`                 | `graph/findings.resolve_finding`                                                                                                                                               | `[finding, *subjects]`                                                                                             | the `fix_ref`             | `{finding_id, rule_id, entry_id}`                                                                                                   |
-| `goal.status_changed`              | `PATCH …/solus/entries/{id}/payload` (§2.1)                                                                                                                                    | `[goal node]`                                                                                                      | first linked conversation | `{entry_id, from, to}`                                                                                                              |
+| type                               | emitter                                                                                                                                                                                                                                                                 | `entity_ids`                                                                                                       | `why_ref`                 | payload                                                                                                                                                                                                                                                                                           |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sync.completed`                   | `connectors/runtime._commit_success` (every successful sync)                                                                                                                                                                                                            | the source's root entity (`code_repo` / `local_clone` / `local_folder` / `cad_document` / `design_export`) or `[]` | —                         | `{source_id, sync_id, entities_created, entities_updated, relations_created, relations_deleted, errors}`; `domain` by source family                                                                                                                                                               |
+| `topology.confirmed`               | `TopologyAcceptanceService.confirm` (not on replay)                                                                                                                                                                                                                     | `[robot, brain, *reviewed rows]`                                                                                   | —                         | `{robot_id, operation_id, created}`                                                                                                                                                                                                                                                               |
+| `host.confirmed`                   | `HostTopologyService.confirm` (not on replay)                                                                                                                                                                                                                           | `[robot, endpoint, software?]`                                                                                     | —                         | `{robot_id, machine_id}`                                                                                                                                                                                                                                                                          |
+| `edge.confirmed` / `edge.declined` | `POST …/edges/{id}/confirm` / `decline`                                                                                                                                                                                                                                 | `[src, dst]`                                                                                                       | —                         | `{edge_id, relation_type, reason}`                                                                                                                                                                                                                                                                |
+| `firmware.flashed`                 | `agent/tools/flash_history.record_tool_history`, called from the runner's post-dispatch hook and `confirmations.decide_confirmation` — an executed `code.arduino_upload` whose result says `device_state: flashed` (a failed, refused or unknown-state flash is no row) | `[part or robot, brain]` from the stored call's `part_entity_id` and `brain_id`, each only when this project's     | —                         | `{tool, device_ref, brain_id, sketch, commit, size_bytes, saved_readback_id}` — from the STORED call's stamps (hardware.md §4): `commit` is the 12-hex head, `-dirty` appended for uncommitted sketch changes, null when not in git; `saved_readback_id` is the chip read the card named, or null |
+| `firmware.read`                    | the same writer and sites — an executed `code.arduino_read_chip` that answered `ok` with a chip signature (a dry run or a failed read is no row)                                                                                                                        | as `firmware.flashed`                                                                                              | —                         | `{tool, device_ref, brain_id, sketch, readback_id, size_bytes, signature, answered_fqbn, match_commit}` — `readback_id` is null when the dump could not be kept, `match_commit` null for an unknown build                                                                                         |
+| `config.bumped`                    | `hardware/store.put_entity_config` (every saved version)                                                                                                                                                                                                                | `[subject]`                                                                                                        | —                         | `{entry_id, config_version}`                                                                                                                                                                                                                                                                      |
+| `finding.resolved`                 | `graph/findings.resolve_finding`                                                                                                                                                                                                                                        | `[finding, *subjects]`                                                                                             | the `fix_ref`             | `{finding_id, rule_id, entry_id}`                                                                                                                                                                                                                                                                 |
+| `goal.status_changed`              | `PATCH …/solus/entries/{id}/payload` (§2.1)                                                                                                                                                                                                                             | `[goal node]`                                                                                                      | first linked conversation | `{entry_id, from, to}`                                                                                                                                                                                                                                                                            |
+
+`firmware.*` payloads never carry a device path, a file path outside the workspace or the flash's ownership token: every value is kept only in its documented shape (a companion's answer of any other shape is stored as null), and the row never raises into the turn. The newest `firmware.read` of a device by a member, when no `firmware.flashed` of that device is newer, is the saved firmware their next flash card names (hardware.md §4).
 
 The `team.activity` live frame is derived from every inserted row as before.

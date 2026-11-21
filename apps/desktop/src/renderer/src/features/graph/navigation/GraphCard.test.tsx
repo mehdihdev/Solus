@@ -15,6 +15,19 @@ const entity: Entity = {
   source_key: 'gh:1'
 }
 
+const base = {
+  entity,
+  point: { x: 0, y: 0 },
+  offset: { x: 0, y: 0 },
+  focused: false,
+  childCount: 0,
+  onSelect: vi.fn(),
+  onEnter: vi.fn(),
+  onBack: vi.fn(),
+  onPreview: vi.fn(),
+  onMove: vi.fn()
+}
+
 afterEach(() => {
   performance.clearMarks()
   performance.clearMeasures()
@@ -138,6 +151,49 @@ describe('GraphCard', () => {
     expect(document.querySelector('.graph-node-mark .graph-domain-dot')).not.toBeNull()
     expect(screen.getByText('no nodes inside')).toBeInTheDocument()
     expect(screen.getByText('code repo')).toBeInTheDocument()
+  })
+
+  // SOLUSDEV-326 P4 (Design B5): one badge, last in the title row before the grip.
+  it('puts its one badge in the title row, after the name and before the grip', () => {
+    render(<GraphCard {...base} badge="brain" />)
+    const heading = document.querySelector('.graph-node-heading')
+    expect([...(heading?.children ?? [])].map((child) => child.className)).toEqual([
+      'graph-node-mark',
+      'graph-node-select',
+      'graph-card-badge',
+      'graph-node-drag'
+    ])
+    const badge = heading?.querySelector('.graph-card-badge')
+    expect(badge).toHaveAttribute('data-badge', 'brain')
+    expect(badge).toHaveTextContent('brain')
+  })
+
+  it('draws live as the word, and nothing without a badge', () => {
+    const { rerender } = render(<GraphCard {...base} badge="live" />)
+    expect(document.querySelector('.graph-card-badge[data-badge="live"]')).toHaveTextContent('live')
+    rerender(<GraphCard {...base} badge={null} />)
+    expect(document.querySelector('.graph-card-badge')).toBeNull()
+  })
+
+  // Design B1: a robot card is one line, not a grid of its parts.
+  it("lets an owner's meta line stand in for its child chips", () => {
+    const child = (id: string): { entity: Entity; childCount: number } => ({
+      entity: { ...entity, id, name: id, type: 'part' },
+      childCount: 0
+    })
+    render(
+      <GraphCard
+        {...base}
+        childCount={2}
+        childPreviews={[child('motor'), child('imu')]}
+        meta="robot · 2 parts · connected"
+      />
+    )
+    expect(screen.queryByRole('button', { name: /^Open / })).toBeNull()
+    expect(document.querySelector('.graph-node-meta')).toHaveTextContent(
+      'robot · 2 parts · connected'
+    )
+    expect(screen.getByRole('button', { name: 'Zoom into firmware' })).toHaveTextContent('2 nodes')
   })
 
   it('Escape on the card no longer navigates (the navigator owns it); ArrowLeft still does', () => {

@@ -48,7 +48,9 @@ NON_TEXT_NOTE = "non-text content omitted (too large to stage)"
 
 #: `code` tools whose output is relayed as `tool_output` frames while they run
 #: (docs/api/code-command-execution.md §5.4).
-STREAMING_CODE_TOOLS: frozenset[str] = frozenset({"run", "test", "exec"})
+STREAMING_CODE_TOOLS: frozenset[str] = frozenset(
+    {"run", "test", "exec", "arduino_upload", "arduino_read_chip"}
+)
 
 
 class ToolCaller(Protocol):

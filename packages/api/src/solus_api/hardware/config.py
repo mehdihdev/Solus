@@ -76,6 +76,7 @@ class TransportKind(enum.StrEnum):
     WIFI = "wifi"
     ETHERNET = "ethernet"
     ROS2 = "ros2"
+    SSH = "ssh"
 
 
 #: Device-ref prefixes are TRANSPORTS. A driver never appears in an identity.
@@ -87,7 +88,17 @@ TRANSPORT_PREFIX: Final[dict[TransportKind, str]] = {
     TransportKind.WIFI: "ip",
     TransportKind.ETHERNET: "ip",
     TransportKind.ROS2: "ros2",
+    TransportKind.SSH: "ssh",
 }
+
+
+#: An `ssh` identity is a host key's fingerprint (unpadded base64url SHA-256), never a name.
+_SSH_FINGERPRINT: Final = re.compile(r"[A-Za-z0-9_-]{43}")
+
+
+def _ssh_binds_a_fingerprint(kind: TransportKind, binding: str) -> None:
+    if kind is TransportKind.SSH and not _SSH_FINGERPRINT.fullmatch(binding):
+        raise ValueError("an ssh identity is a host key fingerprint")
 
 
 def part_ref(device_ref: str, address: str) -> str:
@@ -104,6 +115,11 @@ class TransportBinding(FrozenModel):
     vid: int | None = Field(default=None, ge=0, le=0xFFFF)
     pid: int | None = Field(default=None, ge=0, le=0xFFFF)
     last_seen_path: str | None = Field(default=None, max_length=512)
+
+    @model_validator(mode="after")
+    def _ssh_is_a_fingerprint(self) -> Self:
+        _ssh_binds_a_fingerprint(self.kind, self.binding)
+        return self
 
     @property
     def device_ref(self) -> str:
@@ -255,6 +271,11 @@ class PortableTransportBinding(FrozenModel):
     vid: int | None = Field(default=None, ge=0, le=0xFFFF)
     pid: int | None = Field(default=None, ge=0, le=0xFFFF)
 
+    @model_validator(mode="after")
+    def _ssh_is_a_fingerprint(self) -> Self:
+        _ssh_binds_a_fingerprint(self.kind, self.binding)
+        return self
+
     @property
     def device_ref(self) -> str:
         return f"{TRANSPORT_PREFIX[self.kind]}:{self.binding}"
@@ -269,6 +290,13 @@ class BrainIdentity(FrozenModel):
     binding: PortableTransportBinding | None = None
     via: str | None = Field(default=None, max_length=160, pattern=DEVICE_REF_PATTERN)
     protocol: ProtocolBinding | None = None
+
+    @model_validator(mode="after")
+    def _ssh_is_an_onboard_brain(self) -> Self:
+        if self.binding is not None and self.binding.kind is TransportKind.SSH:
+            if self.kind != "onboard":
+                raise ValueError("only an onboard brain is reached over ssh")
+        return self
 
     @property
     def device_ref(self) -> str | None:

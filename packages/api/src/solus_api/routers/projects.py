@@ -231,16 +231,23 @@ async def update_project(
 ) -> dict[str, Any]:
     require_role(ctx, Role.MEMBER)
     updates = body.model_dump(exclude_unset=True)
+    payload: dict[str, Any] = {"fields": sorted(updates)}
+    # Provided keys replace, an explicit null clears; stored settings hold set keys only.
+    provided = updates.pop("settings", None) or {}
+    if provided:
+        merged = {**ctx.project.settings, **provided}
+        ctx.project.settings = {k: v for k, v in merged.items() if v is not None}
+        payload["settings"] = sorted(provided)  # key names only, never a value
     for field, value in updates.items():
         setattr(ctx.project, field, value)
-    if updates:
+    if payload["fields"]:
         record_activity(
             session,
             team_id=ctx.team.id,
             activity_type="project.updated",
             actor_id=ctx.user.id,
             project_id=ctx.project.id,
-            payload={"fields": sorted(updates)},
+            payload=payload,
         )
     await session.commit()
     await session.refresh(ctx.project)

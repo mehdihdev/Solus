@@ -3,11 +3,14 @@ group (setsid) are tracked from process-table snapshots and killed on stop,
 timeout, shutdown and after a one-shot command's leader exits. Linux makes the
 server a child subreaper so orphans stay in the tree."""
 
+import ctypes
 import os
 import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -235,6 +238,22 @@ def _gone(pid: int) -> bool:
     return False
 
 
+@contextmanager
+def _as_the_server() -> Iterator[None]:
+    """Linux: this test process becomes a child subreaper, as the server does (main), so the
+    orphan reparents here. Otherwise a desktop session's own subreaper (systemd --user) adopts
+    it first, and the tracker never signals a pid that a stranger owns."""
+    if not sys.platform.startswith("linux"):
+        yield
+        return
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    prctl(process_os.PR_SET_CHILD_SUBREAPER, 1)
+    try:
+        yield
+    finally:
+        prctl(process_os.PR_SET_CHILD_SUBREAPER, 0)
+
+
 def test_one_shot_command_cannot_leave_a_setsid_descendant(tmp_path: Path) -> None:
     code = (
         "import subprocess, sys, time\n"
@@ -244,15 +263,17 @@ def test_one_shot_command_cannot_leave_a_setsid_descendant(tmp_path: Path) -> No
         "time.sleep(1.5)\n"
     )
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
-    outcome = execute.default_runner([sys.executable, "-c", code], tmp_path, env, 30)
-    escaped = int(outcome.stdout.split()[0])
-    try:
-        assert _gone(escaped), "a setsid descendant outlived the command"
-    finally:
+    with _as_the_server():
+        outcome = execute.default_runner([sys.executable, "-c", code], tmp_path, env, 30)
+        escaped = int(outcome.stdout.split()[0])
         try:
-            os.kill(escaped, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+            assert _gone(escaped), "a setsid descendant outlived the command"
+        finally:
+            try:
+                os.kill(escaped, signal.SIGKILL)
+                os.waitpid(escaped, 0)  # adopted here, so reaped here
+            except (ProcessLookupError, ChildProcessError):
+                pass
 
 
 def test_main_requests_the_subreaper(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -550,6 +550,26 @@ machine. When a process starts waiting, SOL may be woken for one turn per new pr
 existing continuation cap and budget gates. This relaxes the 2026-10-19 "no stdin" rule only for
 interactive processes; one-shot `code.exec` and shell scripts keep stdin closed.
 
+**Amendment (2026-11-18, SOLUSDEV-326 — approved in-chat by Pratham per ADR-032 tier 2):**
+Narrows the 2026-10-19 auto-run rule. Besides having no risk, a Build auto-run `code.exec` must
+be a read-only command from the list in `docs/api/code-command-execution.md` §10.1: an
+inspection program (`ls`, `cat`, `grep`, `find` without `-exec`/`-delete`/`-fprint`, …), a
+listed read-only subcommand of `ros2`, `arduino-cli` or `pip`, or any system program run with
+exactly `--version` or `--help`. Every other command keeps its card. Why: the risk badges are a
+denylist, and a sandboxed command reaches what Landlock does not mediate: the user's D-Bus and
+systemd, container daemons, terminal multiplexers, and robot buses over ROS 2, CAN and MQTT.
+`ros2 topic pub`, `cansend` and `mosquitto_pub` passed the auto-run check. Badges stay
+informational; Guide and "Confirm every change" are unchanged.
+
+**Amendment (2026-11-19, SOLUSDEV-326 — approved in-chat by Pratham per ADR-032 tier 2):**
+Narrows the 2026-11-18 rule. A Build auto-run `code.exec` must also keep every path it names
+inside the linked folder. Every path argument, option value or `=value` given to a listed reader
+must resolve inside the linked folder, symlinks included. The cloud refuses an absolute, `~` or
+`..` path, and the fork's plan answers a non-`system` scope for any path that resolves outside.
+Anything else keeps its card. Why: a card-free read of `~/.ssh` or `~/.config` would bring files
+from elsewhere on the machine into the conversation, redacted only for known secret formats. The
+bubblewrap sandbox becomes the second layer behind this check.
+
 **Amendment (2026-11-19, SOLUSDEV-329 — fork runtimes on customer machines; approved in-session
 by Mehdi per ADR-032 tier 2):** A Pattern-1 fork's private environment is no longer created inside
 the vendored tree. It is a per-fork virtualenv in a Solus-owned, owner-only (0700 / user-only ACL)
@@ -565,6 +585,19 @@ directory is owner-only, and the stamp matches the shipped lockfile. Otherwise t
 reported as needing setup, never silently skipped. Launchers take the interpreter only from
 `SOLUS_MCP_PYTHON` as set by the companion after those checks, never from PATH. The interpreter
 choice is machine-private (ADR-034). Zero network and zero installs at launch still hold.
+
+**Amendment (2026-11-20, SOLUSDEV-326 — approved in-chat by Pratham per ADR-032 tier 2):**
+Narrows the 2026-11-18 and 2026-11-19 rules. A Build auto-run `code.exec` runs only confined: in a
+bubblewrap namespace around the Landlock helper, with no device nodes, no network, an empty home,
+no other processes, a new session keyring whose calls a seccomp filter refuses, and the linked
+folder read-only (`docs/api/code-command-execution.md` §3.1). Build auto-runs a command only when
+the code server's plan answers `confinable: true`; where it cannot confine (macOS, no trusted
+bubblewrap, a linked folder that is or holds a runtime tree, a code server older than this
+change), every command keeps its card. `ps`, `id` and every `arduino-cli` row left the read-only
+list, so no `arduino-cli` subcommand auto-runs. Approved runs are unchanged: they keep the
+2026-10-18 sandbox, network access included. Why: the device and folder checks are plan-time
+checks with a race and blind spots; the namespace is the second layer that closes what they
+cannot see (user decisions 1A and 2A of 2026-11-19, D1–D5 of 2026-11-20).
 
 ---
 
@@ -753,6 +786,30 @@ Configuration remains separate from graph facts. Parts and ownership remain in t
 User-authored configuration of imported entities is stored in Solus-owned CONFIG entries and manual context relations; provider-owned identities, attributes and containment are not rewritten. Configuration writes validate project ownership, field provenance and expected version. Conflicting proposals require explicit review; observed evidence does not silently replace saved user decisions. Creation and confirmed configuration changes commit atomically before optional connection starts. Existing robot configuration entries migrate in place; nested part configuration is extracted without changing existing graph/configuration identities or losing provenance. Shared project configuration stores portable provenance references and verified values; machine-specific paths and private connection hints remain in Layer 1.
 
 **Layer-1 extension:** projects/<projectId>/hardware.json is a machine-private hardware source/hint document, schema version 1, with an accounts map keyed by authenticated user UUID. Each account has sources keyed by opaque source-reference UUID (path, contentSha256) and bindings keyed by configuration-entry UUID (optional lastSeenPath). Desktop MAIN owns writes through validated, sender-gated picker/import workflows; the local hardware runner reads only references belonging to the authenticated project/account. The cloud has no local-file reader. This file contains no calibration facts, graph ownership, credentials, server-owned settings, or durable ambiguous-port consent. It is never synced or included in model context. Files are at most 256 KiB, with at most 16 accounts and 256 sources/bindings per account; source paths are absolute and at most 4096 characters, port hints at most 512, and content digests are 64 lowercase hexadecimal characters. Unknown fields are rejected; writes are atomic, files 0600 under 0700 directories; newer versions are read-only and corruption produces an explicit relink state. A saved port hint never establishes identity after reconnect.
+
+**Amendment (2026-11-15, SOLUSDEV-326 — approved in-chat per ADR-032 tier 2):** Layer 1 gains
+`ssh/known_hosts`: Solus's own pinned host keys for robot computers. OpenSSH format, one entry
+per host under HostKeyAlias=<brain id>, file 0600 under the 0700 home. Written only after a
+"Trust and pin" card the user approved. A changed key is never rewritten: it stops all work on
+that host until the user re-pins through a new card. No secrets, passwords or private keys live
+there; ssh uses the user's own agent and default keys.
+
+On a robot computer reached over SSH, Solus writes only `~/.solus/agent/<sha256>.pyz` (dir 0700,
+file 0600, content-addressed, standard library only). It runs as the user over the SSH channel's
+stdio: no root, no service, no open port, nothing else written outside that directory.
+
+**Clarified 2026-11-20 (SOLUSDEV-326 P6 — approved in-chat per ADR-032 tier 2):** the
+robot-side rule above bounds Solus's own footprint. What a card the person approved does is
+that card's action, not Solus's footprint: a `hardware.write_host_file` card writes the one
+file it shows, through a temporary sibling renamed over it, and keeps the backup sibling
+`<name>.solus-backup-<UTC>` it names; a `hardware.restart_host_service` card restarts the one
+user unit it shows. Solus writes nothing else on a robot computer.
+
+**Clarified 2026-11-21 (SOLUSDEV-326 P6 — approved in-chat per ADR-032 tier 2):** A survey's
+ROS commands write their log files into a temporary directory that the survey creates and
+removes before it ends, and ROS's middleware may hold short-lived shared-memory files under
+`/dev/shm` while a command runs; a survey that ends normally leaves nothing on the robot
+computer.
 
 **Amended 2026-11-19 (SOLUSDEV-329, human-approved in-chat):** `config.json` gains a key (beside `sol`),
 `mcp_runtime` `{schema_version: 1, python: {mode: auto|path|managed, path?}}`, holding this

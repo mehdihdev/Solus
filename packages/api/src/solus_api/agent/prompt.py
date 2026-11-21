@@ -167,10 +167,15 @@ _COMMAND_NOTE: Final = (
     "words. A bare Enter (code.process_input with empty text) may be sent when the "
     "program needs nothing from the person; any typed answer waits for the person's "
     "approval on its card. Never invent an answer the person has to give. In Build, a "
-    "code.exec of a system program with no risk (no network, install, delete, hardware, "
-    "remote, shell or project code) runs straight away and its result comes back to you "
-    "in this turn; anything else — risky commands, scripts, interpreters, workspace "
+    "read-only code.exec of a system program (ls, cat, grep, find, ros2 pkg list, "
+    "or any program's --version or --help) runs straight away, sandboxed, where the sandbox "
+    "is available (Linux with bubblewrap, never macOS; elsewhere it gets a card) and "
+    "its result comes back to you in this turn; for live ROS topics and nodes use "
+    "code.ros2_topics and code.ros2_nodes; "
+    "anything else — every other command, scripts, interpreters, workspace "
     "programs, processes and profiles — waits for the person's approval on its card. "
+    "To learn a project's pinned toolchain, read its version files (rust-toolchain.toml, "
+    ".tool-versions, .python-version, .nvmrc, global.json) instead of running anything. "
     "Report only what a result says: "
     "never claim a command ran, passed or failed unless its result says so."
 )
@@ -261,7 +266,12 @@ _HARDWARE_LOOK: Final = (
 )
 HARDWARE_NOTE: Final = _HARDWARE_LOOK + (
     "anything that "
-    "restarts, writes to, flashes or moves hardware, or writes the graph, parks a card."
+    "restarts, writes to, flashes or moves hardware, or writes the graph, parks a card. "
+    "A robot computer is reached over SSH: hardware.find_hosts connects to nothing; contacting "
+    "a name only you gave, trusting a new host key, installing the agent, allowing a folder, "
+    "writing a file and restarting a service each park a card; reading a found computer's host "
+    "key, connecting to one already connected, and its survey and code reads (which record on its "
+    "robot) do not."
 )
 #: The reads without the card tools (they register only with the app's live hub): the prompt
 #: never promises a card for a write it offers no tool for.

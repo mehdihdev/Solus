@@ -296,3 +296,71 @@ describe('a card decided in the Hardware page’s slot', () => {
     expect(screen.queryByText('Action rejected.')).toBeNull()
   })
 })
+
+// P5-T14 review: a card never replaces the concrete action. The stored rows the gate kept are
+// drawn under the card's body wherever a carded row is drawn in a thread (CLAUDE.md §7).
+describe('a gated card’s stored rows', () => {
+  const write = (): PendingConfirmation => ({
+    ...row(
+      'w1',
+      'machine.write_file',
+      card({ title: 'Save the edit to blink.ino', primary: 'Save the edit' })
+    ),
+    preview: [
+      { label: 'File', before: null, after: 'firmware/blink.ino' },
+      { label: 'Create directories', before: null, after: 'no' },
+      { label: 'Content', before: 'delay(1000);\n', after: '<b>delay(250);</b>\n' }
+    ]
+  })
+  const changes = async (name: RegExp): Promise<HTMLElement> =>
+    within(await screen.findByRole('region', { name })).getByRole('list', {
+      name: 'Proposed changes'
+    })
+
+  it.each(['page', 'pill'] as const)(
+    'a carded machine.write_file shows File, Create directories and Content in the %s thread',
+    async (layout) => {
+      restore(write())
+      const { container } = render(<SolChat projectId="p1" layout={layout} />)
+      const list = await changes(/Save the edit to/)
+      for (const label of ['File', 'Create directories', 'Content']) {
+        expect(within(list).getByText(label)).toBeInTheDocument()
+      }
+      expect(list).toHaveTextContent('delay(1000);')
+      // Model-written content stays text.
+      expect(list).toHaveTextContent('<b>delay(250);</b>')
+      expect(container.querySelector('b')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Save the edit' })).toBeInTheDocument()
+    }
+  )
+
+  it('a carded code.arduino_compile shows its argv rows', async () => {
+    restore({
+      ...row('c1', 'code.arduino_compile', card({ title: 'Compile blink', primary: 'Compile' })),
+      preview: [
+        {
+          label: 'Exact sandbox argv',
+          before: null,
+          after: 'arduino-cli compile --fqbn arduino:avr:nano'
+        }
+      ]
+    })
+    render(<SolChat projectId="p1" layout="page" />)
+    expect(await changes(/Compile blink/)).toHaveTextContent(
+      'arduino-cli compile --fqbn arduino:avr:nano'
+    )
+  })
+
+  it('a gated card with no stored rows says so; a question shows neither', async () => {
+    restore(
+      row('k1', 'hardware.add_parts', card()),
+      row('q1', 'ask_user', card({ title: 'Which port?' }))
+    )
+    render(<SolChat projectId="p1" layout="page" />)
+    const gated = await screen.findByRole('region', { name: /Found/ })
+    expect(within(gated).getByText(/could not describe its change/)).toBeInTheDocument()
+    const question = screen.getByRole('region', { name: 'Which port?' })
+    expect(within(question).queryByText(/could not describe its change/)).toBeNull()
+    expect(within(question).queryByRole('list', { name: 'Proposed changes' })).toBeNull()
+  })
+})

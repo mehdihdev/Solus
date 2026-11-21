@@ -24,6 +24,7 @@ each xdist worker appends its worker id so workers never share a database.
 import asyncio
 import hashlib
 import os
+import sys
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -63,6 +64,12 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 API_DIR = Path(__file__).resolve().parent.parent
+
+# `scripts/` (e.g. scripts/qa_approver.py) is rootless at the repo root. Appending the root (never
+# prepending, so nothing installed is shadowed) lets a test that imports it collect alone or in a
+# narrowed run, not only after some other module happened to add the root first.
+if str(API_DIR.parent.parent) not in sys.path:
+    sys.path.append(str(API_DIR.parent.parent))
 
 #: Ambient `SOLUS_*` this suite must NOT strip.
 #: - `SOLUS_TEST_DATABASE_URL` names the database to test against (CI sets it).

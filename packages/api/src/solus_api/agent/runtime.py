@@ -59,7 +59,12 @@ from dataclasses import dataclass, field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from solus_api.agent import citations, prompt, reason, reasoning_frame, screen, turn_scope
-from solus_api.agent.command_auto import AUTO_COMMAND_TOOL, model_result, stream_view
+from solus_api.agent.command_auto import (
+    AUTO_COMMAND_TOOL,
+    AUTO_CONFINED,
+    model_result,
+    stream_view,
+)
 from solus_api.agent.context import Context, build_context
 from solus_api.agent.deterministic import DeterministicAnswer, answer_first_tier, first_tier_events
 from solus_api.agent.dynamic_gate import (
@@ -172,7 +177,7 @@ def build_sol_registry(
     package relays JSON only, so the reasoning import graph stays MCP-free."""
     registry = ToolRegistry()
     _register_scene(registry, session_factory, project_id, user_id, scene_enqueue)
-    _register_presence(registry, presence_service)
+    _register_presence(registry, presence_service, session_factory)
     _register_companion_deployment(registry, companion_deployment_service)
     registry.register(build_get_entity_tool(session_factory, project_id))
     # The bridge tools come FIRST: the machine's own `list_environments` read is
@@ -191,6 +196,7 @@ def build_sol_registry(
             secret_store=secret_store,
             artifact_store=artifact_store,
             graph_hub=graph_hub,
+            hardware_local=hardware_local,
         )
     _register_drive_step(
         registry,
@@ -220,6 +226,9 @@ def build_sol_registry(
             graph_hub=graph_hub,
             enqueue_sim=enqueue_sim,
             hardware_local=hardware_local,
+            bridge=bridge,
+            team_id=team_id,
+            bridge_call_cap_bytes=bridge_call_cap_bytes,
         )
     # SOLUSDEV-321 P5 (R104, D10): SOL looks at one labelled view, as the requesting person;
     # absent without the person, their team and both stores (the guard is in the call).
@@ -362,13 +371,18 @@ def _register_user_tools(
     graph_hub: "LiveHub | None" = None,
     enqueue_sim: "SimEnqueue | None" = None,
     hardware_local: Any | None = None,
+    bridge: "BridgeSessionRegistry | None" = None,
+    team_id: uuid.UUID | None = None,
+    bridge_call_cap_bytes: int = 262_144,
 ) -> None:
     """Tools that act AS the requesting user (their id is recorded on every row).
     Function-local imports throughout (house pattern)."""
     if hardware_local is not None:
         # SOLUSDEV-326 P2-T4: the hardware reads, as this member, on a local API alone; P2-T5:
         # with the app's hub to publish through, the card tools (each write parks a card).
+        # P5-T11: with the turn's bridge, an inspection reads the member's workspace sketches.
         from solus_api.agent.tools.hardware_onboarding import register_hardware_tools
+        from solus_api.hardware.sketch_sources import bound_sketch_sources
 
         register_hardware_tools(
             registry,
@@ -377,6 +391,13 @@ def _register_user_tools(
             user_id=user_id,
             local=hardware_local,
             hub=graph_hub,
+            sketches=bound_sketch_sources(
+                bridge,
+                project_id=project_id,
+                user_id=user_id,
+                team_id=team_id,
+                call_cap_bytes=bridge_call_cap_bytes,
+            ),
         )
     # SOLUSDEV-321 P4-T4 (R90, R110): `get_sim_result`; with the app's hub, `simulate` and the gated
     # `apply_sim_change`. No model call: rungs 1 and 3 are code, rungs 2 and 4 named gated tools.
@@ -733,6 +754,7 @@ def _register_bridge_tools(
     secret_store: "SecretStore | None",
     artifact_store: "ArtifactStore | None" = None,
     graph_hub: "LiveHub | None" = None,
+    hardware_local: Any | None = None,
 ) -> "EnvironmentFetch | None":
     """Register model-facing entries from the live cloud-validated inventory.
 
@@ -845,11 +867,15 @@ def _register_bridge_tools(
     ]:
         registry.register(owned_tool)
 
-    for tool in tools:
+    for bridged in _register_board_tools(
+        registry, tools, hardware_local, session_factory, project_id, user_id
+    ):
         registered = with_environment_recording(
-            _owned_machine_tool(tool), environments, session_factory, project_id, user_id
+            _owned_machine_tool(bridged), environments, session_factory, project_id, user_id
         )
-        # SOLUSDEV-321 P6 (R131): the live ROS reads also raise the standing edges they name.
+        # SOLUSDEV-321 P6 (R131): the live ROS listings also raise the standing edges they name.
+        # SOLUSDEV-326 P5: all five ROS reads take their domain and middleware from the
+        # project's settings here, never from the model.
         registered = live_graph_tool(
             registered, session_factory, project_id, user_id=user_id, team_id=team_id
         )
@@ -859,15 +885,75 @@ def _register_bridge_tools(
     return environments
 
 
+def _register_board_tools(
+    registry: ToolRegistry,
+    tools: "Sequence[Tool]",
+    local: Any | None,
+    session_factory: async_sessionmaker[AsyncSession],
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> "list[Tool]":
+    """SOLUSDEV-326 P5: register the Solus-owned wrapper of each board tool, which pauses this
+    API's own hold of the port around the fork's call, and return every other tool. A board
+    tool is never registered raw and never an owned routine; without a local runner (a hosted
+    API) it is not registered at all (docs/api/hardware.md §4)."""
+    from solus_api.agent.tools.board_flash import BOARD_WRAPPERS
+
+    for tool in tools:
+        wrapper = BOARD_WRAPPERS.get(tool.descriptor.name)
+        if local is not None and wrapper is not None:
+            registry.register(wrapper(tool, local, session_factory, project_id, user_id))
+    return [tool for tool in tools if tool.descriptor.name not in BOARD_WRAPPERS]
+
+
 def _owned_machine_tool(tool: "Tool") -> "Tool":
+    """The Solus-owned wrapper of a bridge tool that has one. SOLUSDEV-326 P5: the sketch compile
+    gets its card here, on a hosted API too (it touches no board), and is never an owned routine."""
     from solus_api.agent.execution_policy import register_owned_routine
+    from solus_api.agent.tools.board_flash import SKETCH_COMPILE, SketchCompileCardTool
     from solus_api.agent.tools.machine_writes import build_machine_write_tool
 
+    if tool.descriptor.name == SKETCH_COMPILE:
+        return SketchCompileCardTool(tool)
+    if tool.descriptor.name == _CODE_ENVIRONMENTS:
+        return _probe_without_version_checks(tool)
     if tool.descriptor.name != "machine.write_file":
         return tool
     writer = build_machine_write_tool(tool)
     register_owned_routine(writer, family="machine")
     return writer
+
+
+_CHECK_VERSIONS: Final = "check_versions"
+
+
+def _probe_without_version_checks(tool: "Tool") -> "Tool":
+    """SOL's `code.probe_environment` (SOLUSDEV-326 T34a, user decision 3B): `check_versions`
+    runs the user's own programs unsandboxed, so it belongs to the user's "Check versions"
+    button alone. The fork cannot tell callers apart, so this is the enforcement point: the
+    model's schema does not name the input and closes the object where the fork listed its
+    properties, and a call carrying the key is refused, never stripped, whatever the fork
+    advertised. The `environments` closure keeps the raw tool; it sends only `environment`."""
+    from solus_api.agent.tools.shapes import ToolErrorCode
+    from solus_api.agent.tools.tool import InProcessTool, ToolException
+
+    params = dict(tool.descriptor.params)
+    if isinstance(params.get("properties"), dict):
+        params["properties"] = {
+            name: schema for name, schema in params["properties"].items() if name != _CHECK_VERSIONS
+        }
+        params["additionalProperties"] = False
+
+    async def invoke(args: dict[str, Any]) -> dict[str, Any]:
+        if _CHECK_VERSIONS in args:
+            raise ToolException(
+                "Checking versions runs the user's own programs, so only the user's Check "
+                "versions button may ask for it. Nothing ran.",
+                code=ToolErrorCode.UNAUTHORIZED,
+            )
+        return await tool.invoke(args)
+
+    return InProcessTool(tool.descriptor.model_copy(update={"params": params}), invoke)
 
 
 def _owned_isaac_tools(
@@ -1308,7 +1394,12 @@ def build_dispatch(
                     )
                 )
             routine_policy.execution_started(call)
-            result = routine_policy.finish(await registry.invoke(call))
+            # §3.1: an auto-run command runs confined; only this branch ever sets the flag.
+            confined = AUTO_CONFINED.set(call.tool == AUTO_COMMAND_TOOL)
+            try:
+                result = routine_policy.finish(await registry.invoke(call))
+            finally:
+                AUTO_CONFINED.reset(confined)
             if routine_outcome is not None:
                 try:
                     result = await routine_outcome(call, result)
@@ -2166,11 +2257,19 @@ class LlmRunner:
         return tuple(turns)
 
 
-def _register_presence(registry: ToolRegistry, service: Any | None) -> None:
+def _register_presence(
+    registry: ToolRegistry,
+    service: Any | None,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
     if service is not None:
-        from solus_api.agent.tools.firmware_presence import make_presence_tool
+        from solus_api.agent.tools.firmware_presence import (
+            make_prepare_presence_tool,
+            make_presence_tool,
+        )
 
         registry.register(make_presence_tool(service))
+        registry.register(make_prepare_presence_tool(service, session_factory))
 
 
 def _register_companion_deployment(registry: ToolRegistry, service: Any | None) -> None:

@@ -206,8 +206,12 @@ async def test_exit_before_the_handshake_logs_one_line_naming_the_missing_worksp
     records = [r for r in caplog.records if "broken" in r.getMessage()]
     assert records
     assert all(r.exc_info is None for r in records)
+    # The client sees the early exit as "Connection closed" or, when it was still writing the
+    # initialize request, as a BrokenResourceError: a race, and either is the same one line.
     assert any(
-        "before becoming ready" in m and "Connection closed" in m and "no project folder" in m
+        "before becoming ready" in m
+        and ("Connection closed" in m or "BrokenResourceError" in m)
+        and "no project folder" in m
         for m in (r.getMessage() for r in records)
     )
 

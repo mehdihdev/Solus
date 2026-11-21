@@ -37,12 +37,59 @@ lists from validated arguments.
 
 ## 2. Routes
 
-| Method | Path                                                          | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                               | Success |
-| ------ | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| Method | Path                                                          | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Success |
+| ------ | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
 | GET    | `/api/v1/projects/{project_id}/code-environment?machine_id=…` | This machine's Code environment: `{source, bridge: {connected, code_server}, probe, requirements: {count, files: [..]}, conflicts: [Warning…], proposal}`. `probe` is a LIVE `code.probe_environment` over the caller's own bridge session (null when offline / the server is not ready; one probe per (user, project, machine) is reused for 10 s and never two in flight); `requirements`/`conflicts`/`proposal` come from the graph (`python_requirement` nodes of the machine's local source) and are pure. MEMBER+. | `200`   |
 
-The route emits `code_environment.viewed` ({linked, probed, conflicts}). No other routes: installs, runs and tests happen only through SOL turns and the existing
-`POST /sol/confirmations/{id}` gate.
+The route emits `code_environment.viewed` ({linked, probed, conflicts}). Installs, runs and tests happen only through SOL turns and the existing
+`POST /sol/confirmations/{id}` gate. The one other route is §2.1.
+
+### 2.1 Check versions (SOLUSDEV-326 T34b; user decision 3B, 2026-11-19)
+
+| Method | Path                                                                         | Purpose                                                                                                                      | Success |
+| ------ | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------- |
+| POST   | `/api/v1/projects/{project_id}/code-environment/check-versions?machine_id=…` | The person's own "Check versions" button. No body. Answers the same `data` as the GET, with the checked versions in `probe`. | `200`   |
+
+- **Who.** The same as the GET: authentication, project membership through the central
+  middleware (a non-member gets `404`), MEMBER+, and the machine's `local` source must be
+  the caller's own. It is a write, so the global write rate limit applies.
+- **One at a time, never queued.** One check per (user, project, machine) is in flight
+  at a time, on the API process that holds the machine's bridge session. A second POST
+  for the same key while one runs is refused with `409 check_in_progress`; it does not
+  wait. The check takes the GET probe's lock, so it never runs beside a view's probe (it
+  waits for one already running, at most 25 s). While a check runs, the GET for that key
+  does not wait and starts no probe: `probe` is the last answer the API holds for the
+  key, or `null`.
+- **No database connection while the machine works.** The request's transaction is
+  committed after the `404`/`409` checks and before the probe is sent, so a slow or
+  silent machine holds no pooled connection. After the answer the source is read again
+  under a row lock; a folder unlinked during the check answers `404 not_found` and
+  nothing is stored.
+- **What runs.** One `code.probe_environment` with `{check_versions: true}` over the
+  caller's own bridge session, bounded to 120 s (nine programs at 10 s each, §4). This
+  route is the only sender of that input. It is never a SOL tool: no tool descriptor
+  names it, and SOL's own probe refuses the input (§4).
+- **What is stored.** Each `python`, `interpreters` and `uv` entry of the answer that
+  validates strictly (the fields of §4, no others) with `version_source: "checked"`, a
+  version, a `size` and an `mtime_ns` is kept as `{path, size, mtime_ns, version}` on the
+  machine's `local` source, under a private config key that the source view never
+  serialises. The record is replaced on every check: the new answers, plus the earlier
+  ones whose path, size and mtime the fresh probe still reports. At most 16 are kept.
+  A re-link of the folder (`POST /local-folder`) rewrites the source's config, so the
+  record is lost and the person checks again.
+- **What the GET shows.** `probe` entries keep the fork's file-derived `version` and
+  `version_source` as they are. An entry with `version: null` whose `path`, `size` and
+  `mtime_ns` all equal a stored record's answers `version` from the record and
+  `version_source: "checked"`. A program whose file changed matches nothing and stays
+  "version not checked". The merge never starts a program.
+- **Event.** `code.environment.versions_checked` `{count}`: how many checked versions
+  the answer carried. Consent-gated like every data event. No path, no version.
+- **Errors.** `404 not_found` (non-member, or no linked folder of the caller's on this
+  machine, also when it was unlinked during the check), `409 bridge_offline` (the
+  machine is not connected, or its `code` server does not offer the probe),
+  `409 check_in_progress` (a check for the same key is already running),
+  `502 probe_failed` (no answer in time, a refusal, or an
+  answer that is not the §4 shape). Nothing is stored on any of them.
 
 ## 3. Scan extension (the `local` server, `docs/api/local-folder.md` §4)
 
@@ -78,14 +125,14 @@ name `<name> <specifier>`, props `{name, specifier, extras, source_file, ecosyst
 
 Workspace-confined; the workspace IS the linked folder. Composed names `code.<tool>`.
 
-| tool                 | gated   | args                                                                                       | answer                                                                                                                                                                                                                                                                                                                                                                    |
-| -------------------- | ------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `probe_environment`  | no      | `{environment?: "sim"}`                                                                                       | `{python: {path, version} \| null, interpreters: [{path, version}] ≤8, venv: {path, python_version, packages: [{name, version}] ≤300, truncated} \| null, conda: {path, envs: [names] ≤32} \| null, uv: {path, version} \| null}` — `venv` is the workspace's `.venv`/`venv`/`env` (first found); packages via `<venv>/bin/python -m pip list --format json`, or `uv pip list --python <venv python>` when the venv has no pip — a `uv venv` ships none (argv, 60 s) |
-| `plan`               | no      | `{action: create_environment\|install\|run\|test, args: {...}}`                            | `{argv: [...], cwd: ".", ok: bool, reason: str \| null}` — the EXACT argv the action would run, or the refusal reason. Pure: no execution                                                                                                                                                                                                                                 |
-| `create_environment` | **yes** | `{path?: ".venv", python?: "3.12"}`                                                        | `{ok, path, argv, exit_code, stdout_tail, stderr_tail, duration_ms}` — `python3[.X] -m venv <path>` (uv when present: `uv venv --python X <path>`); refuses an existing path                                                                                                                                                                                              |
-| `install`            | **yes** | `{packages: [≤64 PEP 508 strings], environment?: ".venv"}`                                 | same result shape — `<venv>/bin/python -m pip install -- <pkgs…>` (uv pip when present); refuses `-`-prefixed items, URLs, paths                                                                                                                                                                                                                                          |
-| `run`                | **yes** | `{script: "policy/train.py", args?: [≤32], environment?: ".venv", timeout_seconds?: ≤600}` | same — `<venv>/bin/python -- <script> <args…>`; script confined to the workspace                                                                                                                                                                                                                                                                                          |
-| `test`               | **yes** | `{target?: "tests", environment?: ".venv", timeout_seconds?: ≤600}`                        | same — `<venv>/bin/python -m pytest -q -- <target>`; target confined                                                                                                                                                                                                                                                                                                      |
+| tool                 | gated   | args                                                                                       | answer                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------- | ------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `probe_environment`  | no      | `{environment?: "sim"}`                                                                    | `{python: {path, version} \| null, interpreters: [{path, version}] ≤8, venv: {path, python_version, packages: [{name, version}] ≤300, truncated} \| null, conda: {path, envs: [names] ≤32} \| null, uv: {path, version} \| null}` — `venv` is the workspace's `.venv`/`venv`/`env` (first found); packages via `<venv>/bin/python -m pip list --format json`, or `uv pip list --python <venv python>` when the venv has no pip — a `uv venv` ships none (argv, 60 s) |
+| `plan`               | no      | `{action: create_environment\|install\|run\|test, args: {...}}`                            | `{argv: [...], cwd: ".", ok: bool, reason: str \| null}` — the EXACT argv the action would run, or the refusal reason. Pure: no execution                                                                                                                                                                                                                                                                                                                            |
+| `create_environment` | **yes** | `{path?: ".venv", python?: "3.12"}`                                                        | `{ok, path, argv, exit_code, stdout_tail, stderr_tail, duration_ms}` — `python3[.X] -m venv <path>` (uv when present: `uv venv --python X <path>`); refuses an existing path                                                                                                                                                                                                                                                                                         |
+| `install`            | **yes** | `{packages: [≤64 PEP 508 strings], environment?: ".venv"}`                                 | same result shape — `<venv>/bin/python -m pip install -- <pkgs…>` (uv pip when present); refuses `-`-prefixed items, URLs, paths                                                                                                                                                                                                                                                                                                                                     |
+| `run`                | **yes** | `{script: "policy/train.py", args?: [≤32], environment?: ".venv", timeout_seconds?: ≤600}` | same — `<venv>/bin/python -- <script> <args…>`; script confined to the workspace                                                                                                                                                                                                                                                                                                                                                                                     |
+| `test`               | **yes** | `{target?: "tests", environment?: ".venv", timeout_seconds?: ≤600}`                        | same — `<venv>/bin/python -m pytest -q -- <target>`; target confined                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Rules: a workspace directory counts as a venv only when it carries a `pyvenv.cfg` AND its
 interpreter resolves OUTSIDE the linked folder (every venv links or copies the base
@@ -98,6 +145,51 @@ group. No network at LAUNCH of the server (ADR-031) — `install` reaching PyPI 
 under the amendment. The four gated tools declare `timeout_seconds: 630` in the allowlist (the
 cloud dispatch bound; above the server's own 600 s cap, so the cloud never reports TIMEOUT
 while a child still runs).
+
+**The probe's own captures (SOLUSDEV-326; `code-command-execution.md` §9.1).** The probe is
+the exception to `cwd` = workspace: `[exe, "--version"]` and `[conda, "env", "list", "--json"]`
+run from an empty private directory under `~/.solus/code-info`, never the linked folder. A
+program under the user's home, or one the user can write or owns, is not started by the
+automatic probe: `python`, an `interpreters` entry and `uv` then answer from files, or
+`version: null` ("version not checked"), as the next paragraph says. A system interpreter
+whose `--version` fails is still left out.
+
+**Versions from files, and `check_versions` (SOLUSDEV-326 T34a; user decision 3B,
+2026-11-19).** The args are now `{environment?: "sim", check_versions?: true}`, validated
+strictly: an extra field or a `check_versions` that is not a real boolean refuses the call.
+For a program the user controls, an `interpreters` entry (so `python` too) and `uv` answer one
+of three shapes:
+
+| shape                                                        | when                                                                                                                                 |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `{path, version, version_source}`                            | a file states the version; nothing is executed. `version_source` is `cellar`, `pyvenv.cfg`, `conda-meta`, `uv-receipt` or `lib`      |
+| `{path, version: null, size, mtime_ns}`                      | no reliable file source: "version not checked". `size` (bytes) and `mtime_ns` are the program file's, links followed                 |
+| `{path, version, version_source: "checked", size, mtime_ns}` | only with `check_versions: true`: `[program, "--version"]` ran from the private directory with the isolated environment, 10 s, 1 MiB |
+
+`lib` is a partial version (`"3.12"`, from the one `lib/pythonX.Y` directory beside the
+interpreter); the others are full. The sources, their order and their bounds are in
+`code-command-execution.md` §9.1. A system program's entry is unchanged: `{path, version}`.
+
+`check_versions: true` is the user's "Check versions" button and nothing else. It runs only
+the user-controlled interpreters and `uv` that no file answered, never a program in the
+linked folder, and never conda. A check that fails leaves the second shape. SOL never sets it:
+SOL's copy of the tool does not advertise the input and refuses a call carrying it
+(`code-command-execution.md` §9.1). The API sends it only from the user's own request
+(the §2.1 route, and no other), and keeps a checked version for a
+`path` while that file's `size` and `mtime_ns` stay the same. `size` and `mtime_ns` can be
+missing when the file cannot be stat'd.
+
+**A conda the user controls is read from disk (SOLUSDEV-326 T27).** Nothing is executed. Its
+`envs` are the names (last path component, ≤ 39 chars, ≤ 32 names, first seen wins) of, in the
+order `conda env list` answers: the conda root as base (the directory two above the resolved
+`conda`, e.g. `~/miniconda3` for `~/miniconda3/bin/conda`), the root's `envs/` subdirectories
+(sorted; ≤ 4096 entries scanned), then the absolute paths listed in
+`~/.conda/environments.txt` (first 64 KiB). Each is kept only when it is a directory holding
+`conda-meta/`, and a path met twice is listed once; a path that cannot be checked (no
+permission, too long) is dropped alone, never the whole entry. From either source, each
+byte of a name that is not UTF-8 is answered as `?`. So `envs: []` now means no environment
+was found on disk, and the fields and bounds are those of the executed
+`[conda, "env", "list", "--json"]` answer a system conda still gives.
 
 ## 5. SOL tools and the approval card
 
@@ -118,14 +210,14 @@ split: bool}`. Not gated.
 - The tool turn the NEXT model reads carries the command's outcome, not just the gate's:
   `code.test → approved by you and applied ok; the command exited 1 — output tail: …` (≤ 400
   chars, redacted like every untrusted machine text; `exited 0` on success; `the server refused
-  to run it: <reason ≤ 200>` on a refusal). Only a result carrying an `exit_code` key is a
+to run it: <reason ≤ 200>` on a refusal). Only a result carrying an `exit_code` key is a
   command's. Without it SOL could only say "applied ok" about a failed run.
 
 ## 6. Errors
 
-`404 not_found` (non-member, unknown source), `409 bridge_offline` is NOT used here — the route
+`404 not_found` (non-member, unknown source), `409 bridge_offline` is NOT used by the GET — it
 answers `probe: null` with `bridge.connected` false rather than failing; tool refusals are
-tool results, never HTTP errors.
+tool results, never HTTP errors. The check-versions POST has its own errors (§2.1).
 
 ## SOLUSDEV-260 named environment observation
 

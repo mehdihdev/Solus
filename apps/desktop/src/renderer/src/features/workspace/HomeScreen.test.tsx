@@ -758,7 +758,8 @@ function homeProjectManagementTests(): void {
     expect(home.actions.editProject).toHaveBeenCalledWith(
       'p1',
       'Rover MK3',
-      'six-wheel rover with a lidar'
+      'six-wheel rover with a lidar',
+      undefined // the ROS 2 settings were not touched
     )
   })
 

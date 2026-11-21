@@ -24,12 +24,16 @@ export const RESUME_TOOLS: ReadonlySet<string> = new Set([
 export const COMMAND_TOOLS: ReadonlySet<string> = new Set([...RESUME_TOOLS, 'code.process_input'])
 
 /** Tools whose approved call streams incremental output (§5.4). drive.step's
- *  output is its progress lines (sol-drive.md §4), read by the A3 strip. */
+ *  output is its progress lines (sol-drive.md §4), read by the A3 strip. The two
+ *  board tools stream the write, the read back and the comparison builds; the
+ *  Hardware slot shows their newest line on the pressed card (SOLUSDEV-326 P5). */
 const OUTPUT_TOOLS: ReadonlySet<string> = new Set([
   'code.exec',
   'code.run',
   'code.test',
-  'drive.step'
+  'drive.step',
+  'code.arduino_upload',
+  'code.arduino_read_chip'
 ])
 
 const RISK_TOKEN = /^[a-z_]{1,32}$/

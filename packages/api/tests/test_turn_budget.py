@@ -150,7 +150,7 @@ def test_input_tokens_cap_is_per_round_budget_plus_headroom(
     headroom = FIXED_PROMPT_TOKENS + limits.tool_calls * one_result
     assert (one_result, headroom) == (
         1_000,
-        {ActionMode.GUIDE: 27_000, ActionMode.DO: 43_000}[mode],
+        {ActionMode.GUIDE: 29_000, ActionMode.DO: 45_000}[mode],
     )
     assert limits.max_input_tokens == config.context_budget.total_for(tier) + headroom
 
@@ -719,6 +719,7 @@ async def test_a_budget_hit_is_stored_on_the_turn_and_sent_in_its_completed_even
         "aborted": None,
         "answer_source": None,
         "budget_reached": hit,
+        "thinking_chars": 0,
     }
 
 
@@ -749,6 +750,7 @@ async def test_a_first_tier_turns_completed_event_carries_its_answer_source(
         "aborted": None,
         "answer_source": "graph",
         "budget_reached": None,
+        "thinking_chars": 0,
     }
 
 
@@ -829,4 +831,5 @@ async def test_the_route_stores_a_turns_research_sources_and_leaves_its_complete
         "aborted",
         "answer_source",
         "budget_reached",
+        "thinking_chars",  # main's f5042483 (thought-summary count); research still adds no key
     }

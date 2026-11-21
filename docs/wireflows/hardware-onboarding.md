@@ -122,6 +122,32 @@ Built in `features/hardware` (`HwCard`, `CardSlot`, `DoneSoFar`).
   mono label and a 220 px input; the primary is disabled while the field is empty. Buttons sit on
   the right: the primary, and the secondary as a ghost when there is one. A status line and a
   progress bar are drawn only when the page passes them (the Card contract carries none).
+- **The complete action is behind "more"** (SOLUSDEV-326 P5; contract §Cards 3). An open card
+  carries its stored, redacted rows (`OpenCard.preview`). When it has any, "more" is offered in
+  Expert and Guide alike and shows, under the body and the Guide-only `more` sentence, every row:
+  its label, then `before → after` (or the value alone when nothing is replaced), as text with
+  its line breaks kept. The rows sit in one bounded region (at most 168 px, scrolling inside, in
+  the Tab order) so a 50-row action never covers the page; the opened card still lies over "Done
+  so far", as any opened card does. So the edit card shows the whole change, the flash card its
+  commit, size and saved firmware, and `add_parts` every part past "and N more". The expired
+  card shows no rows. Rows are presentation only: the decision is still a decision and nothing
+  else, on the stored arguments.
+- **The live status line.** While the approval of a tool that streams output runs
+  (`code.arduino_upload`, `code.arduino_read_chip`, and the command tools of
+  `docs/api/code-command-execution.md` §5.4), the slot reads
+  `GET …/sol/confirmations/{id}/output` once a second, from the press until the decision
+  settles, and the pressed card shows the newest output line as its status: one line, at most
+  120 characters, escape sequences and control characters stripped, printed as text and not
+  announced (the slot is a live region). Nothing is read for "Not now", an edit, a question or
+  a tool that streams none; a failed read costs the line only. The pulsing dot follows the
+  app's reduced-motion rule and the card's leave is unchanged.
+- **The firmware chain is cards SOL sequences, never one card** (SOLUSDEV-326 P5; docs/api/
+  hardware.md §4): the edit ("Edit `<file>`" · Save the edit, an offer, `machine.write_file`),
+  then the compile ("Compile `<sketch>` for the Nano" · Compile, an offer: nothing on the board
+  changes), then the flash ("Approve: flash `<sketch>`" · Approve, the amber approval). Each is
+  its own parked call, takes the slot in turn, and SOL continues after any decision on it. The
+  edit card's body names the file, its line count and its size; the whole change is its stored
+  rows.
 - **The start card** is local, never a parked call: "Plug in your hardware", one button, "Connect
   a robot computer", which sends that sentence to SOL. Pressed while SOL is still replying, the
   sentence waits for that turn and goes after it (as does "Ask again" on an expired card). The start card leaves on the press, so it cannot be pressed
@@ -299,13 +325,16 @@ this page.
 
 ## What else still renders hardware
 
-- **The robot sidebar** (`docs/wireflows/workspace.md` §Physical Robot): the parts the robot
-  contains, its connection line, pending link suggestions with Accept and Reject, Rename and the
-  two-step Delete robot (its parts are retained, and appear on this page under "Not on a robot").
-  It lists no unassigned parts and has no Attach: lone parts live on this page, and attaching one
-  to a robot is SOL's (`hardware.add_parts`).
+- **The robot panel** (`docs/wireflows/workspace.md` §Physical Robot; Design B1): the robot's
+  name with Rename, the Robot and status chips and `robot · N parts · M brains`, then Parts,
+  Config, Calibration, Live Bench and In this workspace, plus pending link suggestions with
+  Accept and Reject when there are any, and the two-step Delete robot (its parts are retained,
+  and appear on this page under "Not on a robot"). It lists no unassigned parts and has no
+  Attach: lone parts live on this page, and attaching one to a robot is SOL's
+  (`hardware.add_parts`).
 - **The Hardware CONFIG editor and its private sources panel**, below.
-- **The robot topology graph** (robot → brain → bus → device → part) in the Workspace; a board
+- **The robot as wired** (robot → brains → endpoints and buses → parts, four columns) in the
+  Workspace, shown when a robot is opened (`docs/wireflows/workspace.md` §Physical Robot); a board
   that is both an upstream device and a downstream brain appears once, and missing facts say
   unknown.
 

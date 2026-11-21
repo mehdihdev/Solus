@@ -27,15 +27,21 @@ NEVER_REPLAYED = {
     "profile_delete",
     "install",
     "create_environment",
+    # A board that may already have restarted is never restarted again by a retry.
+    "arduino_upload",
+    "arduino_read_chip",
 }
+BOARD_TOOLS = ["arduino_upload", "arduino_read_chip"]
 
 
 def test_streaming_and_never_replayed_sets_are_the_documented_ones() -> None:
-    assert STREAMING_CODE_TOOLS == frozenset({"run", "test", "exec"})
+    assert STREAMING_CODE_TOOLS == frozenset({"run", "test", "exec", *BOARD_TOOLS})
     assert NEVER_REPLAYED_CODE_TOOLS == frozenset(NEVER_REPLAYED)
 
 
-async def test_exec_progress_is_relayed_before_the_result() -> None:
+@pytest.mark.parametrize("tool", ["exec", *BOARD_TOOLS])
+async def test_exec_progress_is_relayed_before_the_result(tool: str) -> None:
+    expected = tool
     sent: list[dict[str, Any]] = []
 
     class FakeSupervisor:
@@ -47,7 +53,7 @@ async def test_exec_progress_is_relayed_before_the_result() -> None:
             *,
             progress_callback: ProgressFnT | None = None,
         ) -> CallToolResult:
-            assert (server, tool) == ("code", "exec")
+            assert (server, tool) == ("code", expected)
             assert progress_callback is not None
             await progress_callback(1, None, json.dumps({"stream": "stderr", "text": "built\n"}))
             return CallToolResult(content=[], structuredContent={"ok": True})
@@ -56,7 +62,7 @@ async def test_exec_progress_is_relayed_before_the_result() -> None:
         sent.append(json.loads(raw))
 
     dispatcher = Dispatcher(FakeSupervisor(), send)
-    dispatcher.handle_tool_call(ToolCallIn(call_id="c1", tool="code.exec", args={"argv": ["ls"]}))
+    dispatcher.handle_tool_call(ToolCallIn(call_id="c1", tool=f"code.{tool}", args={}))
     await dispatcher.wait_idle()
     assert [row["type"] for row in sent] == ["tool_output", "tool_result"]
     assert sent[0]["data"]["stream"] == "stderr" and sent[0]["data"]["text"] == "built\n"
