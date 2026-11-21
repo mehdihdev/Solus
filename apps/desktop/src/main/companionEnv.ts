@@ -239,3 +239,22 @@ function allowedHosts(configuredUrl: string | undefined): string {
   }
   return [...hosts].join(',')
 }
+
+/** SOLUSDEV-329 (mcp-fork-runtime.md §2, §6): the env for a `runtime …` CLI
+ *  run. Dev inherits (so the per-worktree SOLUS_COMPANION_MCP_ENVS_ROOT
+ *  override passes through); packaged starts from the allowlist, so the
+ *  override — which packaged builds never set — and PYTHON* never reach it.
+ *  No bridge variables: the CLI dials nothing. */
+export function runtimeCliEnv(
+  inherited: Record<string, string | undefined>,
+  packaged: boolean,
+  devIntegrationsRoot: string | null = null
+): Record<string, string | undefined> {
+  if (packaged) return allowlisted(inherited)
+  // Dev: the CLI is the repo's companion, with no mcp/ beside it — without the
+  // forks root `provision` has nothing to build (the companion child gets the
+  // same value from companionEnv).
+  const env = { ...inherited }
+  fillAbsent(env, 'SOLUS_COMPANION_INTEGRATIONS_ROOT', devIntegrationsRoot)
+  return env
+}

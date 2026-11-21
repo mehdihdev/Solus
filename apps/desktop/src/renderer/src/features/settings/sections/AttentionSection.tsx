@@ -8,6 +8,8 @@ import { ATTENTION_ANCHOR } from '../settingsSections.constants'
 import { RevealList } from '../Reveal'
 import type { AttentionItem } from '../attention'
 import { DRIVE_HELPER_NAME } from '../driveCopy'
+import { attentionBody } from '../pythonTools/pythonToolsCopy'
+import { useSettingsStore } from '../../../store/settingsStore'
 
 export interface AttentionActions {
   openCaptureSettings: () => void
@@ -20,6 +22,8 @@ export interface AttentionActions {
   turnOffDrive: () => void
   /** Slice 3b: open System Settings › Login Items. */
   openDriveApproval: () => void
+  /** SOLUSDEV-329: scroll to Python for local tools and start setup. */
+  setupLocalTools: () => void
 }
 
 const SCREEN_RECORDING_PATH = 'System Settings › Privacy & Security › Screen Recording › Solus'
@@ -123,6 +127,29 @@ function DriveApprovalCard({ actions }: { actions: AttentionActions }): React.JS
   )
 }
 
+function PythonToolsCard({
+  item,
+  actions
+}: {
+  item: Extract<AttentionItem, { kind: 'python_tools' }>
+  actions: AttentionActions
+}): React.JSX.Element {
+  const mode = useSettingsStore((s) => s.solMode)
+  return (
+    <Callout
+      tone="warn"
+      title="Local tools need setup"
+      actions={
+        <Button kind="primary" size="sm" onClick={actions.setupLocalTools}>
+          Set up local tools
+        </Button>
+      }
+    >
+      {attentionBody(item.tools, mode)}
+    </Callout>
+  )
+}
+
 function AttentionCard({
   item,
   actions
@@ -137,6 +164,8 @@ function AttentionCard({
       return <DriveApprovalCard actions={actions} />
     case 'drive':
       return <DriveCard item={item} actions={actions} />
+    case 'python_tools':
+      return <PythonToolsCard item={item} actions={actions} />
     case 'trial':
       return (
         <Callout

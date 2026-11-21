@@ -550,6 +550,22 @@ machine. When a process starts waiting, SOL may be woken for one turn per new pr
 existing continuation cap and budget gates. This relaxes the 2026-10-19 "no stdin" rule only for
 interactive processes; one-shot `code.exec` and shell scripts keep stdin closed.
 
+**Amendment (2026-11-19, SOLUSDEV-329 — fork runtimes on customer machines; approved in-session
+by Mehdi per ADR-032 tier 2):** A Pattern-1 fork's private environment is no longer created inside
+the vendored tree. It is a per-fork virtualenv in a Solus-owned, owner-only (0700 / user-only ACL)
+directory under the user's app-data folder (`mcp-envs/<fork>/`), built at setup time and never at
+launch: `python -m venv` from a base interpreter, then `pip install --require-hashes
+--only-binary=:all: --no-deps` from the fork's committed lockfile (PyPI over HTTPS; no sdists, no
+build scripts). The base interpreter is the user's chosen or auto-detected CPython 3.12 or 3.13;
+otherwise, with the user's consent, a Solus-managed python-build-standalone 3.12 downloaded into
+the same app-data folder and verified against a SHA-256 pinned per OS/arch in a Solus-authored
+manifest. Each env carries a stamp (base interpreter path and version, lockfile SHA-256); the
+companion launches a fork only if its interpreter resolves inside the `mcp-envs` root, the
+directory is owner-only, and the stamp matches the shipped lockfile. Otherwise the fork is
+reported as needing setup, never silently skipped. Launchers take the interpreter only from
+`SOLUS_MCP_PYTHON` as set by the companion after those checks, never from PATH. The interpreter
+choice is machine-private (ADR-034). Zero network and zero installs at launch still hold.
+
 ---
 
 ## ADR-032: Agent-editable governance docs (two-tier)
@@ -737,6 +753,11 @@ Configuration remains separate from graph facts. Parts and ownership remain in t
 User-authored configuration of imported entities is stored in Solus-owned CONFIG entries and manual context relations; provider-owned identities, attributes and containment are not rewritten. Configuration writes validate project ownership, field provenance and expected version. Conflicting proposals require explicit review; observed evidence does not silently replace saved user decisions. Creation and confirmed configuration changes commit atomically before optional connection starts. Existing robot configuration entries migrate in place; nested part configuration is extracted without changing existing graph/configuration identities or losing provenance. Shared project configuration stores portable provenance references and verified values; machine-specific paths and private connection hints remain in Layer 1.
 
 **Layer-1 extension:** projects/<projectId>/hardware.json is a machine-private hardware source/hint document, schema version 1, with an accounts map keyed by authenticated user UUID. Each account has sources keyed by opaque source-reference UUID (path, contentSha256) and bindings keyed by configuration-entry UUID (optional lastSeenPath). Desktop MAIN owns writes through validated, sender-gated picker/import workflows; the local hardware runner reads only references belonging to the authenticated project/account. The cloud has no local-file reader. This file contains no calibration facts, graph ownership, credentials, server-owned settings, or durable ambiguous-port consent. It is never synced or included in model context. Files are at most 256 KiB, with at most 16 accounts and 256 sources/bindings per account; source paths are absolute and at most 4096 characters, port hints at most 512, and content digests are 64 lowercase hexadecimal characters. Unknown fields are rejected; writes are atomic, files 0600 under 0700 directories; newer versions are read-only and corruption produces an explicit relink state. A saved port hint never establishes identity after reconnect.
+
+**Amended 2026-11-19 (SOLUSDEV-329, human-approved in-chat):** `config.json` gains a key (beside `sol`),
+`mcp_runtime` `{schema_version: 1, python: {mode: auto|path|managed, path?}}`, holding this
+machine's base-interpreter choice for MCP fork environments (ADR-031 amendment 2026-11-19).
+Readers preserve unknown keys and refuse a newer `schema_version`.
 
 ---
 
