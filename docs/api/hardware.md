@@ -1,6 +1,6 @@
 # Hardware ownership and onboarding route plan
 
-**Last updated:** 2026-11-21 (SOLUSDEV-326 P6 robot computers over SSH: the nine host tools, holding and releasing a computer, the config writer's `ssh` rule (§2), host_id on devices (add_parts takes its computer from the inspection), the §262 amendment; SOLUSDEV-326 brain list; hardware not yet in the graph, §1a; device memory, "Not now", a declined device offer and `GET /expected`, and the plug-in inspection, §4; one session opener, §6). **Status:** integrated SOLUSDEV-251/252/250 route plan for
+**Last updated:** 2026-11-22 (SOLUSDEV-326 P7 closing fact-check: servo buses and guided steps as built; P6 robot computers over SSH: the nine host tools, holding and releasing a computer, the config writer's `ssh` rule (§2), host_id on devices (add_parts takes its computer from the inspection), the §262 amendment; SOLUSDEV-326 brain list; hardware not yet in the graph, §1a; device memory, "Not now", a declined device offer and `GET /expected`, and the plug-in inspection, §4; one session opener, §6). **Status:** integrated SOLUSDEV-251/252/250 route plan for
 SOLUSDEV-260. Explicitly labeled SOLUSDEV-253/256 sections remain approved future design,
 not a claim that observation routes or the full two-screen redesign have shipped.
 **Authority:** ADR-034 amendment 2026-09-07, ADR-025/027/012/031;
@@ -193,6 +193,8 @@ changes nothing returns 0 and emits nothing. Otherwise one data
 event is written with the commit: `hardware.added_to_graph` or `hardware.removed_from_graph`
 `{entity_id, kind: robot|part, count}`. One `graph.changed` (`entities_updated = count`) follows
 the commit. SOL's tool (P2) calls the same `hardware.in_graph.set_in_graph` service.
+
+**The Remove button for a lone part (SOLUSDEV-326 FU-B).** The Robot parts list (`features/hardware/PartsList.tsx`) shows one text button on a part no robot holds, in the place and size of Add: **Add** while the part is not in the graph, **Remove** once it is. It has no card. It sends this route with the new `in_graph` state, then the list reads again. Its refusals are the route's own: only the recorded onboarder may take the part out (403 `forbidden`, "Only the person who onboarded this hardware can take it out of the graph."), and a config someone else can see that names it refuses with the 409 reason above. The list prints a refusal under the table, in the server's words, for as long as the part's row is on show. Because an in-graph part is visible to every member, a teammate sees Remove on a lone part they did not onboard and gets that 403. A robot's part has no button of its own.
 
 A machine's `devices`, `dismissed` and `recent_commands` are its owner's alone: the entity
 serializer leaves them out for anyone else, and no model-facing read carries them. The device
@@ -543,6 +545,18 @@ cannot parse is never the model's arguments to fix.
 | `hardware.read_evidence`    | `{source: firmware \| host_config, robot_id, brain_id, source_ref}` → the extraction's rows, notes and `proposal_digest` (`TopologyProposalService.propose`, read-only); without `source_ref`, the caller's authorized `{source_ref, suffix}`, listed from their local state with no file opened (one that moved or changed is still listed; reading it refuses). `{source: cad, part_id}` → the CAD link's candidate robot or null (`cad_association`, which files no suggestion). |
 | `hardware.prepare_presence` | `{robot_id, brain_id, profile_id, kind, channel, wiring_proposal_id?}` → `{plan_id, source_sha256, binary_sha256, profile, status}`: a presence plan compiled for `hardware.flash_presence`, never its source. Only with the local presence provider (see "local presence preparation and gated flash").                                                                                                                                                                            |
 | `hardware.search_library`   | `{q, kind?, limit?}` → the library's hits `{kind, id, name, manufacturer, summary}`.                                                                                                                                                                                                                                                                                                                                                                                                |
+
+**Cameras (SOLUSDEV-326 P7).** USB cameras on this computer come from the video device list the
+system keeps (`livebench.local.list_cameras`); no camera node is ever opened and no frame is
+read. `hardware.list_devices` appends one row per camera, kind `usb_video`, ref `uvc:<serial>`, or
+`uvc:port-<usb path>` when the camera reports no usable serial (two cameras sharing a serial both
+use their port). `hardware.inspect_device` takes only the group ref `uvc:this-computer` (any other
+`uvc:` ref is refused with "Inspect uvc:this-computer"); it needs no restart card and its rows are
+the cameras. `hardware.add_parts` on that inspection parks one card ("Found N cameras on this
+computer", field "Names", "Add" / "Not now") and writes one part per camera, alone or under an
+existing robot (a new robot is refused), each with a `video` channel and a `usb_video` brain; no
+session starts. A camera already held by a part is refused with 409 "conflict"; a holder the
+caller may not see is never named ("already a teammate's hardware that isn't in the graph yet").
 
 `hardware.inspect_device` interrogates with the 0.5 s budget, as the caller in this project (their
 own session's port is listened to), with every source the caller authorized here
@@ -1384,6 +1398,1027 @@ computer no robot holds still carried; "Releasing a computer" says whose event i
   2026-11-21). An approved restart can move the hardware its unit drives, and an approved write
   changes the file it shows.
 
+### Servo buses and guided steps (SOLUSDEV-326 P7)
+
+Planned 2026-11-21 (SOLUSDEV-326 P7). Authority: ADR-043 and its 2026-11-21 clarification, the P7
+checkpoint answers (all as recommended, plus the user's three additions of 2026-11-21), and
+[the action gate](../contracts/action-gate.md) §Cards item 8. P7 is built and tested on fixtures
+only. Nothing opens a real servo bus before P10.
+
+Five tools, all registered only when the local setting `SOLUS_HARDWARE_BUS_WRITES` is on (built
+2026-11-22, SOLUSDEV-326 P7-T13). Three are called by the model and park a card: `hardware.bus_write`,
+`hardware.run_guided`, `hardware.save_calibration`. `hardware.guided_step` is parked by the server
+and is never offered to the model. `hardware.calibration_file` is a read. The model never sends a
+motor name, an ID or a register value to any of them. Solus derives each one from the sources below
+and checks it against the driver's allowlist.
+
+#### Where motor names and IDs come from
+
+For a bus, Solus takes the motor table (`{name, id, model}` per motor) from the first source that
+has one, in this order:
+
+1. **An authorized repo config** for that kind of bus (the config's parser names the bus's
+   driver), even when its IDs do not match what answers yet. New motors all answer at ID 1. With
+   several, SOL passes `config_id`. A config a robot was already bound from is left out.
+2. **Else the matching library definition.** A library platform whose `driver_id` is the bus's
+   driver and whose parts are the motor model that answered (the LeRobot SO-101 for an STS3215
+   bus: `so101-follower` or `so101-leader`). With more than one match, SOL passes `platform_id`.
+3. **Else the card asks the person.** The call parks a Problem card "Name the motors on this bus"
+   with a `field` "Motor names and IDs" (for example `shoulder_pan 1, shoulder_lift 2`) and no
+   plan. The field starts empty, so its primary stays disabled until the person types, and the
+   typed value is an edit: it becomes their answer turn (§Cards 5) and never approves anything.
+   Its secondary, "Not now", rejects it and nothing runs. SOL then calls again with
+   `answer_id`, the confirmation id of that card. Solus reads the names and IDs from the person's
+   stored answer turn in that conversation, never from model arguments.
+
+The model sends a source choice only (`config_id`, `platform_id` or `answer_id`, at most one),
+never a name or a number. Every table is untrusted data, whatever its source: names match
+`[A-Za-z0-9_.-]{1,40}`, IDs are unique and 1 to 253 (never 0 or 254), and there are at most 32
+motors. Anything else is refused, naming the source ("The config `<label>` repeats ID 3."). An
+unknown `config_id`: "That config is not one of your authorized sources." An `answer_id` that is
+not the caller's answered card in this conversation: "That answer is not one of yours here."
+
+#### Who may write
+
+The writes run only in the local API, on this machine, while the serial owner hands it the port.
+A device qualifies when all of these hold (ADR-043 clarification (a)):
+
+- It is enumerated on this machine now (`local.detect_devices()`, which opens nothing). A device
+  behind a robot computer is refused: "Plug the adapter into this computer: writes over a robot
+  computer are not built yet."
+- This local API's machine is the caller's in the project (`ssh_hosts.require_owner`; otherwise
+  404 `not_found`, "Machine not found").
+- If it is bound to a robot or part: the caller can see it, and either the caller onboarded it
+  (`attrs.onboarded_by`) or nobody is recorded (robots made before SOLUSDEV-326). Another
+  member's: "Only the person who added it can change its motors." A device not added yet counts
+  as the caller's.
+- An unbound device has an inspection by the caller: "Inspect the device first: call
+  hardware.inspect_device."
+- The driver carries `bus_rules` ([architecture](../architecture/hardware-onboarding.md), "Servo
+  buses"): "Solus cannot write to this device's bus."
+
+The write tools are off unless the local setting `SOLUS_HARDWARE_BUS_WRITES=1` is on (default
+off). Off, all five tools are unregistered: `hardware.bus_write`, `hardware.run_guided`,
+`hardware.guided_step`, `hardware.save_calibration` and `hardware.calibration_file`. The person
+turns it on, on purpose, for the first real write. Registration also needs a local runner and the
+app's hub (`test_hardware_bus_registration.py`: "the bus tools need the setting and a local runner").
+
+#### The allowlist (approved in chat 2026-11-21, Q14)
+
+Approved as drafted; no entry was added to `integrations/mcp` (P7 touched no fork file). The rules
+live in the Feetech driver's `FEETECH_BUS_RULES` and in the API's gate.
+
+STS3215 motors only (model register 777), protocol 0, at the bus's own rate.
+
+| Field                    | Register                                      | Memory | Allowed values                                           | Checked first                                    | Asked for by                                   |
+| ------------------------ | --------------------------------------------- | ------ | -------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------- |
+| `id`                     | ID, address 5, 1 byte                         | EEPROM | 1 to 253, one of the chosen config's IDs; never 0 or 254 | exactly one motor answers, of the expected model | `bus_write`, a set-ID step                     |
+| `torque_enable`          | Torque_Enable, 40, 1 byte                     | RAM    | 0 only (Q1)                                              | nothing                                          | `bus_write`, a torque-off step                 |
+| `homing_offset`          | Homing_Offset, 31, 2 bytes (sign in bit 11)   | EEPROM | −2047 to 2047                                            | torque reads 0                                   | `save_calibration` only, values Solus computed |
+| `min_limit`, `max_limit` | Min and Max_Position_Limit, 9 and 11, 2 bytes | EEPROM | 0 to 4095, min below max, never both 0                   | torque reads 0                                   | `save_calibration` only                        |
+
+Around every EEPROM write, Solus itself, never on request: reads the model at that ID; sets the
+memory lock (address 55) to 0 and reads back 0; writes; reads the value back (for an ID: the new
+ID answers and the old one is silent); sets the lock back to 1 and reads it back (Q9). A value
+already there is not written. Nothing is retried. Refused: every other register and model, ID 254
+(everyone at once), SCS servos (Q22), Dynamixel (Q15), and baud (Q8 = A). Baud is always refused, at two layers: `hardware.bus_write`
+refuses `baud` with "Changing the baud rate is not done here: the motors answer at 1,000,000 baud.",
+and the driver refuses it with "Solus does not change a motor's baud rate." (as built 2026-11-22,
+`1b72b459`: `FEETECH_BUS_RULES` carries no `baud` rule; the P7 fact-check's item 3 is fixed).
+
+"The motors answer at 1,000,000 baud" is what a P7 card says about the rate. Torque on is P8's: it
+drives the motor toward a stale goal, which is motion.
+
+#### The tools
+
+- `hardware.bus_write` (approval card) `{device_ref, id, field, value, config_id? | platform_id? |
+answer_id?}` (the source choice as above). `id` is the motor's current ID (1 to 253; the schema
+  admits 0, and the plan refuses it with "No motor answers at ID 0: use 1 to 253."). `field` is
+  `id`, `baud` or `torque_enable`. Solus checks `value` against the field's rule: for `id`, one of
+  the table's IDs and not the current one ("The motor is already ID n."); for `baud`, refused in
+  P7 (Q8 = A) with the words above; for `torque_enable`, 0 only ("Turning torque on moves the
+  motor; that comes with motion, not here."). Card "Approve: set motor ID 1 to 6" (or "Approve:
+  turn torque off on motor 3"); primary "Set the ID" or "Turn torque off"; secondary "Cancel". The
+  body names the device chip, the motor, the field, the value and the rule's consequence. A
+  torque-off card's more text starts "The arm goes limp and can fall: hold it." Rows: Device, Motor
+  ID, Field, Value and, for an EEPROM field, "Unlock its memory" and "Lock it again". Receipt
+  "Motor 1 is now ID 6" (or "Torque is off on motor 3"). On approval, Solus checks the target
+  again, opens the bus, and for an ID write requires exactly one responder, at `id`: "Connect only
+  the motor you want to change: 2 answer." / "The motor that answers is at ID 3, not 1." Answers
+  `{field, id, before, after, verified, skipped}`, and the event `hardware.bus_written` carries
+  `field`, `verified`, `skipped` only. A refused write wrote nothing. An uncertain one names what
+  may have changed and is never retried ("…It was not retried: check the motor before trying
+  again.").
+- `hardware.run_guided` (approval card) `{device_ref, config_id? | platform_id? | answer_id?,
+steps}`. `steps` is 1 to 16 of `{title, say, check?, write?, motor?, record?, primary?,
+alternative?}`; `primary` is required on a step that does not write (a write step's is Solus's own).
+  `title` is at most 60 characters and 8 words, `say` at most 240, labels at most
+  24, each one line. `check` is one of `exactly_one_responder`, `responders_equal`,
+  `torque_is_off`, `joint_moved` (`position_near` is P8's). `write` is `set_id` or `torque_off`.
+  `record` is `middle` or `range`. What Solus derives:
+
+  - `set_id` needs `motor` (a name in the table). Its value is that motor's ID; a second `set_id`
+    for one motor is refused, and so is a `set_id` whose ID is above an earlier step's ("Set the
+    motors' IDs from the highest to the lowest (gripper first, ID 1 last): a new motor answers at
+    ID 1."): an already-set ID 1 cannot be told from a new motor. Its check is forced to `exactly_one_responder` (IDs 1 to 12 plus the
+    table's, not the IDs set by earlier steps, of the motor's model). Its primary is "Set it to
+    ID 6". Its Solus line: "Writes ID 6 to this motor's memory."
+  - `torque_off` targets every motor in the table. Its check is forced to `responders_equal`.
+    Its primary is "Turn torque off". Its line: "Turns torque off on 6 motors: the arm goes limp
+    and can fall; hold it."
+  - `record: middle` forces `torque_is_off`; `record: range` forces `joint_moved` and shows which
+    joints have not moved yet. At most one of each, middle before range.
+  - `alternative` only on a step that does not write. A write step's second button is always
+    "Stop".
+  - SOL's words may not imitate an approval or Solus's own words: "A step's words cannot imitate
+    an approval or Solus's own words."
+  - A second running operation of the person, or on the adapter: "Finish or stop your running
+    guided steps first."
+
+  Card title "Approve: set 6 motor IDs", "Approve: turn torque off and calibrate" or "Approve:
+  <n> guided steps". Rows: Device, Motors (source and count), then one row per step with its
+  check and its writes ("writes: unlock, ID → 6, lock"); at most 50 rows. Primary "Approve",
+  secondary "Cancel", no receipt (the last step carries it). On approval Solus checks that the
+  device, its identity and the gate are what the card showed ("This adapter is not the one the
+  card showed. Nothing was written."), opens the bus under the serial owner, starts the operation
+  and parks step 1. Answers `{operation_id, steps, first}`.
+
+- `hardware.guided_step` (step card, server-driven). Stored arguments `{operation_id, step}` only;
+  the model's schema is empty and a model call to it is refused as an unknown tool. The server
+  parks one step at a time in the plan's conversation, with a preview built from the stored plan
+  alone and the usual 30-minute TTL. It is decided through `POST .../sol/confirmations/{id}`:
+
+  - Approve re-runs the step's check and performs only the step's stored write. Ok: the next step
+    parks; the last step ends the operation `done` and carries the plan's receipt ("6 motor IDs
+    set" / "calibration readings taken"). A failed check on a step that does not write (a plain
+    step or a record step) repeats it, with the check's line on the card. A failed check on a
+    writing step ends the operation (`check_failed`) with the check's own line, for example "2 motors
+    answer (IDs 1, 2): connect only one" (the words come from `livebench/hardware/bus_checks.py`),
+    and nothing is written. A step that is not
+    the current one ends it (`mismatch`: "That is not the current step, so the guided steps ended.
+    Nothing was written."). A write that may have landed ends it (`uncertain`): "The write did not
+    confirm in time and may have landed. It was not retried." An adapter that goes away ends it
+    (`mismatch`): "The adapter went away. Nothing more was written." Another end word is "The motors
+    did not answer, so the guided steps ended."
+  - Reject is the card's second button, "Stop" or the plan's alternative. It ends the operation
+    (`stopped` or `alternative`) and frees the adapter at once. A reject of a pending step is not
+    counted against the decision frequency cap, and its HTTP request uses its own bucket at the read
+    limit (1200 a minute), not the 120-a-minute write bucket. A repeat reject of a card that has
+    already been decided is capped (`429 frequency_cap`) and adds no turn.
+  - Limp line (the spec and the user's answer: "The arm is now limp: support it."). It is built for
+    the plan's last-step receipt, for an end no press made (time-out, restart, a deleted
+    conversation), and for a Stop press, whenever a torque-off write ran (as built 2026-11-22,
+    `1b72b459`). A Stop's decision summary says "stopped by you after N steps that wrote to the
+    motors" or "stopped by you before any step wrote to the motors" (not "rejected by you; nothing
+    was applied"), with the limp line after it when a torque-off write ran. `on_declined` returns
+    `{wrote_steps, limp}` for the decision turn.
+  - Over (restart, timeout, ended): "These guided steps are over (Solus restarted, or they
+    ended). Nothing was written."
+
+- `hardware.save_calibration` (approval card) `{robot_id, operation_id}` or `{robot_id, source_ref}`
+  (`robot_id` is required in both forms; the schema's `oneOf` demands exactly one source). From an
+  operation: its readings, kept 30 minutes after it ended `done` with middle and range recorded
+  ("Those readings are gone (kept 30 minutes) or incomplete: calibrate again."). From a file: one
+  of the member's authorized sources, parsed by the codec of the config the robot was bound from;
+  its motor IDs must equal the robot's ("The file's motor IDs (1-6) do not match `<robot>`'s
+  (1-5).") and its values must pass the rules. Solus computes the values; the model sends none.
+  One row per joint "`<name>` · ID n" → "offset o · range lo–hi" (plus "full turn" for a wrapped
+  joint). Card "Approve: save this calibration", primary "Save", secondary "Redo", receipt
+  "`<robot>`: calibration saved". On approval, per motor: torque must read 0 ("Turn torque off
+  first"), then offset and limits are written and read back, then the part's `PartCalibration` is
+  written ([hardware config](../schemas/hardware-config.md), "A saved calibration"). A motor that
+  fails is named, and its motor and config are left unchanged; the verified ones stay saved, and
+  a partial save carries no receipt. A motor written whose config then fails to save is named as
+  "Its motor was written but its config was not saved: it changed meanwhile." The card also has an
+  "Each motor" row: "unlock its memory, write, read back, lock it again".
+  From an operation, the readings are bound to the project and adapter (`device_ref`) they were
+  taken on: readings from another adapter or project are refused in plain words ("Nothing was
+  written."), so a leader arm's readings cannot land on a follower. The card carries a "Readings"
+  row naming the source ("Guided steps on `<device_ref>` at HH:MM" or "File `<source_ref>`"), kept
+  in `shown`. Readings are good for one save: they are dropped once saved with no failure, and a
+  second card parked from them is refused at approval.
+- `hardware.calibration_file` (read, no card) `{robot_id}` → `{path, content, sha256, next}`. For
+  a robot the member can see, bound from a repo config whose parser has a calibration file, with a
+  saved Solus calibration on every joint. `path` is `calibration/robots/<name>/<id>.json` in the
+  workspace; `next` says to write it with `machine.write_file` and to set
+  `HF_LEROBOT_CALIBRATION` to `<workspace>/calibration`. That write always parks its card, and its
+  card has one row saying whether the text is exactly what Solus composed; a changed text is
+  refused: "This file is not the calibration Solus composed. Call hardware.calibration_file again
+  and write exactly what it returned." Refusals: "Save a calibration first."; "Solus knows no
+  calibration file for this robot's config."
+
+#### The step status route
+
+`GET /api/v1/projects/{project_id}/hardware/guided/{confirmation_id}/status` →
+`{data: {line, ok, done, total} | null}`. Member role. The row must be the caller's own
+`hardware.guided_step` row in this project, else 404 `not_found` "No such action.". `null` when its operation is not running or
+the row is not the current step. It reads memory only, never the bus. The app reads it every
+second while a step card shows, and disables the primary while `ok` is false.
+
+#### An operation's life
+
+- One running operation per person and one per adapter.
+- The serial owner holds the adapter for it (purpose `bus_operation`, busy words "a guided hardware
+  step is using it") from approval to the end. A held adapter refuses the operation, the person's
+  own Live Bench session included: "Live Bench has this adapter open. Stop it there first."
+  Writing between a live session's reads is P8's motion port, not this hold (§"Motion routines
+  (SOLUSDEV-326 P8)"). A bus write, a guided run, a calibration save or a board flash is refused while a routine moves the arm: "A routine is moving
+  this arm: press Stop first. Nothing was written."
+- While a step with a check is current, Solus runs the check every second (`joint_moved` every
+  0.1 s) and keeps the line. The poll never writes.
+- Each step row has its 30-minute TTL; the operation has a 60-minute cap from approval. A timer
+  ends it past either. An API restart ends every operation, and the next start expires its pending
+  step row. Shutdown ends them all and frees every adapter.
+- End reasons: `done`, `stopped`, `alternative`, `check_failed`, `mismatch`, `uncertain`,
+  `timeout`, `restart`, `conversation_deleted`. An end no press reports (timeout, restart,
+  conversation deleted) expires the pending row and writes the Solus turn "The guided steps ended:
+  `<reason>`. Nothing more was written."
+- A step card resumes SOL only once its operation has ended. Any other step resume is 422 "This
+  step did not end its guided steps." The resume prompt names Solus facts only.
+
+#### Events
+
+Each carries ids, counts and reasons, never calibration values. They are stored only for users who
+consented to data collection (ADR-011). The confirmation row, the decision turn, the outcome row
+and the log line exist for everyone (ADR-043 clarification (c)).
+
+| Event                        | Payload keys                   |
+| ---------------------------- | ------------------------------ |
+| `hardware.bus_written`       | `field`, `verified`, `skipped` |
+| `hardware.guided_started`    | `steps`, `writes`              |
+| `hardware.guided_step`       | `step`, `ok`, `wrote`          |
+| `hardware.guided_ended`      | `reason`, `steps_done`         |
+| `hardware.calibration_saved` | `joints`, `written`, `failed`  |
+
+The three guided events carry no `operation_id` in their payload (as built, 2026-11-22), so they do
+not name the operation; their payloads are counts and reasons only.
+
+#### Residuals
+
+- Every fixture is AUTHORED from vendor documents, except the read goldens recorded on
+  2026-08-16. The tests prove Solus's model of a servo, not the servo.
+- Unverified until P10: that the memory lock keeps a write across power-off, which ID answers an
+  ID write, what two motors at one ID look like on the wire, and scan timing on the CH343 adapter.
+- Rate limits, as built: a Stop (a reject from the decide route) has its own bucket at the read
+  limit, 1200 a minute (`core/ratelimit.py`); other decide writes share the 120-a-minute write
+  bucket. A repeat reject of a decided card is capped by the decision cap (`429 frequency_cap`).
+- Open items found by the P7 fact-check (2026-11-22 status):
+  1. Fixed (`1b72b459`): the limp line shows on a Stop press (see the guided-steps section above).
+  2. Fixed (`1b72b459`): the Stop's decision summary counts the steps that wrote.
+  3. Fixed (`1b72b459`): no `baud` rule remains in `FEETECH_BUS_RULES`; baud is refused at both layers.
+  4. Open: the step deadline (`STEP_DEADLINE_S`, 10 s) is soft: a timed-out write thread still holds
+     the bus handle's lock, so the deadline is bounded by the 50 ms bus timeout, not by 10 s.
+  5. Fixed (`1b72b459`): `config.py`'s comment on `hardware_bus_writes` names the setting, a local
+     runner and the hub.
+- A step left open holds the adapter for up to 60 minutes; Live Bench says busy meanwhile.
+- An early press on a write step ends the whole plan. The disabled primary is the guard; a lagging
+  status line can still let a fast press through.
+
+### Motion routines (SOLUSDEV-326 P8)
+
+Planned 2026-11-22 (SOLUSDEV-326 P8-T0). Authority: ADR-043 (points 1 to 5 and the 2026-11-21
+clarification), ADR-014 with its 2026-11-10 amendment and the 2026-11-15 amendment (a sim Run's
+routine replays only through `hardware.run_routine`), [the action gate](../contracts/action-gate.md)
+§Cards item 8, and the P7 section above. Built on fixtures only: nothing moves a real servo before
+P10, and the motion register addresses stay unverified until then. Registered only with the local
+setting `SOLUS_HARDWARE_BUS_WRITES=1`, like the P7 tools.
+
+Two tools. `hardware.run_routine` is called by the model and parks a static approval card. Its
+`from_sim_run` form is an argument of the same tool, not a second tool (prompt budget). The
+server-driven `hardware.routine_running` row parks when a routine starts. It is never offered to the
+model, and a model call to it is refused as an unknown tool, as `hardware.guided_step` is. Neither
+tool is on an auto-run list, neither is an owned routine, and both are refused in Guide mode.
+
+#### Arguments
+
+`hardware.run_routine` takes exactly one of these shapes. `oneOf` is enforced, and unknown keys are
+refused. `robot_id` is required in each.
+
+- `{robot_id, routine: "jog", joint, by, speed?}`. `joint` is a part entity id; `by` is signed, in
+  the joint's unit; `speed` is in the joint's unit per second and is optional.
+- `{robot_id, routine: "sweep", sweep: {joint, lower, upper, speed}, duration_s}`. `lower` is below
+  `upper`.
+- `{robot_id, routine: "joint_trajectory", duration_s, waypoints}`. `waypoints` is 1 to 16 of
+  `{t_s, positions}`. Each `t_s` is within 0 to `duration_s`, and the times are strictly ascending.
+  `positions` is `[{joint, position}]` with the same joint set in every waypoint, 1 to 8 joints.
+- `{robot_id, from_sim_run}`. The run id of a sim Run, §"from_sim_run" below.
+
+Units are the joint's Live Bench unit: degrees for a DEGREES calibration, percent of the calibrated
+range for a range mode. Positions are absolute; `by`, `speed` and `sweep.speed` are relative or
+per second in that unit. The model never supplies a bound, a servo id, a register, a tick or a joint
+name other than a part entity id, which Solus checks against the robot's bus map. `duration_s` is
+a number of seconds. The tool description is at most 240 characters.
+
+#### What Solus derives (at park, and again at approval)
+
+Solus derives everything below from stored sources, never from the model's arguments. Park and
+approval run the same derivation (§"What approval runs").
+
+1. **The caller's own live session.** An active real Live Bench session of the caller, same project,
+   on the robot's adapter. Another member's session gets the same words, so the refusal leaks
+   nothing.
+2. **The bus gate.** The P7 `bus_target` gate on the robot's adapter (the owner or onboarder rule,
+   this machine, a robot computer refused).
+3. **Each joint.** Its servo id from the bus map, its calibrated span (`range_max` minus
+   `range_min`, or a full turn), its config limits (`position_min_<unit>`, `position_max_<unit>`,
+   `velocity_max`, see [hardware config](../schemas/hardware-config.md), "Motion reads") and the start
+   pose, which is the session's latest readings. A joint without a calibrated range is refused.
+4. **The bounds.** Each joint's bound is the intersection of the request, the config position
+   limits, and the calibrated range shrunk by 5 % of its span at each end.
+   - The caps in `livebench/src/livebench/recognition/active.py` **refuse** a request above them:
+     the magnitude from the start pose is over 0.2 of the calibrated span, `duration_s` is over 5,
+     a trajectory segment is faster than 0.2 of the span per second, there are more than 8 joints,
+     or more than 16 waypoints.
+   - A target beyond a config limit or beyond the margin is **clamped** to the bound that won. The
+     card shows `requested → used` and says which bound won ("a limit from config wins").
+   - A jog or sweep speed above the config `velocity_max` is clamped down, and shown. A trajectory
+     segment faster than the config `velocity_max` is refused ("faster than its config allows"),
+     since a trajectory's speed is not clamped (fix round 2A).
+   - Built (fix round 1): a start inside the edge margin is allowed (an arm may rest there), and a
+     move is allowed only away from the edge: a target that a clamp would turn around is refused
+     ("at its limit").
+5. **Torque limit** 50 % of the register's full scale, shown on the card.
+6. **Findings.** An open warning or critical finding on the robot or any of its parts refuses.
+7. **Run limit.** Four active runs refuse ("Four runs are already active. Stop one first.").
+8. **One routine** per person and per adapter.
+9. **Start pose drift.** At approval, a joint whose start pose moved more than 2 % of its span since
+   park refuses.
+
+#### Refusals (exact words)
+
+Words in quotes are exact. A refusal writes nothing.
+
+| Condition                                                                            | Words                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No own live session on the adapter                                                   | "Connect <robot> on Live Bench first: the run needs its live readings to stop safely."                                                                                                    |
+| Adapter held by something else                                                       | The P7 words for the holder (for example "a guided hardware step is using it")                                                                                                            |
+| Robot computer                                                                       | "Plug the adapter into this computer: writes over a robot computer are not built yet." (P7 words)                                                                                         |
+| Not the adapter's owner or onboarder                                                 | "Only the person who added it can change its motors." (P7 words)                                                                                                                          |
+| Robot not visible                                                                    | 404 `not_found`, "No such robot."                                                                                                                                                         |
+| Guide mode                                                                           | "This turn only explains: Solus does not move hardware here. Describe the routine and its steps instead."                                                                                 |
+| Joint not on this robot                                                              | "<part id> is not a joint of this robot." (the part's entity id, as the model sent it)                                                                                                    |
+| Joint not calibrated                                                                 | "<joint> is not calibrated: Calibrate it first." (`<joint>` is the joint's label)                                                                                                         |
+| Joint has no reading yet                                                             | "<joint> has no reading yet."                                                                                                                                                             |
+| Joint outside its limits at start                                                    | "<joint> is outside its limits: move it by hand first." (a start inside the edge margin is fine)                                                                                          |
+| Joint at its limit, move toward the edge                                             | "<joint> is at its limit: it cannot move that way."                                                                                                                                       |
+| Config speed limit not a positive number                                             | "<joint>'s speed limit in its config is not a positive number: fix the config first."                                                                                                     |
+| Joint has no room to move between its bounds                                         | "<joint> has no room to move."                                                                                                                                                            |
+| Speed above zero                                                                     | "A speed must be above zero." (and "<joint> has no usable speed: refused.")                                                                                                               |
+| Segment faster than the config allows                                                | "<joint> would move faster than its config allows (<velocity_max> <unit>/s): slow the routine down."                                                                                      |
+| Adapter busy with another write                                                      | "The adapter is busy with another write: try again in a moment."                                                                                                                          |
+| Bus write, guided run, calibration save or board flash while a routine moves the arm | "A routine is moving this arm: press Stop first. Nothing was written." (the same words for a bus write, a guided run, a calibration save and a board flash; code: `ROUTINE_MOVING_WORDS`) |
+| Routine stopped before it started                                                    | "The routine was stopped before it started." (the start's outcome, nothing moved)                                                                                                         |
+| Magnitude above the cap                                                              | "<joint> would move more than 20% of its range: a routine may not."                                                                                                                       |
+| Segment faster than the cap                                                          | "<joint> would move faster than 20% of its range a second: a routine may not."                                                                                                            |
+| Duration above 5 s                                                                   | "A routine lasts at most 5 seconds."                                                                                                                                                      |
+| More than 8 joints                                                                   | "A routine moves at most 8 joints."                                                                                                                                                       |
+| More than 16 waypoints                                                               | "A routine has at most 16 waypoints."                                                                                                                                                     |
+| Waypoint times not ascending within 0 to duration                                    | "Waypoint times must rise from 0 to the duration."                                                                                                                                        |
+| Sweep bounds not ordered                                                             | "The sweep's lower end must be below its upper end."                                                                                                                                      |
+| Open warning or critical finding                                                     | "Clear the open warning on <robot> first: Solus does not move it while one is open."                                                                                                      |
+| Four runs active                                                                     | "Four runs are already active. Stop one first."                                                                                                                                           |
+| Another routine on this adapter                                                      | "A routine is already running on this adapter. Stop it first."                                                                                                                            |
+| Own routine on another adapter                                                       | "You already have a routine running. Stop it first."                                                                                                                                      |
+| Start pose moved at approval                                                         | "The arm moved since this card; ask again."                                                                                                                                               |
+| Config or readings changed at approval                                               | "What this card showed has changed. Nothing moved."                                                                                                                                       |
+| Routine failed to start                                                              | "The routine did not start. Nothing moved."                                                                                                                                               |
+| Done pressed while moving                                                            | "Still moving: press Stop to stop it."                                                                                                                                                    |
+| Sim run not found or hidden                                                          | 404 `not_found`, "No such sim run."                                                                                                                                                       |
+
+The sim-specific refusals are in §"from_sim_run".
+
+#### The approval card
+
+- Kind `approval`. Title "Approve: <form>", at most 8 words, where the forms are "Approve: jog <joint>",
+  "Approve: sweep <joint>", "Approve: move <joint>" (one joint in a trajectory), "Approve: move <n>
+  joints" and "Approve: replay sim run". A joint's label is cut to 24 characters first, and a label is
+  untrusted text, printed as text.
+- Body, at most 2 lines: "<robot>: <joints, cut to 60 characters> · <duration> s. This moves the arm."
+- Rows, as built: one per joint, label `<label>`, before `<start> <unit>` (the start pose), after
+  `<lower> <unit> to <upper> <unit>` (the range the routine may use, the bounds it won), with
+  " (requested <lower> to <upper> <unit>; limited by <bound>)" added where a request was clamped
+  (`<bound>` is `config`, `cap`, `calibration` or `request`). Then "Duration" (`<n> s`), "Speed"
+  (`<label> <speed> <unit>/s`, comma-separated), "Torque limit" (`50%`, no space), and "Stops"
+  ("Stop, a warning, a gap in readings"). The tracking error is not in the row; it still ends a
+  routine (`tracking`). At most 50 rows (the `BusCard` bound). The "more" text reads "Solus checks
+  again on approval, writes every move itself, and Stop holds the arm."
+- A sim routine adds its rows after these: "Sim run" ("<provider> <family> <version>, <date>"),
+  "Sim prediction" ("No sim result is recorded for that run." when no rung-4 fact exists), one
+  "Sim <joint>" row per joint ("target <x> rad, final <y> rad, error <z> rad"), and "Assumption"
+  ("Assumes the sim zero is this joint's calibrated middle."). The body adds a second line "Sim is
+  evidence, not proof of safety."
+- Primary "Move the arm" (it names the physical effect, ground rule 3). Secondary "Cancel", which
+  rejects and runs nothing.
+- No receipt. The approval starts a routine that may be stopped, so the success word waits for the
+  end. A `done` end's "Done" press gives the receipt (above).
+- Example (spec card #13, "each joint 5 degrees and back"): title "Approve: move 3 joints", body
+  "<robot>: shoulder_pan, elbow_flex, wrist_flex · 4 s. This moves the arm.", rows per joint with the
+  5-degree out and back, duration 4 s, torque limit 50%, Stops.
+
+#### What approval runs
+
+Approval runs the stored arguments only. The model's second call supplies nothing new.
+
+1. **Re-derive.** Every item of the derivation above is run again. Anything that differs from the
+   stored `shown` plan, or a start pose drift over 2 %, refuses with "What this card showed has
+   changed. Nothing moved." (or the drift words above).
+2. **Start the Run.** `runs` service `start_run` on the caller's session, origin `live`, name
+   "Routine: <summary>", with `manifest.routine` (§[bench-runs](bench-runs.md)). It starts before the
+   first motion write, so the whole motion is recorded.
+3. **Park the running row** (`hardware.routine_running`, below) and start the routine's driver
+   loop through the local seam.
+4. **Prepare.** For each joint, read the present position, then write and read back: goal := present,
+   torque limit := 50 %, acceleration and goal speed (fixed non-zero caps), torque on. A failure stops
+   the routine with `prepare_failed` before any goal is written.
+5. **The driver loop.** A thread writes goal positions at 10 Hz. Each goal is at most one tick of
+   capped speed ahead of the last, and each is read back. A read-back that does not match ends the
+   routine with `uncertain`. Nothing is ever retried.
+6. **Hold.** At the end, the goal is written as a fresh present reading (read now, inside the
+   hold), and read back. If that read fails, the latest sweep is used instead and the outcome says
+   so ("The hold used the latest sweep: the fresh read failed."). Torque stays on.
+7. **Stop the Run**, filing the manifest with `end_reason`, then settle the running row (below).
+
+The spec's order listed the Run after the hold. The Run starts first here so that the Run covers
+the motion. That is the one change in order (decided by the orchestrator, P8 brief decision 3).
+
+#### Stops and end reasons
+
+Stop, a warning, a gap and the rest all end the loop at its next tick. None of them waits for a
+write to finish.
+
+| Reason                 | Cause                                                                                                                                                                                                      |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `done`                 | The motion finished and the hold read back.                                                                                                                                                                |
+| `stopped`              | Stop pressed: the running row's reject, or the Live Bench Stop. A Run's own Stop on the Runs route also stops the routine that filed it.                                                                   |
+| `finding`              | A warning or critical finding on the robot or its parts. Info findings are ignored.                                                                                                                        |
+| `stream_gap`           | No fresh sweep for more than 0.5 s, the port closed or reconnected, or the evaluator's own `stream_gap` finding.                                                                                           |
+| `tracking`             | The present position is more than 10% of the span from the commanded one for 0.5 s.                                                                                                                        |
+| `start_drift`          | At the first stop check, a joint's present position is more than 2% of its span from the start pose the card showed. The goal is still the present reading, so the arm does not move, and torque stays on. |
+| `uncertain`            | A goal read-back did not match, or a write may have landed. Solus holds where it can and never retries.                                                                                                    |
+| `prepare_failed`       | A prepare read-back failed before motion.                                                                                                                                                                  |
+| `session_ended`        | The caller's live session ended. No write follows.                                                                                                                                                         |
+| `timeout`              | Past `duration_s` plus 10 s (the registry's hard cap).                                                                                                                                                     |
+| `restart`              | API restart or shutdown (`end_all`).                                                                                                                                                                       |
+| `conversation_deleted` | The conversation holding the running row was deleted.                                                                                                                                                      |
+
+A routine also refuses to start while a warning or critical finding is open (above). The Run's
+manifest may also say `not_started` (a start that never moved; it is not a routine end reason).
+
+**What Stop does physically.** Stop ends the loop. No further goal is written after the stop flag is
+set, and at most one tick's goal may already be in flight. The hold then writes the latest present
+reading as the goal and reads it back. Stop never turns torque off. If the link is gone, nothing is
+written, and the arm keeps its last goal, which is at most one tick step ahead, with torque on.
+Turning torque off is a separate card: the P7 torque-off step or a `bus_write` with `torque_enable` 0.
+
+**The outcome turn.** The end writes a Solus turn: "The routine ended: <reason>. The arm is holding
+its pose with torque on; turning torque off is a separate card." The second sentence is the default,
+and it is used only when the torque-on read-back of prepare succeeded. Where prepare did not verify
+torque on (`prepare_failed`, and `uncertain` before torque was verified), the second sentence reads
+"The arm's torque state is not known: check the arm before touching it." (a change to the plan's
+single sentence, flagged in the completion report).
+
+#### Who may move
+
+The caller only, with the member role, on a robot the caller can see, on this machine, through the
+P7 bus gate and the caller's own live session. A routine is refused, not queued, for anyone else.
+The model never selects another person's session or adapter.
+
+#### The running row (`hardware.routine_running`)
+
+- Stored arguments `{routine_id, robot_id, robot_name}` (FU-C: the robot rides along so a restart's sweep can name it; `robot_name` is cut to 80 characters). The preview is built from the stored plan alone. The
+  usual 30-minute TTL applies, but the server settles the row at the end.
+- Card: kind `step`. Title `Moving <joint>` (one joint, the label cut to 24 characters) or
+  `Moving <n> joints`, cut to 8 words. Body: the plan's one-line summary, then "Stop holds the arm
+  where it is." Primary `Done`, disabled while moving (the status route's `ok` is false). Secondary
+  `Stop`.
+- `Stop` is the reject. It runs `ROUTINES.stop(op, "stopped")` and is never frequency-capped.
+  Its request uses the read bucket (1200 a minute), as a guided Stop does.
+- `Done` after the end returns the outcome. A `done` end adds the receipt "<robot>: routine done".
+  Before the end, `Done` refuses with "Still moving: press Stop to stop it."
+- At the end the server settles the row (expired unless pressed), writes the outcome turn, and
+  resumes SOL (action gate §Cards 8). An API start expires an orphaned running row and, when the row names its robot, leaves a notice ("Interrupted routines" below).
+- Slot order: a pending running row shows before every other card, including guided steps.
+
+**Status route.** `GET /api/v1/projects/{project_id}/hardware/guided/{confirmation_id}/status`
+also answers the caller's own `hardware.routine_running` row. It returns `{data: {line, ok, done,
+total} | null}`: `line` is "Moving: <elapsed> s of <duration> s", `ok` is true once the routine has
+ended, `done` is the elapsed tenths and `total` the duration in tenths. `null` when the routine is
+not running. The answer comes from memory only. Another member's row, or a row that is not the
+caller's, is 404 `not_found` "No such action.".
+
+**Live Bench Stop.** The session header shows a Stop button as soon as the running row is open for a
+robot that session observes, before the first status poll (the first poll can only hide it: another
+robot, or an end already reached). It posts the same reject as the running row's Stop and hides when
+the routine ends. If the reject does not reach Solus, the header shows "Stop did not reach Solus:
+press it again, or use the Hardware page." The header's Stop comes from the open-card read, which runs every 1 s while the bench observes a robot and the page is visible, so it shows within about 1 s of the approval. The running row's status is polled every 0.5 s, so the Stop clears within 0.5 s of the end (FU-C, 5b). It is an addition to
+the card, for ADR-043 point 4 (see the wireflow).
+
+- The running row's "more" text reads "Solus writes the moves; Stop ends them at the next tick and
+  holds the arm." The body and card title are as above.
+
+#### Interrupted routines (SOLUSDEV-326 FU-C, 5a)
+
+- An API start expires every pending running row (above). Each one that names its robot becomes a notice for its owner: its arguments gain `interrupted_at` (the sweep's UTC time). There is no table. A row without a `robot_id` leaves no notice.
+- `GET /api/v1/projects/{project_id}/hardware/interrupted` → `{data: [{robot_id, robot_name, at}]}`. The caller's own notices only, newest first, one per robot, at most 20 (the read looks at the newest 100 running rows). `robot_name` falls back to "the robot" and is cut to 80 characters; `at` is the sweep's ISO-8601 time.
+- `DELETE /api/v1/projects/{project_id}/hardware/interrupted/{robot_id}` → 204. It removes the caller's notices for that robot. It is repeatable and still 204 when none is left. Another person's notices are untouched.
+- A torque-off write clears the notice for its robot, once it has gone through: a `hardware.bus_write` card whose `torque_enable` write verified, or a guided step whose `torque_enable` write completed (`clear_stopped_notice`, `hardware_bus_write.py` and `hardware_guided_step.py`; `clear_interrupted` does the removal). A write that is uncertain, failed or refused leaves the notice in place.
+- SOL's per-user context carries the notices as the line `stopped mid-routine, motors still holding torque on: <robot>, …` (`agent/project_card.py`, `_interrupted_robots`). It is read per request for the caller only and never cached, so SOL can offer the existing torque-off card from its thread. The line goes when the notice is dismissed or cleared.
+- The Hardware page reads the list when it opens and shows one line per notice above the card slot: "Solus stopped while <robot> was moving. Its motors are still holding with torque on." with a Dismiss button. The line is a status region with no card. The existing torque-off card is SOL's to offer from its thread. A failed read draws nothing; a failed Dismiss leaves the line in place.
+
+#### from_sim_run (ADR-014, 2026-11-15 amendment)
+
+`{robot_id, from_sim_run: run_id}` replays a recorded sim Run on this robot's hardware, through the
+same card, the same derivation and the same caps. Refusals are checked in this order, and each
+writes nothing:
+
+- Not found or hidden: 404 `not_found`, "No such sim run.".
+- Origin not `sim`: "That run is not a sim run.".
+- Recorded on another robot: "That sim run was recorded on another robot.".
+- Manifest pruned (retention): "That sim run was pruned; run it in sim again.".
+- The sim routine cannot be read (both the Gazebo name-keyed shape with `t_s`, and the Isaac
+  entity-keyed shape, parse with strict models, and neither is trusted): "That sim run's routine
+  cannot be read: nothing moved.".
+- A sim joint with no part in `manifest.parts`, or whose part is not a calibrated motor of this
+  robot: "<joint> in the sim has no calibrated motor on this robot.".
+- A sim joint that is a percent joint: "<joint> is a percent joint: a sim routine in radians cannot
+  be mapped to it.".
+- Over a cap: refused with the cap's words above, never scaled.
+
+Mapping and bounds. Each sim joint maps through `manifest.parts` to a calibrated motor of this
+robot. Radians become degrees (`rad × 180 / π`) for a DEGREES joint. The Isaac shape has no `t_s`:
+its waypoints spread evenly over `duration_s`. Sim ranges are never passed as bounds: the
+calibration and config decide them. A sim range wider than the calibration does not widen the
+plan.
+
+The card, in addition to the approval card's rows: the sim provider, family, version and run date;
+the rung-4 per-joint target, final and error (radians) for the run; the bound used for each joint;
+and the row "Assumes the sim zero is this joint's calibrated middle." The body adds "Sim is
+evidence, not proof of safety." Approval is the same. The Run records `from_sim_run`.
+
+#### Events
+
+Each carries ids, counts and reasons, never a calibration value, a bound or a joint name. Stored
+only for users who consented to data collection (ADR-011). The running row, the outcome turn and
+the log line exist for everyone (ADR-043 clarification (c)).
+
+| Event                      | Payload keys                                         |
+| -------------------------- | ---------------------------------------------------- |
+| `hardware.routine_started` | `kind`, `joints` (a count), `duration_s`, `from_sim` |
+| `hardware.routine_ended`   | `reason`, `elapsed_s`, `run_filed`                   |
+
+#### Caps and clamps (`active.py`, and the new constants)
+
+| Constant                          | Value    | Meaning                                                                            |
+| --------------------------------- | -------- | ---------------------------------------------------------------------------------- |
+| `MAX_MAGNITUDE`                   | 0.2      | Refuses above this fraction of the span from the start pose (kept; ground rule 10) |
+| `MAX_DURATION_SECONDS`            | 5.0      | Refuses above this duration for every kind (kept; ground rule 10)                  |
+| `MAX_SPEED_FRACTION_PER_S`        | 0.2      | Refuses a segment faster than this fraction of the span per second                 |
+| `EDGE_MARGIN_FRACTION`            | 0.05     | Keeps targets this far from the calibrated range's ends (clamped)                  |
+| `MAX_ROUTINE_JOINTS`              | 8        | Refuses more joints                                                                |
+| `MAX_WAYPOINTS`                   | 16       | Refuses more waypoints                                                             |
+| `TORQUE_LIMIT_FRACTION`           | 0.5      | Torque limit set before motion, shown on the card                                  |
+| `TICK_S`                          | 0.1      | The 10 Hz goal tick                                                                |
+| `GAP_S`                           | 0.5      | No fresh sweep for this long ends the routine (`stream_gap`)                       |
+| `TRACKING_FRACTION`, `TRACKING_S` | 0.1, 0.5 | A tracking error beyond this fraction for this long ends it (`tracking`)           |
+| `START_DRIFT_FRACTION`            | 0.02     | Start pose drift at approval beyond this refuses                                   |
+
+The motion register values (`motion.py` and `feetech_motion.py`): `TORQUE_LIMIT_FULL` 1000,
+`ACCELERATION` 20, a goal-speed floor of 1 (0 means unlimited on the STS, so 0 is never written).
+These are AUTHORED knobs, not measured.
+
+#### Residuals
+
+- Unverified until P10: the motion register addresses (Acceleration 41, Goal_Speed 46,
+  Torque_Limit 48) and their units, taken from the LeRobot table and authored in the simulator.
+  The fixtures prove Solus's model of a servo, not the servo.
+- Unverified: "Sim zero = calibrated middle" for a real arm. The card states it. A wrong offset is
+  bounded by the caps, so the routine is wrong but not unsafe.
+- Writes are behind `SOLUS_HARDWARE_BUS_WRITES` (default off, the P7 opt-in). The model's prompt
+  budget is re-measured with it on (see the implementation plan).
+- Decided (orchestrator, delegated judgment; see the completion report): the four-run limit counts
+  the project's active runs, as `runs/router.py` does today; the hold takes one fresh present read
+  (inside `hold()`), and falls back to the latest sweep only if that read fails.
+- Owed, not built (residuals of the P8 review, 2026-11-22):
+  - Feetech motion register addresses (Acceleration 41, Goal_Speed 46, Torque_Limit 48) are AUTHORED
+    in the simulator and unverified until the P10 live check.
+  - "Sim zero = calibrated middle" is a calibrated middle assumption, not measured.
+  - The sim-fact matching is a heuristic: `record_sim_run` has no run id, so the rung-4 fact for a
+    sim run is found by a matching heuristic, not by a key.
+  - No session auto-start: a routine needs the person's live session already connected.
+  - Most sim runs are refused by the 20% and 5 s caps (sim routines run 1 to 60 s and full-range
+    sweeps; ground rule 10 keeps the caps).
+  - An app crash leaves torque on (no shutdown hold); ADR-043 point 4 says "holds pose; torque-off
+    is a separate action".
+  - The Live Bench Stop is read on polls: it shows up to about 1 s after approval and hides up to about 0.5 s after the end (SOLUSDEV-326 FU-C).
+  - The `board_flash` hold covers only the pause call, not the flash itself.
+  - The remaining code-review LOWs and simplifications were not taken (listed in the completion
+    report, P8 section).
+- Values the user sets: `SOLUS_HARDWARE_BUS_WRITES=1` on the local API (default off, as in P7).
+  Nothing moves without it.
+
+### A board the user designed (SOLUSDEV-326 P9)
+
+Route plan planned 2026-11-22 (SOLUSDEV-326 P9-T0); corrected to the code as built at closing
+(SOLUSDEV-326 P9-T11). Authority: ADR-043 (its P9 clause and the 2026-11-21 clarification), the spec's
+P9 section and card rows 13 to 15, Design B4 (`WsBoardBrain.dc.html`, read as design data),
+[the action gate](../contracts/action-gate.md) §Cards, ADR-003 (pure checkers), and the KiCad parsing
+skill. Built on fixtures only: no hardware is connected, and model calls are zero. The fixture is
+`packages/api/tests/fixtures/motor_driver_board/` (an STM32G431 `U1`, a DRV8701 `U2` with field `Gain`
+20, a 10 mΩ shunt `R12` (value `10m`), four 60 A FETs `Q1` to `Q4` (field `Id` 60A), a TCAN1042 `U3`,
+connectors `J1` motor, `J2` encoder, `J3` CAN with field `Bitrate` 1000000, an NTC `TH1` (value
+`NTC 10k`), and firmware `fw/motor_driver/motor_driver.ino`, which defines `#define ISENSE_PIN PB1` on
+line 5 and `const float ISENSE_GAIN = 20.0f` on line 7). The netlist's `ISENSE` net is `U1` pin 18
+`PB0` and `U2` pin 5 `SO`. The mismatch the check finds is `PB1` in the code against `PB0` in the
+schematic, at line 5.
+
+Reads are ungated, like every P2 read. `hardware.add_board` is a card, refused in Guide mode. None of
+this is behind `SOLUS_HARDWARE_BUS_WRITES`: no tool here writes a board pin.
+
+#### The MCU predicate
+
+`programmable_chip_clause` and `is_programmable_chip` in `hardware/library.py`: a component is a
+programmable chip when its `libsource` library starts with `MCU_`. `hardware/expected_parts.py` calls
+the same clause in its SQL (it was inline before P9). The family is the library's `MCU_ST_STM32*`
+token, read as "STM32". A part number is never derived from USB.
+
+#### `hardware.board_pin_map` (read, no card)
+
+Args: `{component_id?}`. Omitted, it is every programmable chip the caller may read in the project,
+at most 8 (`more` counts the rest). Refusals: a component the caller cannot see, or an unknown one →
+404 `not_found`, "No such component."; a component that is not a programmable chip → 422
+`validation_error`, "<refdes> is not a programmable chip, so it has no pin map.".
+
+Result `{boards: [...], more}`. Per MCU:
+
+- `component_id`, `refdes`, `why`.
+- `board`: `{name, source, components, nets}`. `name` is the KiCad project name (the source's name
+  without its extension). `source` is `kicad:<source name>`. `components` and `nets` are counts from
+  the graph (the fixture: 16 components, 19 nets).
+- `why`: "U1 is a STM32G431CBTx, a programmable chip." (the chip's value, then the fixed phrase). No
+  firmware sentence is added in P9: nothing writes `attrs.design.firmware_label`.
+- `pins`: one row per non-power net on the chip, at most 64 rows. `{pins: [pin name], net,
+goes_to: [{refdes, value, detail}]}`. The pin name is the edge's `pin_function` (up to the first
+  `/`) when present, else the pin number; duplicates are dropped. Power nets are omitted: KiCad net
+  class `Power`, a ground name, a power-rail name, or `VM`. `goes_to` lists the other parts on the
+  net, at most 6. `detail` is the far pin's function (or "pin <n>") and, for the sense amplifier's
+  output, the sense text: `shunt R12, 10 mOhm, gain 20` (the fixture's `PB0` row, which goes to `U2`).
+  Ohms are written with `mOhm` and `Ohm`, not `mΩ`.
+- `expected`: `[{role, components: [refdes]}]`, at most 16, by the rules below.
+- `limits`: `[{quantity, value, unit, source}]`, from schematic fields only, with `source`
+  `kicad:<refdes>` (see the limits rules). No vendor fact is ever added.
+
+Every schematic string (values, net names, pin functions, file names) is untrusted. It is one
+printable line, whitespace folded, capped at 128 characters, and rendered as text. It is never an
+instruction.
+
+**Scope.** The rules read the parts within two part-hops of the chip over signal (non-power) nets.
+The whole design is read only where no chip is named.
+
+**Expected-part rules (pure, from the board graph only), in role order.**
+
+- `motor`: an H-bridge found by the motif finder (`checkers/netlist_motifs.py` `h_bridge`), anchored
+  on the connector nearest its FETs; or a connector that sits on two or more nets that each hold two
+  or more transistors. Components are the connector and the FETs. Fixture: `J1` with `Q1` to `Q4`.
+- `encoder`: a connector with at least two nets whose names start with `ENC_` (case folded). Fixture:
+  `J2` on `ENC_A` and `ENC_B`. (The "two nets that reach MCU pins with a quadrature pair" rule of the
+  first plan is not built.)
+- `temperature`: a part whose library or value contains `THERMISTOR` or `NTC`, and that is next to an
+  MCU. Fixture: `TH1` (value `NTC 10k`) on `DRV_TEMP` (`PA4`).
+- `can_bus`: a CAN transceiver (library `INTERFACE_CAN`, or pins named `CANH` and `CANL`) with a
+  connector next to it, and that transceiver next to an MCU. The rule does not check which MCU pins
+  are RX and TX. Fixture: `U3` and `J3`.
+- `current_sense`: a shunt of 0.1 Ω or less whose net reaches a sense amplifier (a `U` part, not the
+  MCU, with a `Gain` field or pins named `SP`/`SN`), and that amplifier's output net (pin functions
+  `SO`, `OUT`, `VO`, `AO`) reaches an MCU pin. The rule is not a direct net walk, because the shunt
+  never reaches the MCU net on its own. Fixture: `R12` through `U2`, whose output `SO` is on `ISENSE`.
+
+At most 16 rows. Each row's `expected_from` is `kicad:<refdes>` of the row's anchor part (the
+connector, the transceiver's connector, the shunt, the thermistor or the first FET's connector). The
+pin map, the route and the card's preview show only `role` and `components`; `expected_from` is used
+by `add_board` for the planned part's provenance and source.
+
+**Limits rules (schematic fields only).**
+
+- `current_a` (A): the lowest rated current among the scoped parts: a FET's `Id` field, or any part's
+  `I_max`, read as a number with an optional trailing `A`. `source` is the first refdes, in refdes
+  order, that holds that lowest value. Fixture: 60 A, `kicad:Q1`.
+- `current_scale` (V/A): the shunt's ohms times its amplifier's `Gain` field, rounded to nine places.
+  `source` `kicad:<shunt refdes>`. Fixture: 0.01 × 20 = 0.2 V/A, `kicad:R12`.
+- `sense_gain` (V/V): the amplifier's `Gain` field. `source` `kicad:<amplifier refdes>`. Fixture: 20,
+  `kicad:U2`.
+- Field numbers are strict: a bare number with an optional SI suffix (`20`, `500k`, `1M`). A value
+  with a unit word (`1 Mbit/s`, `20V/V`) is not a number, so no limit is written from it.
+- Absent field, absent limit. No driver rating is invented. At most 32 limits.
+
+**Where the limits go on approval (`add_board`).** Only `current_a` is a `PartLimits` key. It goes on
+the planned part whose components include its source refdes (the first such role), else on the board
+part. `current_scale` and `sense_gain` are not limits: they are written as `{quantity, value, unit,
+source}` notes in the board part's `attrs.design.notes`. Each write carries provenance `{by: sol,
+source: "kicad:<refdes>"}`.
+
+#### `hardware.check_firmware_against_board` (read, raises findings, no card)
+
+Args: `{component_id, source_ref}`. `source_ref` must match `^source:<uuid>$`. It is an authorized
+firmware source, the same grant `hardware.read_evidence` uses (`{source: firmware}`). The file is read
+through `LocalHardwareSources` (the formats are `.json`, `.yaml`, `.yml`, `.toml`, `.py`, `.ino`, `.c`,
+`.cc`, `.cpp`, `.h`, `.hpp`), and the extraction runs through the optional livebench import
+(`livebench.recognition.firmware`). When that import is absent, the check answers 503 `source_unavailable`,
+"The local extraction parser is unavailable.". A file the extractor refuses answers 422
+`validation_error`, "The selected file is invalid or unsupported for this extraction.".
+
+A `source_ref` the caller is not authorized for, or one that does not resolve, is refused with
+404 `not_found`, "That firmware is not an authorized source for this project.".
+
+What is compared, and only what both sides state (strict; anything else is unknown):
+
+| Kind      | Firmware side (extractor)                                                                                                                                       | Schematic side                                                                                                                     |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `pin`     | A pin constant whose value is exactly an STM32 pin (`P[A-K]` then `0` to `15`), by its constant name (`#define ISENSE_PIN PB1`); or `analogRead(<literal pin>)` | The net whose name matches the constant's name with `_PIN` or `PIN` removed (`ISENSE_PIN` → `ISENSE`), and that net's MCU pin      |
+| `bitrate` | `CAN.begin(<integer literal>)` on a `CAN`, `FDCAN` or `CANn` object                                                                                             | The one CAN bitrate stated on the connectors next to any CAN transceiver in the design (fixture `J3`, `Bitrate` 1000000, via `U3`) |
+| `gain`    | A numeric constant whose name holds `GAIN` as a word or camel segment (`ISENSE_GAIN = 20.0f`)                                                                   | The one `Gain` field on the parts on the net whose name matches the constant's name without `GAIN` (`U2` on `ISENSE`)              |
+
+Net matching is by whole word: the name splits on `_` and `/` and compares case folded. A single word
+never matches inside another name (`TX` is not `CAN_TX`); a multi-word name matches as a run of whole
+words. More than one candidate net is no match.
+
+Each compared fact becomes a `checked` row `{kind, code, schematic, ok, net, file}`. `file` is the
+firmware file's base name (`motor_driver.ino`), never a path. A row whose `ok` is false is also a
+mismatch `{kind, code, schematic, net, file, line}`. `code` is the firmware value (pin name, bitrate,
+number); `schematic` is the schematic value. An `analogRead` of a literal STM32 pin that no net carries
+is a `pin` mismatch with `schematic` "unconnected" and `net` null. A kind with no schematic side, a
+constant with no matching net, or a pin name that is not an STM32 pin goes to `unknown: [{kind, code,
+reason}]`. Unknown is never a finding. Each list holds at most 64 rows.
+
+Result: `{checked: [...], mismatches: [...], unknown: [...]}`. The fixture yields one mismatch: `pin`,
+`code` `PB1`, `schematic` `PB0`, `net` `ISENSE`, `file` `motor_driver.ino`, `line` 5. The bitrate
+(1000000 against 1000000) and the gain (20 against 20) are checked and agree.
+
+Each check then writes its record and its findings (no card):
+
+- **Findings.** Each mismatch raises a finding through `raise_finding`, when the whole design is
+  visible to the caller (see the hidden-design rule below). `rule_id` `board.firmware_mismatch`,
+  `severity` warning, `source` `sol`, `domain` electrical. `subjects`: the MCU component and the
+  net entity (the MCU only when `net` is null). `bucket`: the code value. Headline: "Firmware pin PB1
+  does not match the schematic's PB0 on ISENSE (line 5)." (the words name the kind, the code value,
+  the schematic value, the net when there is one, and the line). `evidence` is the mismatch row. A
+  repeat counts; it never duplicates.
+- **Resolution.** A check resolves an open `board.firmware_mismatch` finding on the same MCU whose
+  `(kind, net, file)` this check covered and did not raise again. The reason is "A later firmware
+  check found no mismatch.", through the existing resolve path. A finding whose `(kind, net, file)`
+  states another value is raised again as its own finding.
+- **The stored record.** Every check stores `attrs.firmware_check` on the board part:
+  `{checked_at (ISO time), checked (count), mismatches (rows), unknown (count)}`. A clean check
+  therefore leaves a record, so "Checked, no mismatch" is shown. Its mismatch rows are emptied on a
+  board part that the caller shares with others when the design has a hidden part (below).
+- **Hidden design.** A project-wide finding needs the whole loaded design in the graph. If any
+  entity of the chip's design is kept out of the graph for the caller (an in-graph flag), no finding
+  is raised and the stored `mismatches` are emptied, so a teammate's panel never shows what they cannot
+  see. The stored counts still record the check.
+- **Event.** `hardware.firmware_checked` with `{checked_count, mismatch_count, unknown_count}`, counts only.
+
+Refusal words: the read's own words above, and the reading limits below.
+
+#### `hardware.add_board` (card, kind `offer`)
+
+Args: `{component_id, inspection_id?}`. `component_id` is a programmable chip. `inspection_id` is an
+inspection from `hardware.inspect_device` whose `board_match` names this chip (see below). Registered
+in `HARDWARE_CARDS` after `hardware.run_routine`, before `hardware.port_busy` and the five host cards. Refused in Guide mode
+by the generic mode refusal, which applies to every mutating tool: "<tool> changes the connected tool.
+Guide mode can explain the change: this turn only explains ..." (`agent/modes.py` `mode_refusal`; no
+board-specific words exist). The tool description says it "Parks a card."; `add_board` never runs
+without the person's approval (`test_hardware_board_registration.py`, `test_hardware_board_card.py`).
+
+Refusals (exact, as the code words them):
+
+| Condition                                                                       | Status and words                                                                                       |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Guide mode                                                                      | the generic mode refusal above                                                                         |
+| Component not a programmable chip                                               | 422 `validation_error`, "<refdes> is not a programmable chip, so it cannot be a board's brain."        |
+| Component not visible                                                           | 404 `not_found`, "No such component."                                                                  |
+| Board already in this workspace (no device to add)                              | 409 `conflict`, "<project> is already a board in this workspace."                                      |
+| A device to bind, but the board is already bound                                | 409 `conflict`, the same "<project> is already a board in this workspace." (the bind path refuses)     |
+| Inspection's device does not match this chip (`board_match` names another chip) | 409 `conflict`, "That device does not match <project>'s chip."                                         |
+| The design or its source changed since the card was made                        | 409 `conflict`, "What this card shows has changed since it was shown. Nothing was applied; ask again." |
+| Too large, too slow, or busy (the reading limits below)                         | 422, 503 or 429, as below                                                                              |
+
+The "device held by a teammate" words of the first plan are not built for `add_board`. Those words
+live in `camera_parts.py` for cameras.
+
+**Two variants.**
+
+**Without `inspection_id`: card title "Add <project> as a board".** Body: "<refdes> is a <value>, a
+programmable chip. Adding it shows its pins, the parts on it and the limits from your schematic."
+Buttons: "Add" and "Not now". "Not now" writes nothing. Preview rows: Board (project name), Chip
+(`<refdes> <value>`), Expected parts (`<n>: <role list>`, or "none"), Limits (`<quantity> <value>
+<unit>` for each, or "none in the design").
+
+**With `inspection_id`: card #13, title "This is your <project> board".** Body: "An STM32 board is
+plugged in, and this design uses one: <refdes> in your KiCad schematic. I already know its pins and
+the parts on it." (the lead is the family from `board_match`, "A <family> board" when it is known.)
+Buttons: "Add" and "Not now". "Not now" dismisses the device (`DeviceOffer`, as the P2 card does).
+Preview rows are the same, plus a Device row with the inspected device's headline.
+
+**Stale check.** The card's `shown` stamp is the design as the card read it: the project, the chip,
+the source id and its last sync time, the expected roles and the limits. At approval the same read
+runs again under the project lock. Any difference refuses with the words above and writes nothing.
+
+**Writes on approval (the same writes both variants; the device variant also binds).**
+
+1. **The board part.** One `PART` entity named after the KiCad project (the file stem), origin
+   `manual`, with `in_graph` false (the graph's visibility flag, as every onboarding part). Its
+   `attrs.design` is `{source_id, component_id, refdes, notes}`, where `notes` are the non-`current_a`
+   limits (above). Its config holds `identity: [{kind: "mcu", binding: null}]` (one unbound brain;
+   the device variant binds it with the device's transport, provenance `detected`), provenance `sol`,
+   source `kicad:<refdes>`, and lifecycle `planned`. The brain is the board part's `identity` row; no
+   separate brain node is created. The write is keyed by a UUID derived from the project, the person,
+   the tool and the canonical arguments: a replay answers the first call's value and writes nothing.
+2. **The planned parts.** One per expected row (at most 16). Name: "<role with spaces> <refdes>"
+   (for example "motor J1"), at most 128 characters. Attributes `{role, expected_from}`. Lifecycle
+   `planned`, provenance `sol`, source `kicad:<refdes>` (`expected_from`). Each is hung off the board
+   part by a live manual `contains` edge (origin `manual`, evidence `user_confirmed`, confidence 1.0).
+   **No `same_as` edge is written, and a planned part is never the schematic component it was expected
+   from.** The edges carry no managed edge id; a second add is refused (the write key, or the existing
+   board rule above), so there is no in-place update.
+3. **The limits.** `current_a` is written on the planned part whose components include the source
+   refdes, else on the board part, with provenance `{by: sol, source: "kicad:<refdes>"}`.
+4. **The device (inspection variant only).** The inspected device is bound to the board's brain, with
+   provenance `detected`. The board is created first when absent.
+
+Events emitted after the commit, counts only, consent-gated like the other hardware events:
+`hardware.board_added` `{expected_count, limit_count, bound}` (`limit_count` counts every limit, not
+only `current_a`); and, on the device variant, `hardware.board_matched` `{candidate_count, matched:
+true}`.
+
+#### `hardware.port_busy` (card, SOLUSDEV-326 FU-E)
+
+Args: `{device_ref}` only (`additionalProperties: false`). Built in `agent/tools/hardware_busy_card.py`
+(`PortBusy`) and registered in `HARDWARE_CARDS` before the five host cards.
+
+- **Remembered, not invented.** `hardware.inspect_device` that meets `device_busy` (its local path
+  only) remembers the DeviceBusyError sentence for `(project, member, device_ref)` (`remember_busy`,
+  clipped to 300 characters on one line), and returns a refusal that says to call
+  `hardware.port_busy` with that `device_ref`. The model cannot author the card's text.
+- **Refused when nothing is remembered.** A `device_ref` with no remembered sentence (never inspected
+  busy, or consumed) is refused `not_found`: "That port was not found busy: call hardware.inspect_device
+  first." It parks nothing.
+- **The card.** A Problem card (`problem`), titled "This port is busy"; body = the remembered
+  sentence; rows Problem and Port; more text "Only one program can have a serial port open at a time."
+  Primary "Try again", secondary "Not now". Consent text "Listen to the shown port again". It is
+  per member: another member's remembered port is not visible.
+- **Try again.** Forgets the remembered sentence, then calls `inspect_device` with the same
+  `device_ref` (no `restart_approved`). A successful listen returns the inspection. A port still busy
+  is remembered again and the tool returns `{busy: true, next: "Still busy: call hardware.port_busy
+again …"}`, so the model parks a fresh card on its next call. A listen that would restart a running
+  board is refused `unauthorized` (the inspection's own refusal, retryable) and reaches the model, so
+  the model calls `inspect_device` again for the restart card; Try again does not approve a restart.
+- **Not in scope.** No `host_id`: a robot computer's busy port has no card here. The card names no
+  program of its own: the name comes only from the remembered sentence.
+
+#### The board match on an inspection (`board_match`)
+
+`hardware.inspect_device` and the inspection record gain `board_match` and `board_candidates`. The
+match is Solus's own, never the model's, and the model may offer `add_board` with `inspection_id`
+from it.
+
+- The inspected USB headline is a family headline (`a` or `an` plus one token, for example "an
+  STM32"). Two STM32 USB ids are in `livebench/definitions/usb_boards.py`: `0483:5740` (STMicroelectronics
+  native USB CDC, the one listened to) and `0483:DF11` (the DFU bootloader). Both name the family "an
+  STM32" and never a part number. A device with no family headline gets no match.
+- The candidate designs are the programmable chips the caller may read whose library family contains
+  the token (SQL, at most 50 read). The candidate devices are the devices plugged into this computer
+  with the same headline.
+- **A match** is exactly one design and exactly one device: `board_match: {component_id, part_id,
+family}`, where `part_id` is the design's board part when one exists (else null) and `family` is the
+  headline ("an STM32"). The inspection's headline becomes "An STM32 board is plugged in, and this
+  design uses one.", and `board_candidates` is 1.
+- **Several candidates** (several designs of the family, or several identical devices) give
+  `board_match: null` and `board_candidates` above 1 (the larger of the two counts). If the device
+  list cannot be read, the count is 2 (ambiguous). The model then asks which board it is: SOL's
+  question is the model's own wording, and no fixed string is built in code. The device watcher's
+  diff names the unplugged device.
+- The words never say "G431" from USB. The name is "an STM32" (the family), and the card names the
+  schematic refdes.
+- Event: `hardware.board_matched` `{candidate_count, matched}`, counts only, emitted when the inspection
+  found at least one candidate (`matched` is false for an ambiguous one).
+
+#### The blink step (deferred, Q5)
+
+The spec's blink step is deferred. No tool writes a board pin in P9. ADR-043 covers bus writes,
+guided steps, calibration and routines, not a board pin, and STM32 flashing is out of scope (spec
+P5.6). The P9 fallback is the USB serial when two boards differ in it, else the "unplug the one you
+mean" question above. A `code.*` blink through the token gate is a later ticket with an ADR-043
+amendment.
+
+#### `GET /projects/{project_id}/hardware/boards/{part_id}` (B4 panel data)
+
+In `hardware/expected_router.py`, mounted already. The same service as the tools (`hardware/boards.py`
+and `hardware/board_design.py`), one route. Reads are ungated. Project-member auth through the central
+middleware, team-scoped (§1a: a board or device the caller may not see is never named).
+
+Response `{data: ...}`:
+
+```
+{
+  "board":          {"part_id", "name", "source", "components", "nets"},
+  "why":            "U1 is a STM32G431CBTx, a programmable chip." | null,
+  "pins":           [{"pins": [...], "net", "goes_to": [{"refdes", "value", "detail"}]}] | null,
+  "expected":       [{"role", "components": [...]}] | null,
+  "limits":         [{"quantity", "value", "unit", "source"}] | null,
+  "firmware_check": {"checked_at", "checked", "mismatches": [...], "unknown"} | null,
+  "hardware":       {"state": "not_seen" | "connected" | "last_seen", "device_ref"?}
+}
+```
+
+A section with no data is `null` (the panel does not draw it). `pins`, `expected` and `limits` are
+drawn from one read of the design, and each is null when empty. `pins` is null without a schematic for
+the chip. `firmware_check` is the stored record of the last check (see the check above): null until a
+check has run on this board, then present with `checked_at` and counts, even when clean. `mismatches`
+are the stored rows (empty when the design has a hidden part). `hardware.state` is `not_seen` when no
+device is bound, `connected` when the bound device is present on this computer now, and `last_seen`
+when it is bound but gone. `device_ref` appears whenever a device is bound (the route does not hide
+it: the part is one the caller can see).
+
+Refusals: a part the caller cannot see, or a part without `attrs.design`, or a design whose chip the
+caller cannot see → 404 `not_found`, "No such board." (the same words, so nothing leaks). A design too
+large, too slow, or busy answers as below.
+
+#### Reading limits (the too-large, too-slow and busy refusals)
+
+The pure reading runs on a small analysis pool of its own (never the event loop's default executor),
+under these limits:
+
+- **Too large** → 422 `validation_error`, "This schematic is too large to read here." A design with
+  more than 20,000 links (`connected_to` edges) is refused. Loaded entities are capped at 5,000 per
+  design (the loader stops there, without a refusal).
+- **Too slow** → 503 `unavailable`, "Reading this schematic took too long." The reading has a 5 s
+  deadline. The reading checks it in its hot loops and stops itself; the request gives up 0.25 s
+  after it.
+- **Busy** → 429 `rate_limited`, "Solus is already reading a schematic: try again in a moment." At
+  most one reading per team at a time, and two readings in all Solus-wide. A refusal is immediate,
+  never queued. A team's slot is held until its thread has really ended.
+- A per-net cap of 64 parts keeps the motif finder bounded. Lists are capped (pin rows 64, far ends 6,
+  expected 16, limits 32, check lists 64). A tool result over budget keeps the first half of each
+  long list and reports `more_rows`.
+
+Known accepted residual: the global two-reading cap can briefly refuse another team, for at most about
+5.5 s per slot (the deadline plus the grace), until the slot is released.
+
+#### Events (counts only, consent-gated)
+
+- `hardware.board_added`: `{expected_count, limit_count, bound}` (`bound` is a bool).
+- `hardware.firmware_checked`: `{checked_count, mismatch_count, unknown_count}`.
+- `hardware.board_matched`: `{candidate_count, matched}`. The inspection's event carries
+  `matched: false` on a non-match.
+
+No name, path, net, pin or value is in any event. Each is emitted only with the data collection
+consent, as the other hardware events are. The event names are not enumerated in `packages/contracts/`
+(checked at P9-T0), so no tier-2 change was needed.
+
+#### Firmware idioms covered, and residuals
+
+Covered: STM32duino `analogRead` on a literal STM32 pin name; pin constants (`#define X PB1` and
+`const int X = PB1`) whose value is an STM32 pin; `CAN.begin(<integer literal>)` as the bitrate;
+numeric `*GAIN*` constants. Comments after the value are stripped.
+
+Not covered: HAL ADC channel configuration (`ADC_CHANNEL_*`, `hadc.Init`), register-level code, and
+any firmware whose pins are computed at run time or are passed as identifiers.
+
+Residuals (for the human, owed before P9 is merged or at P10):
+
+- **The USB family is not the MCU.** `0483:5740` says an STM32, not a G431. Two STM32 boards in one
+  project give two candidates, and the match asks. The card's body says "An STM32 board ... this design
+  uses one", which is the family-level wording. Human decision on any sharper wording.
+- **`board.firmware_mismatch` is an open warning.** An open warning on a robot's part refuses motion
+  routines (P8 §6, "Findings"). A fixed firmware closes the finding on the next check that covers its
+  `(kind, net, file)` and finds no mismatch (above). A check that does not cover it leaves it open.
+- **The B4 mockup's grouped rows and figures.** The mockup groups two nets into one row and writes
+  "42 components · 61 nets" and "shunt R12, 10 mΩ, gain 20" on `PB0`. The fixture is 16 components and
+  19 nets, and `PB0` reaches `U2` `SO`. The plan and the panel use one row per net and the reader's
+  counts. Human decision on the mockup.
+- **The firmware sentence.** No write sets `attrs.design.firmware_label`, so the "Why" line never names
+  the firmware. The panel's firmware section (not "Why") says "The code reads <kind> on <code>. The
+  schematic routes <net> to <schematic>." for each stored mismatch.
+- **Limits vocabulary.** `current_a` is a `PartLimits` key. `current_scale` and `sense_gain` are not:
+  they are provenance-carrying notes in `attrs.design.notes`. A new key would be a contract or schema
+  change (tier-2). Not decided.
+- **Prompt budget.** The three board tools and the card fit the fixed budget (21,501 with the opt-in,
+  20,779 without, against 22,000); `FIXED_PROMPT_TOKENS` was not raised (see the P9 completion section).
+- **Event names.** Not enumerated in `packages/contracts/`. Nothing needed in-chat approval.
+- **Blink deferred** (see the blink section). The spec's "blinking one and asking" is not built.
+- **Real hardware owed at P10.** The real STM32 USB ids and serials; a real KiCad sync through the
+  connector; a real `.ino` through the desktop-authorized reader (the extension is now allowed) and the
+  PB1 against PB0 mismatch on the user's own code; two real identical boards and the unplug question;
+  B4 on screen with a connected board.
+
+### The simulated arm (SOLUSDEV-326 FU-D)
+
+A development aid for walking the step and motion cards with no arm on the desk. Off by default.
+
+- **Setting.** `SOLUS_DEV_SIMULATED_ARM=true` (`Settings.dev_simulated_arm`, default false). It registers only when `SOLUS_APP_ENV` is not `production` and the local runner is loaded (`install_sim_arm` in `create_app`). In a production environment it registers nothing, even with the setting on.
+- **Device.** One device in the local runner's list: ref `usb:SIM-ARM-1`, six servos with IDs 1 to 6. It opens through the ordinary USB-serial transport and the serial owner, so the drivers, bus operations and motion routines run on it unchanged. A background thread advances it in real time.
+- **Labels.** While it is registered, every card it produces names it "Simulated arm": the guided-step card (a Device row, and the plan's device label), the motion routine (a Device row, and "(Simulated arm)" after the robot's name in the body), the calibration save (a Device row, and "on Simulated arm" in the body) and a bus-write card (its device line). A real adapter is never relabelled.
+- **Known gap.** The calibration range step records a degenerate range, because nothing moves the servos by hand on the simulator. The homing offset and the motion cards work.
+
 ### Asynchronous session start (SOLUSDEV-260)
 
 The confirmation request commits the robot, per-entity v2 configurations and a
@@ -1623,15 +2658,16 @@ project's session details.
 `device_busy` (SOLUSDEV-326) comes from the local runner's serial owner: one holder per device.
 It is raised by `POST /detected/{device_ref}/propose` and confirm's re-interrogation, a bench
 session start (`serial`, `robot`, `hardware`) and the connect coordinator (its connection error
-reads "The device is already in use."), and a presence flash. `details` is
-`[{device_ref, holder}]`: `holder` is `session|interrogation|upload` only when the holder and the
+reads "The device is already in use."), and a presence flash. `details` is `[{device_ref, holder, program}]`: `holder` is `session|interrogation|upload` only when the holder and the
 caller are the same member of the same project, and `null` otherwise: for a teammate's holder
 (their session or flash may be on hardware kept out of the graph and hidden from the caller,
 §1a), another project's, or another program's. Sessions and a presence flash claim for their
 project and the requesting member. Propose and confirm's re-interrogation pass no project or
 member yet, so their `holder` is always `null`, and their interrogation is never named to
 anyone. SOL's `hardware.inspect_device` passes both, so the caller's own holder is named to
-them. A refused flash wrote nothing: its plan returns to `prepared` with outcome `unchanged`.
+them. `program` names the program holding the port, and only when Solus can see it. The holder must be a process of the same user as the API: on Linux it is found through `/proc` (the kernel's short process name, at most 15 characters, inside a 0.5 s budget); on macOS through a pinned `/usr/sbin/lsof` and `/bin/ps` (argument lists, two-second timeouts). Other users' processes are never looked at or named. The name is untrusted text: one printable line, at most 64 characters. `program` is `null` for Solus's own holders, for a teammate's or another project's holder, and whenever no same-user program is found. The message follows the holder: a Solus holder keeps its words ("<ref> is busy: a Live Bench session has it open."); a same-user program found reads "<program> is using this port. Close it, then try again."; another program that cannot be named reads "Another program is using this port. Close it (for example a serial monitor), then try again."; a teammate's or another project's holder reads "<ref> is busy: something else has it open." The lookup runs where the local runner knows the port path: the USB-serial open (so propose, confirm's re-interrogation and SOL's `inspect_device` all name a same-user program, while their `holder` stays as above), a robot connection and a presence flash. The fallback wording is used only where no path is known. A robot computer's relayed port is opened by `SerialOwner(names_local_programs=False)`, so this machine's processes are never named for it. The Solus-authored card for this error is `hardware.port_busy` (below, "`hardware.port_busy`"); its button labels it "Try again".
+
+A refused flash wrote nothing: its plan returns to `prepared` with outcome `unchanged`.
 
 Unsupported protocol or missing calibration blocks the requested operation with a typed setup
 reason; it does not prohibit saving hardware context. Model/compatibility/simulation actions

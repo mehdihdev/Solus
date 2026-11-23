@@ -203,6 +203,25 @@ def test_another_program_holding_the_port_is_busy_and_releases_the_claim(
     owner.hold(REF, SESSION, _loop).close()  # the failed open held nothing
 
 
+def test_a_busy_port_with_a_known_path_names_the_program_holding_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    def fake_lookup(path: str) -> str:
+        seen.append(path)
+        return "CoolTerm"
+
+    monkeypatch.setattr("livebench.hardware.serial_owner.holding_program", fake_lookup)
+
+    def taken() -> serial.Serial:
+        raise OSError(errno.EBUSY, "busy")
+
+    named = _busy(lambda: SerialOwner().hold(REF, SESSION, taken, path="/dev/ttyFAKE"))
+    assert seen == ["/dev/ttyFAKE"] and named.program == "CoolTerm"
+    assert _busy(lambda: SerialOwner().hold(REF, SESSION, taken)).program is None
+
+
 def test_an_open_that_fails_otherwise_propagates_and_releases_the_claim() -> None:
     owner = SerialOwner()
 

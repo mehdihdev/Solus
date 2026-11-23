@@ -120,6 +120,7 @@ def open_usb_serial(
         current_claimant(),
         lambda: opener(path, baud, timeout=timeout, write_timeout=timeout, exclusive=True),
         timeout_s=timeout,
+        path=path,
     )
     return UsbSerialChannel(
         port,

@@ -72,6 +72,7 @@ class SerialRobotConnection(PacketStreamLiveConnection):
                 device_ref or device,
                 claimant,
                 lambda: opener(device, baud, timeout=_DEFAULT_TIMEOUT_S, exclusive=True),
+                path=device,
             )
 
         held().close()  # fail fast: absent or busy fails here, not inside the reconnect loop

@@ -36,6 +36,8 @@ from solus_api.agent.execution_policy import (
 )
 from solus_api.agent.modes import DIRECT_WRITE_TOOLS, ActionMode, build_mode_dispatch
 from solus_api.agent.runtime import build_sol_registry
+from solus_api.agent.tools.hardware_bus_names import GUIDED_STEP
+from solus_api.agent.tools.hardware_card_registry import RoutineHost
 from solus_api.agent.tools.hardware_cards import (
     ADD_CONNECTION,
     ADD_PARTS,
@@ -302,8 +304,21 @@ async def test_the_card_tools_register_gated_beside_the_reads_with_the_apps_hub(
     bound = tools(build_sol_registry(MagicMock(), project, user_id=person, hardware_local=local))
     assert not set(HARDWARE_CARDS) & set(bound)  # no hub to publish through: no writes
     assert not set(HOST_READS) & set(bound)  # the reads travel with the connect card
+    off = tools(
+        build_sol_registry(
+            MagicMock(), project, user_id=person, hardware_local=local, graph_hub=LiveHub()
+        )
+    )
+    p7 = set(HARDWARE_CARDS[6:11])  # the servo-bus cards register only with the opt-in (Q6)
+    assert not p7 & set(off) and set(HARDWARE_CARDS) - p7 <= set(off)
     registry = build_sol_registry(
-        MagicMock(), project, user_id=person, hardware_local=local, graph_hub=LiveHub()
+        MagicMock(),
+        project,
+        user_id=person,
+        hardware_local=local,
+        graph_hub=LiveHub(),
+        hardware_bus_writes=True,
+        routine_host=RoutineHost(object(), object(), object(), 3600),
     )
     found = tools(registry)
     assert set(HARDWARE_CARDS) <= set(found)
@@ -324,7 +339,10 @@ async def test_the_card_tools_register_gated_beside_the_reads_with_the_apps_hub(
         assert tool.descriptor.consent_summary, name  # Solus words the person approves
         assert getattr(tool, "requires_complete_preview", False) is True, name
         assert getattr(tool, "card_resumes", False) is True, name
-        assert all(callable(getattr(tool, hook, None)) for hook in ("preview", "card", "working"))
+        hooks = ("preview", "working") if name == GUIDED_STEP else ("preview", "card", "working")
+        assert all(callable(getattr(tool, hook, None)) for hook in hooks), (
+            name
+        )  # step: server cards
         # Solus's own words: no model value reaches the working line.
         line = working_line(registry, ToolCall(tool=name, args={"inspection_id": "x`y"}))
         assert line is None or "x`y" not in line
@@ -335,7 +353,7 @@ async def test_the_card_tools_register_gated_beside_the_reads_with_the_apps_hub(
         return ToolResult.success(call.call_id, {})
 
     guide = build_mode_dispatch(ActionMode.GUIDE, registry.list(), inner, registry=registry)
-    for name in HOST_CARDS:
+    for name in (*HOST_CARDS, *HARDWARE_CARDS[6:11]):
         refused = await guide(ToolCall(tool=name, args={}, call_id="g"))
         assert not refused.ok, name
     assert ran == []  # Guide parks nothing and runs nothing
@@ -373,6 +391,8 @@ async def test_no_card_tool_can_auto_run() -> None:
         team_id=team_id,
         hardware_local=_Runner(),
         graph_hub=LiveHub(),
+        hardware_bus_writes=True,
+        routine_host=RoutineHost(object(), object(), object(), 3600),
     )
     assert type(registered_tool(registry, BOARD_FLASH)) is BoardFlashTool
     assert type(registered_tool(registry, CHIP_READ)) is ChipReadTool

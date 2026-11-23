@@ -20,6 +20,8 @@ export interface PartRow {
   inGraph: boolean
   /** The route takes it: a part no robot holds that is not in the graph yet. */
   canAdd: boolean
+  /** A lone part in the graph: Remove takes it out (the server applies the robot's rules). */
+  canRemove: boolean
   status: PartStatus
 }
 
@@ -119,6 +121,7 @@ function partRow(part: HardwarePartRow, robot: Entity | undefined, status: Statu
     robot: robot?.name ?? null,
     inGraph: inGraph(part),
     canAdd: !robot && !inGraph(part),
+    canRemove: !robot && inGraph(part),
     // A part that names its device is on that one alone: its robot may hold several.
     status: status(ref, robot && !ref ? [part.id, robot.id] : [part.id], isLive(robot), false)
   }

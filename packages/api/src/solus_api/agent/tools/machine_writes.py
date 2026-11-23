@@ -1,5 +1,6 @@
 """Cloud-owned text-write plans; raw bridge authority never reaches the model."""
 
+import hashlib
 import json
 import re
 from contextvars import ContextVar
@@ -8,6 +9,7 @@ from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from solus_api.agent import routed_writes
 from solus_api.agent.cards import chip
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import Tool, ToolException
@@ -22,6 +24,15 @@ CARD_ROWS: Final = 40
 ROW_CHARS: Final = 400
 _PAST_CEILING: Final = "exceed preview limits"
 _MASK: Final = "[REDACTED]"
+_NOT_COMPOSED: Final = (
+    "This file is not the calibration Solus composed. Call hardware.calibration_file again "
+    "and write exactly what it returned."
+)
+_COMPOSED_ROW: Final = {
+    "label": "Composed by Solus",
+    "before": None,
+    "after": "Exactly the text Solus composed",
+}
 #: A card's chips: the file name fits the 80-character title, the path the 400-character body.
 _NAME_CHARS: Final = 60
 _PATH_CHARS: Final = 240
@@ -189,8 +200,11 @@ class MachineWriteTool:
         self._clear()
         parsed = _parse(args)
         rows, fingerprint = await self._observe(parsed)
+        pinned = routed_writes.pinned_sha256(parsed["path"])
+        if pinned is not None and hashlib.sha256(parsed["content"].encode()).hexdigest() != pinned:
+            raise _refuse(_NOT_COMPOSED)
         self._ticket.set(_Ticket(_canonical(parsed), _canonical(rows), fingerprint))
-        return rows
+        return rows if pinned is None else [*rows, _COMPOSED_ROW]
 
     async def invoke(self, args: dict[str, Any]) -> dict[str, Any]:
         ticket = self._ticket.get()

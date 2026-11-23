@@ -1,6 +1,6 @@
 # Architecture — Physical hardware ownership and onboarding
 
-**Last updated:** 2026-11-21 (SOLUSDEV-326 P6: robot computers over SSH; device memory; one session opener). **Status:** integrated 251/250 architecture with explicitly
+**Last updated:** 2026-11-22 (SOLUSDEV-326 P7 closing fact-check: servo buses as built; P6: robot computers over SSH; device memory; one session opener). **Status:** integrated 251/250 architecture with explicitly
 labeled later SOLUSDEV-253/256 targets,
 extending R1–R5 (SOLUSDEV-248). Implementation status and measured results belong in each ticket's
 completion report. Governing decisions: ADR-005/012/025/027/029/030/031 and ADR-034 amendment
@@ -117,7 +117,12 @@ reader, both `exclusive`), an interrogation, or a presence upload (held for its 
   same project. It is `null` for a teammate's holder (their session may be on hardware kept out
   of the graph and hidden from this member, docs/api/hardware.md §1a), another project's holder,
   or another program; the OS lock (pyserial's flock, or TIOCEXCL) is how another program shows
-  up. A claim with no project or no member works for nobody: it is never told the holder, and
+  up. Where Solus can see the holding program (a process of this user: `/proc` on Linux, `lsof` on
+  macOS), the busy error names it as `program`, on the USB-serial open (so every propose, confirm
+  and re-interrogation, and SOL's `hardware.inspect_device`), a robot connection and a presence
+  flash. The fallback wording is used only where no port path is known. A robot computer's relayed
+  port is built with `SerialOwner(names_local_programs=False)`: this machine's processes are never
+  named for it. A claim with no project or no member works for nobody: it is never told the holder, and
   what it holds is never named. Sessions and the presence upload claim for their project and the
   requesting member.
 - The one share: an interrogation of a device that the same member's session holds in the same
@@ -788,3 +793,188 @@ this path.
   with network and remote badges. `sshpass` and `autossh` can wrap `ssh` and are not refused
   (user decision 2026-11-21). Only a password typed on the command line
   (`sshpass -p <password>`) is refused before a card, because a card cannot show it.
+
+## Servo buses (SOLUSDEV-326 P7)
+
+Planned 2026-11-21 (SOLUSDEV-326 P7, ADR-043 as clarified). Solus writes to a servo bus only
+through carded tools in the local API on the person's own machine. The tools, their arguments and
+refusals are in [the route plan](../api/hardware.md), "Servo buses and guided steps".
+
+**Bus commands (SOLUSDEV-326 P7).** A driver plugin may carry two optional class attributes, read
+with `getattr` like `requires_packages`: `bus_ops`, a callable `(channel, params) -> BusOps` that
+opens bus commands on a channel the serial owner gave it, and `bus_rules`, its static allowlist
+(field → rule: memory area, allowed values, the check that must pass first, and the sentence the
+card shows). A driver without them cannot be written to. `livebench/hardware/bus_ops.py`
+(vendor-free) defines `BusOps`, `FieldRule` and the wire shapes the API reads. `hardware/driver.py`
+does not change.
+
+- **One write executor.** Every write, from any tool, runs the same order: read the model at that
+  ID; check the field's precondition; unlock the memory (EEPROM fields only); write; read the
+  value back (for an ID: the new ID answers and the old one is silent); lock the memory again and
+  read the lock back. A value already there is skipped. Nothing is retried. Each reply is
+  classed `clean`, `error_flagged`, `garbled` or `silent`. A write is verified only by its read
+  back, never by an acknowledgement alone. A refused write wrote nothing; an uncertain one says
+  what may have changed.
+- **A bus handle** (`BusHandle`) is what the guided runtime and the card tools hold: checks,
+  recordings, writes and the computed calibration, over one open bus. It is opened off the event
+  loop through the serial owner, with purpose `bus_operation`, and closed exactly once.
+- **The hold.** The serial owner refuses the bus when anything else holds the adapter: a Live
+  Bench session (the person's own included), an inspection, an upload or a chip read. Its busy
+  words for a guided operation are "a guided hardware step is using it". Writing between the reads
+  of the caller's own live session is P8's motion port (see "Motion (SOLUSDEV-326 P8)" below).
+- **The guided runtime** is two layers. `hardware/guided.py` and `hardware/guided_plan.py` hold no
+  database and no cards: the plan's rules, the running operations in memory (one per person, one
+  per adapter), the poll loop that runs the current step's check (every second, `joint_moved`
+  every 0.1 s; it never writes), and one timer that ends an operation past its step row's TTL or
+  60 minutes after approval. The card layer (`agent/tools/hardware_guided*.py`) parks each step
+  as a confirmation row, writes the end turns, and expires orphaned step rows at API start. API
+  shutdown ends every operation and frees every adapter. One local API process holds the
+  operations; a multi-worker API would need them elsewhere.
+  As built (2026-11-22): a Stop frees the adapter at once. The "arm is now limp" line shows on a
+  Stop press when a torque-off write ran (`1b72b459`), and the Stop's decision summary counts the
+  steps that wrote. The step deadline is still soft: a timed-out write thread holds the handle's
+  lock until the 50 ms bus timeout returns (open; docs/api/hardware.md, Residuals).
+- **Calibration is computed in software.** Solus records the middle reading and the range by hand,
+  computes each joint's homing offset and range, and writes them through the executor. It does
+  not use LeRobot-style reset writes. A joint whose readings wrap is saved as a full turn.
+- **Cameras on this computer** (Q12 = A). Solus lists cameras from the system's device list
+  (`/sys/class/video4linux`) through `livebench/hardware/cameras.py`. It never opens a camera node
+  and reads no frame or format. A camera is a `usb_video` identity
+  ([hardware config](../schemas/hardware-config.md), "Cameras on this computer").
+
+## Motion (SOLUSDEV-326 P8)
+
+As built 2026-11-22 (SOLUSDEV-326 P8, fixtures only; the P8-T0 plan with the fix rounds). Solus moves a real arm only through `hardware.run_routine`
+(approval card) and the server-driven running row. The tool's arguments, refusals, end reasons and
+caps are in [the route plan](../api/hardware.md), "Motion routines (SOLUSDEV-326 P8)". Nothing here
+is built on hardware before P10.
+
+Five pieces, each one seam:
+
+- **The motion port.** A driver's packet source shares its bus and one lock with the motion ops
+  (`FeetechMotionOps`, over the session's lock; the sweep and every motion call never interleave a
+  frame). The source registers its ops in `MOTION_PORTS` by `device_ref`, and unregisters them (and
+  closes the ops) at `aclose` or on an OS error. `port_for(device_ref, project, user)` hands them out
+  only to the holder of the serial owner's port that is the caller's own `session` claim (same project,
+  same user), and never while the port is paused. A newer registration closes the older one. The
+  serial owner gains one read-only accessor, `holder(device_ref)`, and nothing else changes.
+  `livebench/src/livebench/hardware/motion.py` (vendor-free) defines the protocols, the wire shapes and
+  the registry; the Feetech driver implements them.
+- **The planner.** Vendor-free and pure. It takes the caps from `recognition/active.py` (the existing
+  `MAX_MAGNITUDE` and `MAX_DURATION_SECONDS`, plus the new constants listed in the route plan), clamps
+  to config limits and the calibrated range minus the margin, and records which bound won for each
+  joint. `propose_motion` builds the preview: the same `ToolConfirmationEvent` shape the existing
+  active-identification path uses, with a `RoutinePlan` branch that returns the tool
+  `hardware.run_routine` and the summary and rows the card shows. `run_active_identification` is
+  unchanged.
+- **The driver loop.** A thread that runs the prepare sequence, then writes goal positions at 10 Hz,
+  each read back and never retried, and then holds. It checks the stop flag, the gap (no fresh sweep
+  in `GAP_S`), tracking (`TRACKING_FRACTION` of the span for `TRACKING_S`), and the duration (plus its
+  own timer). `stop(reason)` is idempotent and thread-safe. A late tick is a gap, never a catch-up.
+  `hold()` takes one fresh present read (the sweep only if that read fails, and then it says so),
+  writes it as the goal and reads it back; torque stays on. A late tick is a gap, and a trajectory
+  segment is checked against the config's `velocity_max` as well as the cap.
+- **The API routine registry.** `hardware/routines.py` is DB-free: it holds the running routines in
+  memory (one per person and per adapter), polls their status, runs a timer past `duration_s` plus
+  10 s, and `end_all` ends every one at shutdown, joining each handle. A routine's end calls its
+  `on_end` exactly once. It never imports `livebench`; errors are told apart by shape.
+- **The card layer.** `agent/tools/hardware_routine*.py` parks the approval (`RunRoutine`, a
+  `BusCard`: it stamps the shown plan at park and re-derives at approval) and the running row
+  (`hardware.routine_running`, server-driven, settled by the server at the end). It writes the outcome
+  turn, resumes SOL once the routine ended, and emits the two events. Expired running rows are
+  expired at API start. The model never supplies a bound, a servo id or a tick.
+- **The on_raised fan-out.** The findings evaluator's `on_raised` hook takes one callable. P8 keeps
+  it as one: `RAISED` (a module singleton in the findings path) fans each raised finding's id and
+  severity out to every listener. The narrator is still wired (`narrator.bound(view)`), and the
+  routine registry adds a listener per started routine. A listener that raises does not stop the
+  others. Info findings are ignored; a warning or critical one stops the routine (`finding`).
+- **The bus exclusion (fix round 2).** A routine holds the adapter for its whole life. Every other
+  bus user takes the adapter through `ROUTINES.hold_bus(device_ref)`, synchronously before its first
+  await, and is refused while a routine holds it ("A routine is moving this arm: press Stop first. Nothing was
+  written."). A routine reservation counts from before its thread
+  starts, so a bus user that arrives in that window is refused, and a thread that fails to start
+  releases its claim. `by_run` covers reservations too, so
+  a Run's Stop stops a routine that has been admitted but not yet started.
+
+**Ordering at shutdown.** `_guided_lifecycle` (in `main.py`) ends every routine (`end_all("restart")`)
+before `bench_sessions.aclose_all`, so each routine's hold is written while the adapter is still
+open (LIFO).
+
+**Who may move, in the architecture.** A routine is reachable only through a session the caller
+holds on this machine. The motion port is never handed to another member, and a robot computer's
+device is refused by the bus gate before any port is looked up.
+
+**Shared with Live Bench (SOLUSDEV-330).** `agent/prompt.py` and `livebench/sessions.py` are not
+edited by P8. The one Live Bench touch is the `SerialOwner.holder` accessor (above).
+
+## Boards from a design (P9)
+
+Planned 2026-11-22 (SOLUSDEV-326 P9-T0); as built at the P9 closing (SOLUSDEV-326 P9-T11). Authority:
+ADR-043 (P9 clause), the route plan in `docs/api/hardware.md` ("A board the user designed (SOLUSDEV-326
+P9)"), and the B4 wireflow. Fixtures only; model calls are zero.
+
+The seams, from the graph inward:
+
+- **Pure reader and pure compare** `hardware/board_design.py`. Graph in, rows out (ADR-003). It reads
+  the KiCad nodes already in the graph (components with `libsource`, nets, `connected_to` edges with
+  `pin_function`) and returns the board view: pins per net with their far ends, the expected parts,
+  the design limits, and the firmware compare (`compare_firmware`: checked, mismatches, unknown). It
+  writes nothing and calls no model. Its reading runs under a deadline it is given (`AnalysisTimeout`).
+- **MCU predicate** in `hardware/library.py` (`programmable_chip_clause`, `is_programmable_chip`). The
+  rule is shared with `hardware/expected_parts.py`, whose SQL calls the same clause.
+- **Board service** `hardware/boards.py` (`BoardService`). The one place that reads the board under the
+  caller's own visibility predicate, runs the firmware check through the optional livebench extractor,
+  raises `board.firmware_mismatch` (through `raise_finding`), resolves findings a later clean check
+  covers, and stores `attrs.firmware_check` on the board part. The two read tools and the route call it.
+  It also owns the bounded analysis: a dedicated two-worker pool, one reading per team and two in all,
+  a 5 s deadline and a 429 at once when busy (see the route plan's "Reading limits").
+- **Writes** `hardware/board_writes.py` (`add_board`). The board part, its planned parts, the `contains`
+  edges (`write_edge`), the limits and the device binding. Called only from the card's approval.
+- **Route** `GET /projects/{project_id}/hardware/boards/{part_id}` in `hardware/expected_router.py`
+  (already mounted, no `main.py` edit). It reads through `BoardService.board` only.
+- **Tools and card.** `hardware.board_pin_map` and `hardware.check_firmware_against_board` are reads in
+  `agent/tools/hardware_board.py` (ungated, not registered behind the bus opt-in; part of the shared
+  hardware reads). `hardware.add_board` is the card `AddBoard` in `agent/tools/hardware_board_card.py`,
+  registered in `HARDWARE_CARDS` (`agent/tools/hardware_card_registry.py`) after `hardware.run_routine`,
+  before `hardware.port_busy` and the five host cards.
+- **The busy-port card (SOLUSDEV-326 FU-E).** `hardware.port_busy` is the card `PortBusy` in
+  `agent/tools/hardware_busy_card.py`, in `HARDWARE_CARDS` before the five host cards. Its only
+  argument is `device_ref`. `hardware.inspect_device` that meets `device_busy` remembers the
+  DeviceBusyError sentence per member, project and device, and tells the model to call it; with no
+  remembered sentence the card is refused and parks nothing. It parks a Solus-authored Problem card,
+  "This port is busy", whose body is that sentence. "Try again" listens again through
+  `inspect_device` (local path only, not `host_id`) without approving a restart; a still-busy port
+  is remembered afresh and the model parks a fresh card on its next call. A listen that would
+  restart a running board is not approved by Try again: `inspect_device` refuses it `unauthorized`,
+  and the model must call `inspect_device` again so the restart card can park. "Not now" dismisses it.
+- **Inspection's board match.** `hardware/inspections.py` (`match_board`) gives `board_match` and
+  `board_candidates` from the inspected USB family headline and the visible programmable chips of that
+  family, plus the devices on this computer with the same headline. The USB table
+  (`livebench/definitions/usb_boards.py`) gains the two STM32 ids (`0483:5740`, `0483:DF11`).
+- **Local sources.** `hardware/local_sources.py` reads the firmware formats (`.ino`, `.c`, `.cc`, `.cpp`,
+  `.h`, `.hpp` are added to the existing list) and returns the file's base name with the content. The
+  desktop's folder picker (`apps/desktop/src/main/hardwareSources.ts`) authorizes the same extensions.
+- **Extractor additions** in `livebench/src/livebench/recognition/firmware.py`: pin constants whose value
+  is an STM32 pin (kind `pin_constant`), `CAN.begin(<integer literal>)` (kind `bus_bitrate`), and numeric
+  `*GAIN*` constants (kind `gain_constant`). Names are clipped to one short line before they leave the
+  module.
+- **Desktop.** B4 is `features/graph/sidebar/BoardBrainPanel.tsx`, drawn by `NodeSidebar.tsx` for a board
+  part and fed by `useBoardBrain.ts` (the route through the typed client). The "brain" badge comes from
+  `features/graph/navigation/cardBadge.ts`.
+
+Why the board is a part and not a connector node: a KiCad connector node's attributes are rewritten
+on every re-sync, so an `attrs.design` placed there would be wiped. A `PART` owned by Solus
+(provenance `sol`) survives re-sync, and its brain is a config field, not an attribute. The board
+part is named after the KiCad project, so a second KiCad project makes a second board part.
+
+Planned parts are hung off the board part by a live manual `contains` edge (the relation the robot
+uses for its own parts). They are never `same_as` a schematic component: a planned motor is not the
+connector it was expected from.
+
+Card flow: `add_board` parks a card, and nothing is written until the person approves. The approval
+re-reads the design under the project lock and refuses with the card's words when the design or its
+source changed since the card was shown. The inspection variant binds the device after the board exists.
+
+Contract changes: none. The event names (`hardware.board_added`, `hardware.firmware_checked`,
+`hardware.board_matched`) are not enumerated in `packages/contracts/` (checked at P9-T0), so no tier-2
+change was needed.

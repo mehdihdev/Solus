@@ -25,6 +25,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from solus_api.core.errors import APIError
 from solus_api.graph import kinds
 from solus_api.hardware.config import LifecycleState
+from solus_api.hardware.library import programmable_chip_clause
 from solus_api.hardware.ssh_host_survey import MANAGED_BY as SURVEY_MANAGED_BY
 from solus_api.models import GraphEntity, Source
 
@@ -135,9 +136,7 @@ async def _described(
     )
     sketches = await _nodes(session, visible, kinds.ARDUINO_SKETCH)
     # A symbol from an `MCU_*` library: the schematic's own word for a programmable chip.
-    chips = await _nodes(
-        session, visible, kinds.COMPONENT, attrs["libsource"].astext.startswith("MCU_")
-    )
+    chips = await _nodes(session, visible, kinds.COMPONENT, programmable_chip_clause(attrs))
     return [
         *(
             Expected(

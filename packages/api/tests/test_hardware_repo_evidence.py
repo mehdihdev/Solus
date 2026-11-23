@@ -108,7 +108,7 @@ async def test_source_proposal_and_confirm_preserve_verified_names(
         )
         assert config_response.status_code == 200, config_response.text
         component = config_response.json()["data"]["config"]["component"]
-        assert component["calibration"]["mode"] is None
+        assert component["calibration"] is None  # Q19: no empty calibration from a repo config
         assert all(channel["unit"] is None for channel in component["telemetry"])
 
 

@@ -275,7 +275,8 @@ function registerHardwareSourceHandlers(): void {
         title: 'Choose hardware configuration',
         properties: ['openFile', 'dontAddToRecent'],
         filters: [
-          { name: 'Hardware configuration', extensions: ['json', 'yaml', 'yml', 'toml', 'py'] }
+          { name: 'Hardware configuration', extensions: ['json', 'yaml', 'yml', 'toml', 'py'] },
+          { name: 'Firmware source', extensions: ['ino', 'c', 'cc', 'cpp', 'h', 'hpp'] }
         ]
       })
       return picked.canceled || picked.filePaths.length !== 1 ? null : picked.filePaths[0]

@@ -18,6 +18,9 @@ from solus_api.agent.perf import SemanticCache
 from solus_api.agent.project_card import ProjectCardCache
 from solus_api.agent.research import ResearchCache
 from solus_api.agent.runtime import LlmRunner
+from solus_api.agent.tools.hardware_card_registry import RoutineHost
+from solus_api.agent.tools.hardware_guided_step import expire_orphaned_steps
+from solus_api.agent.tools.hardware_routine_running import expire_orphaned_routine_rows
 from solus_api.billing.stripe_gateway import StripeGateway
 from solus_api.bridge.allowlist import load_allowlist
 from solus_api.bridge.registry import InMemoryBridgeSessionRegistry
@@ -55,18 +58,22 @@ from solus_api.graph.live_access import StreamLimiter
 from solus_api.graph.resolver import CachingEntityResolver, DbEntityResolver
 from solus_api.graph.search_text import SOLUS_PAYLOAD_TEXT_STATEMENTS
 from solus_api.graph.telemetry import TelemetryPlumbing
-from solus_api.hardware import expected_router, hardware_router, library_router
+from solus_api.hardware import expected_router, guided_router, hardware_router, library_router
 from solus_api.hardware.connections import HardwareConnections
 from solus_api.hardware.device_watch import DeviceWatcher, watcher_wanted
+from solus_api.hardware.guided import OPERATIONS
+from solus_api.hardware.routines import ROUTINES
+from solus_api.hardware.sim_arm import install_sim_arm
 from solus_api.livebench.bench_router import BenchEventRing
 from solus_api.livebench.bench_router import router as bench_router
 from solus_api.livebench.findings.envelopes import EnvelopeCache
+from solus_api.livebench.findings.raised_fanout import RAISED, OnRaised
 from solus_api.livebench.findings.rules import SIGNAL_RULES
 from solus_api.livebench.findings.window_evaluator import WindowEvaluator
 from solus_api.livebench.runs.capture import RunCaptureManager
 from solus_api.livebench.runs.router import router as bench_runs_router
 from solus_api.livebench.scene.router import router as bench_scene_router
-from solus_api.livebench.sessions import SessionManager, load_local
+from solus_api.livebench.sessions import SessionManager, SessionView, load_local
 from solus_api.livebench.sim_runs import part_robot_lookup
 from solus_api.models import Base
 from solus_api.orchestration.embeddings import build_embed_fn
@@ -260,6 +267,26 @@ def _enqueue_budgets_job(app: FastAPI) -> Callable[[str, str], Awaitable[Any]]:
     return enqueue
 
 
+async def _guided_lifecycle(served: FastAPI, settings: Settings, cleanup: AsyncExitStack) -> None:
+    """SOLUSDEV-326 P7: where hardware tools may run (a local runner, never production) no guided
+    operation survives a restart, and shutdown frees every adapter one holds."""
+    if watcher_wanted(settings.app_env, served.state.bench_local):
+        await expire_orphaned_steps(served.state.sessionmaker)
+        await expire_orphaned_routine_rows(served.state.sessionmaker)
+        cleanup.push_async_callback(OPERATIONS.end_all, "restart")
+        # pushed last, so it runs before the sessions close (LIFO): no routine outlives its port
+        cleanup.push_async_callback(ROUTINES.end_all, "restart")
+
+
+def session_on_raised(served: FastAPI, view: SessionView) -> OnRaised | None:
+    """A session's `on_raised`: the narrator bound to its owner, then each routine listening on
+    the robot raised on (a warning stops a moving arm). A session with no owner gets none: no
+    narrator is billed for it, and a routine only ever runs on its caller's own session."""
+    if view.owner_user_id is None:
+        return None
+    return RAISED.combined(served.state.narrator.bound(view), view)
+
+
 def create_app(settings: Settings | None = None, engine: AsyncEngine | None = None) -> FastAPI:
     # Settings' required fields (the JWT secret) come from the environment at
     # runtime; mypy can't see env-driven init, hence the targeted ignore.
@@ -343,6 +370,7 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
             cleanup.push_async_callback(served.state.hardware_connections.aclose)
             if served.state.device_watch is not None:
                 cleanup.push_async_callback(served.state.device_watch.stop)
+            await _guided_lifecycle(served, resolved_settings, cleanup)
             await served.state.graph_hub.start()
             await served.state.hardware_connections.startup()
             if served.state.device_watch is not None:
@@ -484,6 +512,8 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
     # livebench.local (never a declared dependency): on a server without
     # livebench it is None and every local source reports honestly unavailable.
     app.state.bench_local = load_local()
+    # SOLUSDEV-326 FU-D: dev-only simulated arm (setting + not production + a local runner).
+    install_sim_arm(resolved_settings, app.state.bench_local)
     # SOLUSDEV-321 P2-T6: ONE narrator; each robot session's evaluator hands it what a tick raised,
     # bound below to the session's owner — who is billed for the one call a flush makes.
     app.state.narrator = Narrator(
@@ -509,7 +539,7 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
             app.state.envelope_cache,
             SIGNAL_RULES,
             app.state.bench_events,
-            on_raised=app.state.narrator.bound(view),
+            on_raised=session_on_raised(app, view),
             artifacts=app.state.artifact_store,
             artifact_ttl_seconds=resolved_settings.artifact_ttl_seconds,
             cpu_budget_ms=observer.cpu_budget_ms,
@@ -573,6 +603,19 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
         app.state.sessionmaker, app.state.artifact_store, app.state.bench_sessions
     )
     app.state.telemetry_plumbing.capture_sink = app.state.bench_runs.ingest
+    # SOLUSDEV-326 P8: the routine card reads the app's live state through the registry builder.
+    # Only where a watcher runs: the same condition that ends routines at shutdown.
+    app.state.routine_host = (
+        RoutineHost(
+            app.state.bench_sessions,
+            app.state.bench_runs,
+            app.state.artifact_store,
+            resolved_settings.artifact_ttl_seconds,
+        )
+        if resolved_settings.hardware_bus_writes
+        and watcher_wanted(resolved_settings.app_env, app.state.bench_local)
+        else None
+    )
     # SOLUSDEV-167: per-source webhook delivery budget, in DAYS. One delivery
     # schedules a sync whose probe loops per tracked document, so a per-minute
     # window could authorise hundreds of upstream calls a minute against an
@@ -657,6 +700,7 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
     app.include_router(hardware_router.router)
     app.include_router(library_router.router)
     app.include_router(expected_router.router)
+    app.include_router(guided_router.router)
     app.include_router(workspace_layout.router)
     app.include_router(entities.router)
     app.include_router(edges.router)

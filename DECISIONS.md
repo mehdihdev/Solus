@@ -117,6 +117,15 @@ All entries below were codified 2026-06-06 from the initial planning cycle.
 
 **Amended (2026-11-10, SOLUSDEV-322; approved in chat against the concrete text below):** SOL may open the user's own Gazebo worlds (Classic, Ignition and gz families behind one `gazebo.*` tool set; a cell a family lacks answers `unsupported_on`) and Isaac stages, attach to a simulator the user already started, find or insert the robot, read joint and sensor state, set joint targets, pause, play, step and reset time, and run bounded named routines. Whether an action needs a confirmation card is decided per call, API-side, from a server-owned ownership ledger (`sim_session`), never from a companion claim: in a session Solus started these actions run with no card in Guide and Build; in a session the user started, or one the ledger cannot prove, they card in Build and are refused in Guide; writing the user's own files (`save_world`, `save_stage`) always cards. Both simulator servers are `exposure: internal`, so only the owned `gazebo.*`/`isaac.*` wrappers are model-facing. Solus-generated models reach the machine as sha256-verified chunks under `.solus/sim/models/<sha256>/`, never at arbitrary paths. Sim telemetry carries a session-level provider tag so it resolves to the same part nodes as real hardware; routine results are Runs with `origin="sim"` and rung-4 sim facts on the robot, retained 30 days or the newest 20 per robot (pinned, baseline and finding-linked runs are kept). Remote Isaac, a simulation UI, policy rollouts and sim-to-hardware transfer stay out of scope. For these tools this supersedes the 2026-09-12 amendment's per-action gate; ADR-014's core (MuJoCo built in, integrate rather than compete) is unchanged.
 
+**Amended (2026-11-15, SOLUSDEV-326; approved in chat against the concrete text below):** A routine recorded on a sim Run may be replayed on physical hardware only through hardware.run_routine:
+
+- always an approval card, never auto-run, never skipped by a sim-session ownership ledger;
+- the card shows the full routine, what the sim predicted, and the hardware bounds actually used (the active.py caps, config limits, torque or current limit);
+- bounds are re-derived from the robot's own config at decision time; the sim's joint ranges never widen them;
+- the sim result is evidence for the user, never proof of physical safety.
+
+Everything else in the 2026-11-10 amendment stands.
+
 ## ADR-015: Customer tiers — one product, tiered go-to-market
 
 **Status:** Accepted
@@ -1414,7 +1423,7 @@ Amends ADR-023 (adds a fourth plan) and narrows ADR-017's rejected free-forever 
 
 ## ADR-043: SOL changes real hardware only through carded, bounded, local tools
 
-**Status:** Proposed 2026-11-16 (SOLUSDEV-326, P7/P8).
+**Status:** Accepted 2026-11-21 (SOLUSDEV-326, P7/P8; proposed 2026-11-16, accepted in chat).
 **Decision:** SOL may write to a servo bus, run a guided calibration step, save calibration to the motors, and run a bounded motion routine on real hardware only through `hardware.bus_write`, `hardware.run_guided`, `hardware.save_calibration` and `hardware.run_routine`. Each:
 
 1. always parks a card (never auto-run, never an owned routine, refused in Guide); the card names the complete concrete action (device, bus, ids, registers + values, or joints with ranges, speed, duration); approval runs the stored args only;
@@ -1425,3 +1434,21 @@ Amends ADR-023 (adds a fourth plan) and narrows ADR-017's rejected free-forever 
 
 SOL never closes a control loop or streams setpoints. Flashing stays on the `code.arduino_upload` token path; `from_sim_run` per the approved ADR-014 amendment.
 **Rejected:** arbitrary register writes; model-driven control loops; motion from a hosted API or on another member's hardware.
+
+**Clarified (2026-11-21, SOLUSDEV-326 P7; approved in chat):** (a) "Hardware they
+onboarded" also covers a device plugged into the person's own machine that no one has added yet
+(new servos get their IDs before the arm can be added), and hardware with no recorded onboarder
+(robots made before SOLUSDEV-326), when this local API's machine is theirs in the project.
+Hardware another member onboarded is refused, and so is a device behind a robot computer.
+(b) "Acked writes" means each write is checked by reading it back (for an ID change: the new ID
+answers and the old one is silent). An ack alone proves nothing, and a write is never retried.
+(c) Each write is recorded on its confirmation row and in the decision turn for everyone, and as
+a data event when the person has consented (ADR-011). (d) Guided steps stop when the person
+rejects the current step (its Stop button). A rejection is never rate-limited, and it frees the
+bus.
+
+**Clarified (2026-11-22, SOLUSDEV-326 P8; approved in chat):** Motion runs only inside the
+person's own live Live Bench session on that adapter. Solus code, never the model, sends bounded
+goals at 10 Hz within the caps. Each goal is read back and never retried, and a mismatch ends the
+routine. If the app stops mid-routine, the motors keep torque on and hold the last goal, which is
+at most one 0.1 s step ahead.

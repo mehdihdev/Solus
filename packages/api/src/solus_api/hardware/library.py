@@ -48,6 +48,8 @@ MAX_REGISTERS: Final = 64
 MAX_TELEMETRY: Final = 32
 MAX_PLATFORM_PARTS: Final = 64
 MAX_PINS: Final = 256
+#: A schematic symbol from an `MCU_*` library is its own word for a programmable chip.
+MCU_LIBRARY_PREFIX: Final = "MCU_"
 DEFAULT_LIMIT: Final = 50
 
 DefinitionKind = Literal["part", "platform"]
@@ -375,7 +377,21 @@ def vendor_definitions_root() -> Path:
     return DEFINITIONS_DIR / "vendor"
 
 
+def is_programmable_chip(attrs: Mapping[str, Any]) -> bool:
+    """A component whose schematic symbol comes from an `MCU_*` library."""
+    libsource = attrs.get("libsource")
+    return isinstance(libsource, str) and libsource.startswith(MCU_LIBRARY_PREFIX)
+
+
+def programmable_chip_clause(attrs: Any) -> Any:
+    """`is_programmable_chip` as a SQL clause over a JSONB `attrs` column."""
+    return attrs["libsource"].astext.startswith(MCU_LIBRARY_PREFIX)
+
+
 __all__ = [
+    "MCU_LIBRARY_PREFIX",
+    "is_programmable_chip",
+    "programmable_chip_clause",
     "DEFINITIONS_DIR",
     "DefinitionError",
     "DefinitionKind",

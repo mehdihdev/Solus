@@ -216,6 +216,35 @@ describe('PartsList', () => {
       await waitFor(() => expect(api.listHardwareParts).toHaveBeenCalledTimes(2))
     })
 
+    it('Remove shows only on a lone part in the graph, and takes it out with no card', async () => {
+      const world = {
+        robots: [robot('r1', 'Rover arm')],
+        parts: [
+          part('p1', 'shoulder_pan', { parent_id: 'r1', model: 'STS3215' }),
+          part('p2', 'motor_driver', { in_graph: false }),
+          part('p3', 'encoder')
+        ]
+      }
+      await shown(world)
+      expect(within(rowOf('shoulder_pan')).queryByRole('button')).not.toBeInTheDocument()
+      expect(within(rowOf('motor_driver')).queryByRole('button', { name: 'Remove' })).toBeNull()
+      expect(within(rowOf('encoder')).queryByRole('button', { name: 'Add' })).toBeNull()
+      api.setInGraph.mockResolvedValue({ in_graph: false, updated: 1 })
+      fireEvent.click(within(rowOf('encoder')).getByRole('button', { name: 'Remove' }))
+      expect(api.setInGraph).toHaveBeenCalledWith('proj', 'p3', false)
+      await waitFor(() => expect(api.listHardwareParts).toHaveBeenCalledTimes(2))
+    })
+
+    it('shows the reason a Remove is refused', async () => {
+      await shown({ parts: [part('p3', 'encoder')] })
+      const words =
+        'encoder is wired into B, which is in the graph, so it has to stay in the graph.'
+      api.setInGraph.mockRejectedValue(new ApiError(409, 'conflict', words))
+      fireEvent.click(within(rowOf('encoder')).getByRole('button', { name: 'Remove' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(words)
+      expect(api.listHardwareParts).toHaveBeenCalledTimes(1)
+    })
+
     it('shows the words of a refusal inline, and reads nothing again', async () => {
       await shown(ARM)
       const words = 'motor_driver is wired into a teammate’s hardware that isn’t in the graph yet.'

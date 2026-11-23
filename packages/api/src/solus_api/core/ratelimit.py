@@ -6,6 +6,8 @@ the header contract is stable across the swap.
 """
 
 import hashlib
+import json
+import re
 import time
 
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
@@ -21,6 +23,26 @@ MAX_TRACKED_KEYS = 10_000
 #: Methods that read. Everything else is a write and draws on the (smaller)
 #: write budget — SOLUSDEV-234.
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+#: ADR-043 point (d): Stop is never rate-limited. A reject on exactly this path is counted in its
+#: own bucket (the read limit), never the shared write bucket.
+DECIDE_PATH = re.compile(r"^/api/v1/projects/[^/]+/sol/confirmations/[^/]+$")
+#: The decision body is `{"decision": "reject"}`; anything bigger is not read.
+MAX_DECIDE_BODY = 256
+
+
+async def _is_reject(request: Request) -> bool:
+    """Whether this is a small decide POST saying reject. Reads only a body that DECLARES a small
+    Content-Length (so no arbitrary body is buffered); Starlette replays it to the route."""
+    if request.method != "POST" or not DECIDE_PATH.match(request.url.path):
+        return False
+    declared = request.headers.get("content-length", "")
+    if not declared.isdigit() or int(declared) > MAX_DECIDE_BODY:
+        return False
+    try:
+        body = json.loads(await request.body())
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("decision") == "reject"
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -88,6 +110,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if path_limit is not None:
             limit = path_limit
             key = f"{key}|{request.url.path}"  # separate bucket, separate budget
+        elif is_write and await _is_reject(request):
+            limit = self._limit
+            key = f"{key}|stop"
         elif is_write:
             limit = self._write_limit
             key = f"{key}|write"

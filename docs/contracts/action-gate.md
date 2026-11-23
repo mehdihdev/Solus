@@ -306,3 +306,25 @@ queued}}`. `OpenCard` is `{confirmation_id, conversation_id, tool, card, expires
    `card.resumes` is true (approve, reject / "Not now", refused), besides today's command tools.
    Card chains cap at 40 consecutive resumes (commands keep 6). The flag is never client-supplied;
    the renderer and the server share one parity-tested list.
+8. **Guided steps** (SOLUSDEV-326 P7; approved in-session 2026-11-21) — an approved
+   `hardware.run_guided` call stores its plan in the API's memory. The server then parks one
+   `step` card at a time as a row of the server-driven tool `hardware.guided_step`: the model is
+   never offered it, and a call to it is refused as an unknown tool. The server writes the row
+   itself, as `ask_user`'s is written, in the plan's conversation, with stored arguments
+   `{operation_id, step}` only, a preview built from the stored plan alone, and the usual
+   30-minute TTL. Approve runs that step: the API re-runs the step's check and performs only the
+   step's stored write. Reject (the card's second button: "Stop", or the plan's other choice)
+   ends the guided steps; a reject is never frequency-capped. The decide body,
+   `ConfirmationStatus`, single use, the STALE check and approval with the stored arguments are
+   unchanged. In the slot (item 3), a pending step shows before any other open card; the rest stay
+   oldest first. A step's live line comes from
+   `GET /api/v1/projects/{project_id}/hardware/guided/{confirmation_id}/status`
+   (docs/api/hardware.md), never from the card. A step card resumes SOL (item 7) only once its
+   guided steps have ended; the server refuses any other step resume. No field, kind or status
+   is added, so the twins and fixtures do not change. P8 (SOLUSDEV-326 P8-T0) adds a second
+   server-driven tool to this item, `hardware.routine_running` (card kind `step`), with stored
+   arguments `{routine_id}` only: the server parks it when a motion routine starts, a pending one
+   shows first in the slot, Stop is its reject (never capped), and the server settles it at the
+   routine's end. SOL resumes through the app's resume call, which the server accepts only once the
+   routine has ended (`422` "This routine has not ended yet." before that). Its line comes from the same status route; no field, kind or
+   status is added.

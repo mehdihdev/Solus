@@ -170,3 +170,17 @@ async def test_classify_bucket_blocks_at_its_own_limit(
     assert blocked.json()["error"]["code"] == "rate_limited"
     # And the classify traffic did NOT consume the global budget:
     assert (await limited_client.get("/api/v1/version")).status_code == 200
+
+
+async def test_a_decide_reject_is_not_counted_by_the_write_bucket(
+    limited_client: AsyncClient,
+) -> None:
+    """ADR-043 point d: Stop skips the shared write bucket (401 = through the limiter, body
+    intact for auth to refuse); an approve on the same path is still counted."""
+    for _ in range(2):
+        await limited_client.post("/api/v1/teams", json={"name": "x"})
+    assert (await limited_client.post("/api/v1/teams", json={"name": "x"})).status_code == 429
+    path = "/api/v1/projects/p/sol/confirmations/c"
+    stop = await limited_client.post(path, json={"decision": "reject"})
+    assert stop.status_code == 401
+    assert (await limited_client.post(path, json={"decision": "approve"})).status_code == 429

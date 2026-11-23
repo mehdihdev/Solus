@@ -420,3 +420,22 @@ async def test_a_creation_key_minted_before_the_category_went_still_replays(
     )
 
     assert replayed and response == saved
+
+
+async def test_a_config_with_limits_the_planner_would_refuse_is_not_saved(
+    client: AsyncClient, alice_headers: dict[str, str]
+) -> None:
+    """SOLUSDEV-326 P8: checked on the write route; a stored config still loads (see
+    test_part_limits_validation)."""
+    project = await _project(client, alice_headers)
+    part = await _create(client, alice_headers, project, kind="part", name="Joint")
+    part_id = part["entity"]["id"]
+    body = _config(part_id)
+    body["component"]["limits"] = {"values": {"velocity_max": 0}}
+    refused = await client.put(
+        _url(project, f"entities/{part_id}/config"),
+        headers={**alice_headers, "If-Match": "0"},
+        json={"config": body},
+    )
+    assert refused.status_code == 422, refused.text
+    assert "velocity limits must be above zero" in refused.text

@@ -226,6 +226,43 @@ A surviving selected part follows
 its remaining containment path. An authenticated project remains writable independently
 of the legacy onboarding completion flag, subject to server role checks.
 
+### B4: a board as a brain (SOLUSDEV-326 P9, Design B4)
+
+Planned 2026-11-22 (SOLUSDEV-326 P9-T0); as built at the P9 closing (SOLUSDEV-326 P9-T11). Design:
+`WsBoardBrain.dc.html` (read as design data). Data: `GET /projects/{project_id}/hardware/boards/{part_id}`
+(route plan, "A board the user designed"). The panel is the side panel of a board part selected on the
+canvas (`NodeSidebar.tsx` draws it for a board part, from `useBoardBrain`). Its card carries a "brain"
+badge (B5, `cardBadge.ts`). Every section is drawn only when its data is non-null.
+
+- **Header.** The title is the KiCad project name. Chips: "KiCad · board" and "Brain" (`--ee`
+  outline). The mono line is `kicad:<source name> · <N> components · <M> nets`, the source label and
+  the counts from the reader (counts are the fixture's 16 components and 19 nets). The design's
+  `42 components · 61 nets` is a mock figure, not the fixture.
+- **Why it is a brain.** "U1 is a STM32G431CBTx, a programmable chip." No firmware sentence follows it in
+  P9 (no write sets `attrs.design.firmware_label`).
+- **Pin map, from the schematic.** A table with the headers Pin, Net and Goes to, in mono. Rows are one
+  per net, from `pins`: the pin names joined with commas, the net, and the far ends. The design's grouped
+  rows are not reproduced (see the route plan). A row whose net is named by a firmware mismatch is tinted
+  (8 % `--err`). The far-end text is the reader's `goes_to` (refdes, value, and the detail, which for the
+  sense amplifier reads `shunt R12, 10 mOhm, gain 20`).
+- **Expected parts · N.** One chip per `expected` row: the role then its components (for example
+  "motor J1, Q1, Q2, Q3, Q4"). Below them, only when limits are present as well: "Limits come from the
+  design: <the quantities>." Nothing is drawn when `expected` is empty.
+- **Firmware check.** Shown when `firmware_check` is non-null, which is after any check has run on this
+  board, clean or not. Its badge reads "N mismatch" in `--err` outline when there are mismatches, else
+  "Checked, no mismatch". Under it, one line per stored mismatch: "The code reads <kind> on <code>. The
+  schematic routes <net, or "it" when there is none> to <schematic>.". Then two ghost buttons, "Show in
+  code" and "Show in schematic", shown only when there is at least one mismatch and the panel is given the
+  actions.
+- **Hardware.** Always shown, from `hardware.state`. `not_seen`: a hollow ring and "Not seen yet", then
+  "Plug it in over USB, or power its CAN bus. SOL matches the chip to this design." `connected` reads
+  "Connected" and `last_seen` reads "Last seen" (plain words; the Live Bench's richer words are not built
+  in P9).
+
+**Not rendered.** No pin map without a schematic for the MCU, no firmware check before any check has run,
+no expected parts without rows, no limits line without limit rows, no Hardware section without a board
+part. A null section leaves no heading and no empty box.
+
 ### Service picker recovery and live updates
 
 Selecting an account row reads only I1's cache. A missing listing offers **Load documents**;

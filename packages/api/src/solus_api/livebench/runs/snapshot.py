@@ -242,4 +242,5 @@ def portable_manifest(run: RunManifest) -> RunManifest:
     for part in result.parts:
         part.code_site = _text(part.code_site)
         part.cad_revision = _text(part.cad_revision)
+    result.routine = None  # an approval record is only ever written by runs.service.start_run
     return result

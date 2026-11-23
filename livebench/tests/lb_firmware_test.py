@@ -283,3 +283,89 @@ def test_firmware_bytes_refuse_invalid_inputs(source: bytes, suffix: str, ref: s
 
     with pytest.raises(ValueError):
         extract_firmware_bytes(source, suffix=suffix, source_ref=ref)
+
+
+BOARD_SKETCH = """\
+#include <STM32_CAN.h>
+#define ISENSE_PIN PB1  // shunt amplifier output
+const int TEMP_PIN = PA3;
+#define ISENSE_GAIN 20
+STM32_CAN Can;
+
+void setup() {
+  Can.begin(1000000);
+  FDCAN1.begin(500000);
+}
+"""
+
+
+def _bytes(text: str) -> list[FirmwareFinding]:
+    from livebench.recognition.firmware import extract_firmware_bytes
+
+    return extract_firmware_bytes((text + "\n").encode(), suffix=".ino", source_ref="review:abc")
+
+
+def _kind(found: list[FirmwareFinding], kind: str) -> list[FirmwareFinding]:
+    return [f for f in found if f.kind == kind]
+
+
+class TestBoardIdioms:
+    def test_pin_name_constants_keep_the_name_with_no_number(self) -> None:
+        pins = {f.name: f for f in _kind(_bytes(BOARD_SKETCH), "pin_constant")}
+        isense = pins["ISENSE_PIN"]
+        assert (isense.pin, isense.pin_ref, isense.line) == (None, "PB1", 2)
+        assert (pins["TEMP_PIN"].pin_ref, pins["TEMP_PIN"].line) == ("PA3", 3)
+
+    def test_can_bitrate_is_a_bus_bitrate_with_the_literal(self) -> None:
+        rates = {(f.name, f.value, f.line) for f in _kind(_bytes(BOARD_SKETCH), "bus_bitrate")}
+        assert rates == {("Can", 1000000.0, 8), ("FDCAN1", 500000.0, 9)}
+
+    def test_gain_constant_carries_its_value(self) -> None:
+        (gain,) = _kind(_bytes(BOARD_SKETCH), "gain_constant")
+        assert (gain.name, gain.value, gain.line) == ("ISENSE_GAIN", 20.0, 4)
+
+    @pytest.mark.parametrize("name", ["gain", "senseGain", "SENSE_GAIN", "kGain"])
+    def test_gain_as_a_word_or_camel_segment(self, name: str) -> None:
+        (gain,) = _kind(_bytes(f"const float {name} = 2;"), "gain_constant")
+        assert gain.value == 2.0
+
+    def test_wire_begin_stays_bus_begin(self) -> None:
+        (found,) = _bytes("void s(){ Wire.begin(); }")
+        assert found.kind == "bus_begin"
+
+    @pytest.mark.parametrize(
+        "src",
+        [
+            "#define X_PIN PB16",
+            "#define X_PIN PZ1",
+            "#define X_PIN PB",
+            "void s(){ CANbus.begin(); }",
+            "void s(){ CANbus.begin(rate); }",
+            "void s(){ scan.begin(9600); }",
+            "void s(){ Canvas.begin(9600); }",
+            "void s(){ candle.begin(9600); }",
+            "const float AGAINST_X = 2;",
+            "const float again = 2;",
+            '#define ISENSE_GAIN "20"',
+            "#define ISENSE_GAIN twenty",
+        ],
+    )
+    def test_negatives_yield_nothing(self, src: str) -> None:
+        assert _bytes(src) == []
+
+    def test_long_name_is_clipped_to_one_line(self) -> None:
+        long = "X" * 600 + "_GAIN"
+        (gain,) = _kind(_bytes(f"const float {long} = 2;"), "gain_constant")
+        assert "\n" not in gain.name and len(gain.name) <= 128
+
+
+def test_pathological_input_is_bounded_in_time() -> None:
+    import time
+
+    src = "#define A_PIN " + "P" * 200_000 + "\n" + "const int GAIN" + "=(" * 20_000 + "\n"
+    start = time.monotonic()
+    try:
+        _bytes(src)
+    except ValueError:
+        pass  # malformed syntax is refused, not hung on
+    assert time.monotonic() - start < 5

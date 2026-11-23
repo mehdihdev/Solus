@@ -26,12 +26,18 @@ GUIDE_TOOL_CALLS: Final = 8
 #: `estimate_tokens(system_prompt(SolMode.GUIDE, None, None, with_screenshot=True,
 #: action_mode=ActionMode.DO, nonce=…))` plus
 #: `estimate_tokens(tools_text(tool_specs(model_visible(registry.list()), nonce=…)))`, rounded up
-#: to the next 1,000. Last re-measured for SOLUSDEV-326 P6-T10 with `hardware_local` and
+#: to the next 1,000. Re-measured for SOLUSDEV-326 P7-T13 with `hardware_bus_writes` on too (the
+#: four write cards, `hardware.calibration_file`; the step tool is never offered): 21,164, so
+#: re-pinned 21,000 -> 22,000 (Q18). SOLUSDEV-326 P8-T10 added `hardware.run_routine` (the running
+#: row is never offered): 21,584 with the opt-in on (20,442 off), under the pin, which stays.
+#: SOLUSDEV-326 P9-T8 added `hardware.board_pin_map`, `hardware.check_firmware_against_board` and
+#: `hardware.add_board`: 21,501 with the opt-in on (20,779 off), under the pin, which stays.
+#: Before that, for SOLUSDEV-326 P6-T10 with `hardware_local` and
 #: `graph_hub` bound and `hardware=True` (92 tools: the nine SSH host tools join the 83 of the
 #: sandbox lane): 20,213 — 18,411 at P2-T5 (82 tools), 17,258 with the hub and no card tools;
 #: 15,527 at P2-T4, which bound no hub. `tests/test_sol_turn_limits.py` re-measures it and
 #: fails when the default no longer covers the measurement or sits more than 2,000 tokens above it.
-FIXED_PROMPT_TOKENS: Final = 21_000
+FIXED_PROMPT_TOKENS: Final = 22_000
 
 
 @dataclass(frozen=True, slots=True)

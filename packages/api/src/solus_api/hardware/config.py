@@ -77,6 +77,8 @@ class TransportKind(enum.StrEnum):
     ETHERNET = "ethernet"
     ROS2 = "ros2"
     SSH = "ssh"
+    #: A camera on this computer (SOLUSDEV-326 P7): found in sysfs, never opened as a port.
+    USB_VIDEO = "usb_video"
 
 
 #: Device-ref prefixes are TRANSPORTS. A driver never appears in an identity.
@@ -89,6 +91,7 @@ TRANSPORT_PREFIX: Final[dict[TransportKind, str]] = {
     TransportKind.ETHERNET: "ip",
     TransportKind.ROS2: "ros2",
     TransportKind.SSH: "ssh",
+    TransportKind.USB_VIDEO: "uvc",
 }
 
 
@@ -214,6 +217,49 @@ class PartLimits(FrozenModel):
         if len(self.values) > MAX_VALUES:
             raise ValueError(f"at most {MAX_VALUES} limit values")
         return self
+
+    def problem(self) -> str | None:
+        """Why a person may not SAVE these limits, or None (SOLUSDEV-326 P8). Checked on the config
+        write routes, not on load: configs stored before this rule must still read, and every
+        reader (envelopes, the motion planner) already ignores or refuses a value like these."""
+        values = self.values
+        if not all(math.isfinite(v) for v in values.values()):
+            return "limit values must be finite"
+        if any(k.startswith("velocity_") and v <= 0 for k, v in values.items()):
+            return "velocity limits must be above zero"
+        for key, low in values.items():
+            high = values.get(key.replace("position_min", "position_max", 1))
+            if key.startswith("position_min") and high is not None and not low < high:
+                return "position_min limits must be below position_max"
+        return None
+
+
+def limits_problem(config: BaseModel) -> str | None:
+    """The first PartLimits problem anywhere in a config model (its parts' limits), or None."""
+    for value in config.__dict__.values():
+        found = _limits_in(value)
+        if found is not None:
+            return found
+    return None
+
+
+def _limits_in(value: object) -> str | None:
+    if isinstance(value, PartLimits):
+        return value.problem()
+    if isinstance(value, BaseModel):
+        return limits_problem(value)
+    items: list[object] = (
+        list(value.values())
+        if isinstance(value, dict)
+        else list(value)
+        if isinstance(value, list | tuple)
+        else []
+    )
+    for item in items:
+        found = _limits_in(item)
+        if found is not None:
+            return found
+    return None
 
 
 #: How the Live Bench draws a channel (SOLUSDEV-326); `plot`, the line chart, is the default.

@@ -240,7 +240,7 @@ class RemoteHost:
         self._waiting = 0  # requests queued for the lock (read to hand it over between slices)
         self._hello: dict[str, Any] = {}
         self._quiet: dict[str, Any] = {}  # port path -> the node the relay cleared HUPCL on
-        self.owner = SerialOwner()
+        self.owner = SerialOwner(names_local_programs=False)  # its ports are the robot's, not ours
         shared = default_registries()
         transports = TransportRegistry()
         register_usb_serial(transports, opener=self._open, resolver=self._resolve, owner=self.owner)

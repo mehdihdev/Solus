@@ -285,3 +285,186 @@ This check predates the merge of SOLUSDEV-327: the "docked SOL panel" and "the p
   - after a reload, it reads "asked for your OK".
 - Re-checked in the running app after the fixes. All three render as described.
 - A device present before Solus started was not shown until "+ Add hardware". **Decided and fixed** (§6 item 4, `17b9475a`).
+
+## 10. P7 and SOLUSDEV-330 (planned 2026-11-21, SOLUSDEV-326 P7)
+
+P7 (servo-bus writes, guided steps, calibration, cameras; fixtures only) and SOLUSDEV-330 (Live
+Bench) edit some of the same files. Every P7 edit to them is small and additive. No P7 task that
+touches one of these files starts until the SOLUSDEV-330 session agrees (user, 2026-11-21).
+
+**Proposed merge order** (sent to SOLUSDEV-330, not yet agreed): !89 (P1–P6) merges first; 330
+merges main and resolves there; P7 goes in its own merge request after 330 lands, merging main
+first.
+
+**Shared files and the P7 hunks:**
+
+| File                                                                                                                                                                  | P7 hunk                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `solus_api/livebench/sessions.py`                                                                                                                                     | one `SerialPurpose` value, `bus_operation`, and its `_HELD_BY` words "a guided hardware step is using it"             |
+| `solus_api/core/config.py`                                                                                                                                            | the setting `SOLUS_HARDWARE_BUS_WRITES` (default off)                                                                 |
+| `solus_api/deps.py`, `solus_api/agent/runtime.py`                                                                                                                     | one pass-through each (the setting to the tool registration)                                                          |
+| `solus_api/main.py`                                                                                                                                                   | the guided status router, and two lifespan lines: expire orphaned step rows at start, end every operation at shutdown |
+| `test_hardware_cards.py`                                                                                                                                              | the card tool lists gain the P7 names, placed before the five SSH host cards                                          |
+| `solus_api/agent/turn_limits.py` and its two tests                                                                                                                    | the prompt budget, re-pinned (below)                                                                                  |
+| `livebench/.../plugins/feetech/feetech_driver.py`                                                                                                                     | `bus_ops` and `bus_rules` `ClassVar`s beside 330's `stamps`; `hardware/driver.py` and `connection.py` are not edited  |
+| `apps/desktop/.../sol/solChatStore.ts`                                                                                                                                | one condition: resume SOL after a step card only when its guided steps ended                                          |
+| `docs/api/hardware.md`, `docs/schemas/hardware-config.md`, `docs/contracts/action-gate.md`, `docs/wireflows/hardware-onboarding.md`, `docs/api/API-implementation.md` | appended sections only (§Cards item 8, the `usb_video` kind, the Step card, the decide-route note)                    |
+| `packages/api/openapi.json`, desktop `schema.ts`                                                                                                                      | regenerated for the status route; whoever merges second regenerates again                                             |
+
+**The camera part shape both branches use:** identity kind `usb_video`, device ref
+`uvc:<USB serial>` or `uvc:port-<USB port path>` (identity basis: port position), no camera node
+ever opened, and the five channels `frame` (display `video`), `frame_rate`, `brightness`,
+`frame_signature`, `scene_change`. 330's test camera, which poses as `usb_serial`, would move to
+`uvc:` refs (asked of 330).
+
+**The Hardware slot order:** a pending guided step shows before any other open card, bench cards
+included (330 decision 11 keeps bench cards in the slot); the rest stay oldest first
+(`agent/cards.py`, one `order_by` change).
+
+**The prompt budget:** both branches pin `FIXED_PROMPT_TOKENS` at 21,000 (326 measured 20,440,
+330 measured 20,987). P7 adds about 450 to 720 and puts its guidance in tool descriptions, not in
+`agent/prompt.py` `HARDWARE_NOTE`. Proposed owner: 330 re-measures and re-pins on its merge of
+main; P7 re-measures and re-pins on its own merge of main after 330 (about 24,000).
+
+**Status at P7 closing (2026-11-22, SOLUSDEV-326 P7-T20).** P7 is built on fixtures
+(`6f6900b5..3caedbc3`, see `COMPLETION_SOLUSDEV-326-robot-onboarding.md`, "P7"). Not agreed with
+SOLUSDEV-330 yet, so no P7 merge is ready:
+
+- The shared-file list above is as built, with two corrections: the resume condition is in
+  `apps/desktop/src/renderer/src/features/hardware/cardDecision.ts` (not `solChatStore.ts`), and
+  `apps/desktop/src/renderer/src/features/bench/scene/MappingReview.tsx` (a Live Bench file) gained the
+  `usb_video` prefix.
+- `FIXED_PROMPT_TOKENS` is 22,000 on the P7 branch (measured 21,164 with `SOLUS_HARDWARE_BUS_WRITES=1`),
+  not 21,000. Whichever branch merges second re-measures and re-pins.
+- The `uvc:` camera refs and the `usb_video` kind are P7's; 330's test camera still poses as
+  `usb_serial` and has not been asked to change in writing.
+- The coordination note drafted for SOLUSDEV-330 (kept outside the repo) has not been relayed by the user.
+  The user asked which branch merges first; the proposed order above is a proposal.
+
+## 11. P8 motion routines (built 2026-11-22, SOLUSDEV-326 P8; fixtures only)
+
+P8 (`hardware.run_routine`, the running row and its Stop, the Live Bench Stop, `from_sim_run`) is
+built on fixtures. Nothing moves a real servo before P10, and no model was called. The record is
+`docs/qa/COMPLETION_SOLUSDEV-326-robot-onboarding.md`, §P8; the suites are in
+`docs/qa/acceptance/P8-suites-326.md`. SOLUSDEV-322 owns `P8-suites.md`, so this record is named apart.
+
+Shared files, as built, against the SOLUSDEV-330 rebase (the P7 list in §10 still holds for its files):
+
+- New in P8 and shared with Live Bench: `livebench/src/livebench/recognition/active.py` (new caps,
+  `RoutinePlan`), `livebench/src/livebench/hardware/serial_owner.py` (one read-only `holder(device_ref)`),
+  `livebench/src/livebench/local.py` (`plan_routine`, `start_routine`, the tick facade),
+  `packages/api/src/solus_api/livebench/runs/service.py` (new; `start_run`/`stop_run` extracted),
+  `runs/router.py` (delegates, same bodies and envelopes), `runs/models.py` (optional `routine`),
+  `runs/snapshot.py` (import drops `routine`, `58c0f62a`), `packages/api/src/solus_api/main.py`
+  (the lifecycle and status router lines), `core/config.py` (the P7 setting's comment, `1b72b459`).
+  `agent/tools/board_flash.py` (a hold around the pause call, P8 fix round).
+- Desktop, Live Bench files (330 should see them): `apps/desktop/.../features/bench/BenchScreen.tsx`
+  (the `robotIds` prop), `features/bench/DeviceBenchView.tsx` (mounts `RoutineStop`), and new
+  `features/bench/RoutineStop.tsx`. Also `features/hardware/cardDecision.ts` (`STEP_TOOLS`, which now
+  includes the routine row), `useStepStatus.ts`, `lib/api/hardware.ts`.
+- Not touched: `livebench/src/livebench/sessions.py` and `agent/prompt.py` (the Q1 and brief rules).
+- Prompt budget: `FIXED_PROMPT_TOKENS` stays 22,000. Measured 21,584 with `SOLUS_HARDWARE_BUS_WRITES`
+  on (20,442 off). The comment in `agent/turn_limits.py` records it. If 330 re-pins, it re-measures.
+- Decision record: `DECISIONS.md` ADR-014, 2026-11-15 amendment (`4294e6bf`), approved in chat.
+
+Open for the humans: the P8 review residuals and the Live Bench rebase order are in the completion
+report, §P8. Nothing is pushed.
+
+## 12. P9 a board the user designed (built 2026-11-22, SOLUSDEV-326 P9; fixtures only)
+
+Route plan: `docs/api/hardware.md`, "A board the user designed (SOLUSDEV-326 P9)" (corrected to the code
+as built at P9-T11). Architecture: `docs/architecture/hardware-onboarding.md`, "Boards from a design (P9)".
+Wireflows: B4 in `docs/wireflows/workspace.md`, the board cards in `docs/wireflows/hardware-onboarding.md`.
+Schema: `docs/schemas/hardware-config.md`, "Boards from a design (SOLUSDEV-326 P9)". No hardware connected;
+model calls zero. The completion section is `docs/qa/COMPLETION_SOLUSDEV-326-robot-onboarding.md`, P9.
+
+Orchestrator answers to P9_RECON Q1 to Q12 (recommended answers taken, delegated judgment), as built:
+
+- Q1: `hardware.board_pin_map` is a read with no card. `hardware.add_board` is the one card that writes the
+  board.
+- Q2: `check_firmware_against_board` raises `board.firmware_mismatch` (source `sol`, warning) with no card,
+  and stores its check record on the board part. This is the deliberate exception to "every graph write
+  parks a card" (the orchestrator's decision 4; recorded in the completion section).
+- Q3: the board is a `PART` named after the KiCad project, with `attrs.design` and one `mcu` brain,
+  lifecycle `planned`, provenance `sol`. Not a connector attribute (re-sync wipes those).
+- Q4: the chip match is by the USB family (STM32) and exactly one visible design of that family and exactly
+  one such device on this computer. It gives `inspection.board_match` `{component_id, part_id, family}` and
+  card 13. USB never names the part number. (As built, the candidate is a programmable chip, not a board
+  part: the board part's id is a field of the match, null when no board exists yet.)
+- Q5: the blink is deferred. Identical boards are told apart by USB serial, else by "unplug the one you
+  mean" (SOL's own words, through `ask_user`). A deviation from the spec's "blinking one and asking".
+- Q6: firmware comes from an authorized source ref; only values both sides state are compared; anything
+  else is unknown, never a finding.
+- Q7: limits come from schematic fields only, source `kicad:<refdes>`. No vendor facts.
+- Q8: terse descriptions. The prompt was measured after registration: 21,501 with the opt-in, 20,779
+  without, under the fixed 22,000. `FIXED_PROMPT_TOKENS` was not raised.
+- Q9: expected parts by fixed rules, at most 16. The "quadrature pair" encoder alternative was not built;
+  the `ENC_*` rule is the one shipped.
+- Q10: B4 data from one route, `GET /projects/{id}/hardware/boards/{part_id}`, in `expected_router.py`. Null
+  sections are not drawn.
+- Q11: reads ungated; `add_board` refused in Guide mode by the generic mode refusal.
+- Q12: events `hardware.board_added`, `hardware.firmware_checked`, `hardware.board_matched`, counts only,
+  consent-gated. The names are not enumerated in `packages/contracts/`, so no tier-2 change was needed.
+
+Plan soundness, as found while writing, and what the build did with each:
+
+- The current-sense rule goes through the sense amplifier (the shunt never reaches the MCU net on its own).
+  Built.
+- The B4 mockup's grouped rows and figures differ from the netlist. The plan and the panel follow the
+  netlist (one row per net, the reader's counts). The mockup is the human's to confirm.
+- A fixed firmware closes its finding on a later check that covers the same `(kind, net, file)` and finds no
+  mismatch; a clean check leaves a stored record, so "Checked, no mismatch" shows. Built.
+- `current_scale` and `sense_gain` are provenance-carrying notes in `attrs.design.notes`, not `PartLimits`
+  keys. Their storage is open for the human.
+- The bitrate's schematic side is the connectors next to any CAN transceiver in the design (not reached from
+  the MCU's CAN pins). Built this way; the route plan is corrected.
+- "Its chip matches U1" overstated a USB family match. The card now says the family, and names the schematic
+  refdes: "An STM32 board is plugged in, and this design uses one: U1 in your KiCad schematic."
+- Planned parts hang off the board part by a live manual `contains` edge and carry `attrs.expected_from`.
+  They are never `same_as` (identity is wrong). No edge id is derived.
+- The firmware sentence: no write sets `firmware_label`, so "Why" has no firmware line. The panel's firmware
+  section does name the mismatch.
+- The three event names are not in `packages/contracts/`: no tier-2 change.
+
+**The orchestrator's 13 decisions on T0's points** (`p9_brief.md`, as built):
+
+1. The current-sense rule follows the netlist: shunt, then the sense amplifier (its `SO` output), then the MCU pin.
+2. The netlist and the reader's counts win over the B4 mockup; one row per net.
+3. A `board.firmware_mismatch` finding is resolved by a later check that finds no mismatch on the same
+   `(kind, net, file)`, through the existing resolve path; every check stores `attrs.firmware_check` on the
+   board part.
+4. Findings and the stored check record are Solus's own observations, with no card (the deliberate exception;
+   precedent `agent/tools/simulate.py` `raise_finding`).
+5. The blink step is deferred (spec deviation, recorded for the user).
+6. The bitrate rule: the connectors next to the CAN transceiver (fixture `J3` via `U3`).
+7. `current_a` goes into `PartLimits` on the planned motor or driver part (else the board part); `current_scale`
+   and `sense_gain` are provenance notes in `attrs.design.notes`.
+8. Never `same_as` for a planned part: planned parts hang off the board part by a live manual `contains` edge,
+   with `attrs.expected_from`.
+9. Chip-match wording is family-level: "An STM32 board is plugged in, and this design uses one."
+10. Event names are not enumerated in `packages/contracts/` (checked): no tier-2 change.
+11. No firmware "Why" sentence in P9.
+12. Prompt: measured, not over the budget, so `FIXED_PROMPT_TOKENS` stays 22,000.
+13. "Propose a fix" and card 15 are out of P9.
+
+**Conflicts C1 to C7 (P9_RECON), as resolved.**
+
+- C1 (a spec read-tool that also marks the board): split. `board_pin_map` is a read; the one card writes.
+- C2 (the firmware check raises a finding with no card): the finding is raised with no card (Q2).
+- C3 (the blink writes a board pin, outside ADR-043): deferred (Q5).
+- C4 ("identified chip" over USB): the family only, never a part number (Q4).
+- C5 (a connector's attributes are rewritten on re-sync): the board is a `PART` (Q3).
+- C6 (the prompt headroom): measured at 21,501, inside 22,000; no change needed.
+- C7 (P8-T14 still owned the docs T0 edits): T0 waited for P8-T14 to merge. P9's suite record is
+  `docs/qa/acceptance/P9-suites-326.md` (the names `P9-T2..T5` belong to SOLUSDEV-322).
+
+**What remains owed (for the human, at P10 or before the merge).**
+
+- Real hardware: a real STM32's USB ids and serial (the table has `0483:5740` and `0483:DF11` from ST's
+  published ids, never seen on a device here); a real KiCad project's sync through the connector; a real
+  `.ino` or C file through the real local reader (the extension is now allowed) and the PB1 against PB0
+  mismatch on the user's own code; two real identical boards and the unplug question; B4 on screen with a
+  connected board.
+- The mockup decision, the `current_scale` and `sense_gain` storage, and the sharper USB wording (above).
+- The ADR-043 point on the blink (a later ticket with an amendment, not P9).
+- Nothing is pushed. The push, the MR and the merge are the humans'.

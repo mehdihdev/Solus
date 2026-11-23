@@ -191,7 +191,9 @@ async def test_a_busy_device_refuses_the_upload_before_writing(
     with pytest.raises(APIError) as refused:
         await service.execute(plan)
     assert (refused.value.status_code, refused.value.code) == (409, "device_busy")
-    assert refused.value.details == [{"device_ref": "usb:port-3-1", "holder": "session"}]
+    assert refused.value.details == [
+        {"device_ref": "usb:port-3-1", "holder": "session", "program": None}
+    ]
     assert (await service.plan(plan)).attrs["status"] == "prepared"
     # The upload claims the device for the plan's project and its member: a holder is named only
     # to the member it works for, never to a teammate (whose hardware may be hidden, §1a).

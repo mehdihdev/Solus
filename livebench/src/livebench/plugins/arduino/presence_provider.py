@@ -14,6 +14,7 @@ from uuid import UUID
 from solus_api.hardware.presence import PresenceRefusalError
 from solus_api.livebench.sessions import DeviceBusyError
 
+from livebench.hardware.port_holder import holding_program
 from livebench.hardware.serial_owner import SERIAL_OWNER, Claimant, SerialOwner
 from livebench.plugins.arduino.arduino_flash import run_cli
 from livebench.plugins.arduino.presence import PresenceCompiler
@@ -147,7 +148,9 @@ class LocalPresenceProvider:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as exc:
-                raise DeviceBusyError(device_ref, None) from exc
+                raise DeviceBusyError(
+                    device_ref, None, holding_program(target["path"]), another_program=True
+                ) from exc
             await asyncio.to_thread(self.validate, target, profile_id)
             with TemporaryDirectory(prefix="solus-approved-presence-") as directory:
                 artifact = Path(directory) / "presence.hex"

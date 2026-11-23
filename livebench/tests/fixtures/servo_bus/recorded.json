@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "label": "RECORDED",
+      "provenance": "SO-10x arm, CH343 bridge, six STS servos, 1 Mbaud, captured 2026-08-16",
+      "request_hex": "ffff010201fb",
+      "reply_hex": "ffff010200fc"
+    },
+    {
+      "label": "RECORDED",
+      "provenance": "SO-10x arm, CH343 bridge, six STS servos, 1 Mbaud, captured 2026-08-16",
+      "request_hex": "ffff060201f6",
+      "reply_hex": null
+    },
+    {
+      "label": "RECORDED",
+      "provenance": "SO-10x arm, CH343 bridge, six STS servos, 1 Mbaud, captured 2026-08-16",
+      "request_hex": "ffff0104023802be",
+      "reply_hex": "ffff0104000008f2"
+    },
+    {
+      "label": "RECORDED",
+      "provenance": "SO-10x arm, CH343 bridge, six STS servos, 1 Mbaud, captured 2026-08-16",
+      "request_hex": "ffff0104020302f3",
+      "reply_hex": null
+    },
+    {
+      "label": "RECORDED",
+      "provenance": "SO-10x arm, CH343 bridge, six STS servos, 1 Mbaud, captured 2026-08-16",
+      "request_hex": "ffff0105032aff07c6",
+      "reply_hex": null
+    },
+    {
+      "label": "RECORDED",
+      "provenance": "SO-10x arm, CH343 bridge, six STS servos, 1 Mbaud, captured 2026-08-16",
+      "request_hex": "ffff0104032801ce",
+      "reply_hex": null
+    },
+    {
+      "label": "RECORDED",
+      "provenance": "SO-10x arm, CH343 bridge, six STS servos, 1 Mbaud, captured 2026-08-16",
+      "request_hex": "ffff0104032800cf",
+      "reply_hex": null
+    }
+  ]
+}

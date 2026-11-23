@@ -35,7 +35,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, ClassVar, Final
+from typing import Any, ClassVar, Final
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -43,13 +43,20 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from solus_api.agent.cards import chip, single_line
 from solus_api.agent.prompt import TOOL_RESULT_CAP
-from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import ToolException
 from solus_api.contracts.action_gate import Card
 from solus_api.core.errors import APIError
 from solus_api.graph import kinds
 from solus_api.graph.read_scope import IN_GRAPH, GraphReadScope, current_scope, owns_machine
+from solus_api.hardware.camera_parts import (
+    GROUP_REF,
+    camera_devices,
+    inspect_cameras,
+    is_camera_group,
+    is_camera_ref,
+    list_cameras,
+)
 from solus_api.hardware.config import DEVICE_REF_PATTERN
 from solus_api.hardware.expected_parts import MAX_ROWS, expected_parts
 from solus_api.hardware.inspections import (
@@ -68,9 +75,6 @@ from solus_api.hardware.ssh_host_devices import (
 )
 from solus_api.models import GraphEntity
 
-if TYPE_CHECKING:
-    from solus_api.graph.live import LiveHub
-
 logger = logging.getLogger("solus.agent.tools.hardware_onboarding")
 
 LIST_DEVICES: Final = "hardware.list_devices"
@@ -86,6 +90,9 @@ HARDWARE_READS: Final = (
     LIST_PARTS,
     READ_EVIDENCE,
     SEARCH_LIBRARY,
+    # hardware_board.PIN_MAP and CHECK_FIRMWARE (P9), spelled out: that module imports this one
+    "hardware.board_pin_map",
+    "hardware.check_firmware_against_board",
 )
 #: Above the proposal's own 30 s wait, so its "did not answer in time" reaches the model.
 INSPECT_TIMEOUT_S: Final = 45.0
@@ -242,6 +249,7 @@ class ListDevices(_HardwareRead):
             host = None
         else:
             raw = await asyncio.to_thread(self.local.detect_devices)
+            raw = [*raw, *camera_devices(await list_cameras(self.local))]
             host = await LocalHostProvider(self.local).identity()
         devices = detected_devices_wire(raw)
         async with self.sessions() as session:
@@ -314,6 +322,8 @@ def _inspection_summary(inspection: Inspection) -> dict[str, Any]:
             "inspection_id": inspection.id,
             "device_ref": proposal.device_ref,
             "headline": proposal.headline,
+            "board_match": inspection.board_match,
+            "board_candidates": inspection.board_candidates or None,
             "level": proposal.level,
             "tone": proposal.tone,
             "summary": _capped_line(proposal.summary, _SUMMARY_TEXT),
@@ -348,8 +358,9 @@ class InspectDevice(DeviceOffer, _HardwareRead):
     description = (
         "Listen to one device from hardware.list_devices and ping it, with the person's "
         "authorized repo files as evidence: what it is, its rows (address, model, function), the "
-        "repo configs that match and a question when several do, and an inspection_id a later "
-        "card names. Listening is free on a board just plugged in or a port already open; when "
+        "repo configs that match and a question when several do, a board_match when exactly one "
+        "KiCad chip design fits the chip family, and an inspection_id a later card names. "
+        "Listening is free on a board just plugged in or a port already open; when "
         "it would restart a running board the person approves that first. A busy device is said "
         "busy, never silence. The first call after a plug-in answers what Solus heard then "
         "(heard_s_ago); call again to listen now. host_id (from hardware.find_hosts) listens to "
@@ -405,6 +416,8 @@ class InspectDevice(DeviceOffer, _HardwareRead):
     async def needs_confirmation(self, args: dict[str, Any]) -> bool:
         """Card the listen only when opening the port would restart a running board."""
         ref = str(args.get("device_ref"))
+        if is_camera_ref(ref):
+            return False  # a camera is listed from the system's device list, never opened
         if "host_id" in args:  # the robot computer's own ports
             return bool(await self._remote_restarts(args["host_id"], ref))
         if self._fresh(args) is not None:
@@ -445,10 +458,21 @@ class InspectDevice(DeviceOffer, _HardwareRead):
         return f"Listening to {chip(ref, 140) if admitted else 'the device'}"
 
     async def invoke(self, args: dict[str, Any]) -> dict[str, Any]:
+        return await self.listen(args)
+
+    async def listen(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The inspection itself: `invoke` for SOL's call, and the busy card's Try again (an
+        approved card's own run, so no second gate)."""
         if "host_id" in args:  # no session is held across the robot computer
             found = await inspect_on_host(
                 self.sessions, self.local, self.project_id, self.user_id, args, self.sketches
             )
+            return _inspection_summary(found)
+        if is_camera_ref(args["device_ref"]):
+            if not is_camera_group(args["device_ref"]):
+                msg = f"Inspect {GROUP_REF}: it lists every camera."
+                raise _tool_refusal(APIError(422, "validation_error", msg))
+            found = await inspect_cameras(self.sessions, self.local, self.project_id, self.user_id)
             return _inspection_summary(found)
         if (fresh := self._fresh(args, take=True)) is not None:
             # Said as heard earlier, never as a listen made now.
@@ -481,9 +505,22 @@ class InspectDevice(DeviceOffer, _HardwareRead):
                         extra_sources=extra,
                     )
                 except APIError as exc:
-                    raise _tool_refusal(exc) from None
+                    raise self._busy_or(exc, ref) from None
             await session.commit()
         return _inspection_summary(inspection)
+
+    def _busy_or(self, exc: APIError, ref: str) -> ToolException:
+        """A busy port is remembered for `hardware.port_busy`, Solus's own card (FU-E)."""
+        refusal = _tool_refusal(exc)
+        if exc.code != "device_busy":
+            return refusal
+        from solus_api.agent.tools.hardware_busy_card import BUSY_PORT, remember_busy
+
+        remember_busy(self.project_id, self.user_id, ref, exc.message)
+        return ToolException(
+            f"{exc.message} Call {BUSY_PORT} with this device_ref so the person can free the port.",
+            code=refusal.code,
+        )
 
 
 # --------------------------------------------------------------------------- expected_parts
@@ -757,34 +794,9 @@ class SearchLibrary(_HardwareRead):
         }
 
 
-_READS: Final = (ListDevices, InspectDevice, ExpectedParts, ListParts, ReadEvidence, SearchLibrary)
-
-
-def register_hardware_tools(
-    registry: ToolRegistry,
-    sessions: async_sessionmaker[AsyncSession],
-    project_id: uuid.UUID,
-    *,
-    user_id: uuid.UUID,
-    local: Any,
-    hub: LiveHub | None = None,
-    sketches: SketchSources | None = None,
-) -> None:
-    """The hardware reads, as `user_id` in `project_id`, over this API's local runner; with the
-    app's `hub` to publish through, the card tools too (P2-T5, `hardware_cards`). `sketches`
-    reads the member's workspace sketches for `inspect_device` (P5-T11)."""
-    for read in _READS:
-        tool = read(sessions, project_id, user_id, local)
-        if isinstance(tool, InspectDevice):
-            tool.sketches = sketches
-        registry.register(tool)
-    if hub is not None:
-        from solus_api.agent.tools.hardware_cards import register_hardware_cards
-
-        register_hardware_cards(
-            registry, sessions, project_id, user_id=user_id, local=local, hub=hub
-        )
-
+from solus_api.agent.tools.hardware_card_registry import (  # noqa: E402  (the registry imports lazily)
+    register_hardware_tools as register_hardware_tools,
+)
 
 __all__ = [
     "EXPECTED_PARTS",

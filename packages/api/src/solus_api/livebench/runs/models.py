@@ -89,6 +89,20 @@ class SimRunInfo(StrictModel):
     routine: Annotated[dict[str, Any], Field(max_length=64)] = Field(default_factory=dict)
 
 
+class RoutineRecord(StrictModel):
+    """The hardware routine a Run filed under (SOLUSDEV-326 P8): what was approved, by whom, and
+    how it ended. Optional on the manifest, so every older manifest still loads."""
+
+    kind: Literal["jog", "sweep", "joint_trajectory"]
+    args: Annotated[dict[str, Any], Field(max_length=64)]
+    bounds: Annotated[dict[str, Any], Field(max_length=8)]
+    torque_limit_fraction: Annotated[FiniteFloat, Field(gt=0, le=1)]
+    approver_id: UUID
+    confirmation_id: Annotated[str, Field(min_length=1, max_length=128)]
+    from_sim_run: UUID | None = None
+    end_reason: Annotated[str, Field(min_length=1, max_length=64)] | None = None
+
+
 class RunManifest(StrictModel):
     schema_version: Literal[1] = 1
     robot_id: UUID
@@ -101,6 +115,8 @@ class RunManifest(StrictModel):
     findings: list[RunFinding] = Field(default_factory=list, max_length=MAX_RUN_FINDINGS)
     # Optional: only a simulated run carries it.
     sim: SimRunInfo | None = None
+    # Optional: only a run a hardware routine moved the robot for carries it.
+    routine: RoutineRecord | None = None
 
     @model_validator(mode="after")
     def unique_parts(self) -> Self:

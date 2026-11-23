@@ -10,7 +10,19 @@ import { HARDWARE_UUID, HardwareLocalStore } from './hardwareLocalState'
 export const MAX_HARDWARE_SOURCE_BYTES = 256 * 1024
 const MAX_AUTH_BYTES = 256 * 1024
 const AUTH_TIMEOUT_MS = 8_000
-const EXTENSIONS = new Set(['.json', '.yaml', '.yml', '.toml', '.py'])
+const EXTENSIONS = new Set([
+  '.json',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.py',
+  '.ino',
+  '.c',
+  '.cc',
+  '.cpp',
+  '.h',
+  '.hpp'
+])
 
 export type HardwareSourceFailure =
   | 'unauthorized'

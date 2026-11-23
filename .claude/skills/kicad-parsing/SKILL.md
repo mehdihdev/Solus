@@ -51,7 +51,8 @@ tiny atoms trip the guard at ~49 MB (SOLUSDEV-252 Phase 4). Re-measure before ch
 A `prune(head, depth)` predicate skips whole sublists by paren-balanced scan WITHOUT
 allocating — the board parser ignores segments/vias/zones, the netlist parser skips
 `design`/`libparts`/`libraries` plus every unread head (`units`, `sheetpath`, `tstamps`,
-`description`, `pinfunction`, `pintype`) at any depth. **`prune` must see the same heads
+`tstamp`, `description`, `pintype`) at any depth. `pinfunction` is READ, not pruned (SOLUSDEV-326
+P9: a node's pin function, e.g. `PB0`, is how a board's pin map names MCU pins). **`prune` must see the same heads
 `children()` matches** — both compare DECODED strings, so a quoted head faces the predicate
 too; consulting only bare atoms let `("design" …)` materialize unpruned. C0 control
 characters (`\x00-\x08\x0b\x0c\x0e-\x1f`) are refused before tokenizing: Postgres rejects NUL

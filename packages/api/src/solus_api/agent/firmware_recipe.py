@@ -180,7 +180,8 @@ def routed_by_firmware(tool: str) -> bool:
     return tool == WRITE_TOOL and turn is not None and turn in _ROUTED
 
 
-def _note_routed(turn: uuid.UUID) -> None:
+def note_routed(turn: uuid.UUID) -> None:
+    """Keep the turn's next `machine.write_file` on its card (calibration_file uses it too)."""
     _ROUTED[turn] = None
     _ROUTED.move_to_end(turn)
     while len(_ROUTED) > MAX_TURNS_TRACKED:
@@ -318,7 +319,7 @@ class FirmwareRecipe:
         turn, perception = current_turn_id(), current_perception()
         if turn is None or perception is None:
             raise _refuse("firmware_recipe runs only inside a SOL turn.", ToolErrorCode.UNAVAILABLE)
-        _note_routed(turn)
+        note_routed(turn)
         async with self._sessions() as session:
             topology = await self._topology(session, parsed.board_id)
             current = await self._current(parsed.path, topology)

@@ -202,6 +202,14 @@ async def get_entity_config(
     return envelope(_entity_config_view(entity_id, entry, config))
 
 
+def _refuse_bad_limits(config: BaseModel) -> None:
+    """A person never saves limits the motion planner would refuse (SOLUSDEV-326 P8)."""
+    from solus_api.hardware.config import limits_problem
+
+    if problem := limits_problem(config):
+        raise APIError(422, "validation_error", f"config limits: {problem}")
+
+
 @router.put("/entities/{entity_id}/config")
 async def replace_entity_config(
     entity_id: uuid.UUID,
@@ -211,6 +219,7 @@ async def replace_entity_config(
     session: SessionDep,
 ) -> dict[str, Any]:
     require_role(ctx, Role.MEMBER)
+    _refuse_bad_limits(body.config)
     subject = await hardware_entity(session, ctx.project.id, entity_id)
     entry = await put_entity_config(
         session,
@@ -498,6 +507,7 @@ async def replace_config(
     robot_id: uuid.UUID, body: ConfigIn, ctx: ProjectCtx, session: SessionDep
 ) -> dict[str, Any]:
     require_role(ctx, Role.MEMBER)
+    _refuse_bad_limits(body.config)
     robot = await robot_root(session, ctx.project.id, robot_id)
     entry = await put_config(session, ctx.project.id, robot, body.config, created_by=ctx.user.id)
     _emit_hardware_event(

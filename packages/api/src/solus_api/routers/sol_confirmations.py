@@ -13,7 +13,7 @@ event.
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
 from sqlalchemy import Row, select
@@ -27,6 +27,11 @@ from solus_api.agent.confirmations import (
 )
 from solus_api.agent.conversation import ConversationService
 from solus_api.agent.dynamic_gate import registered_tool
+from solus_api.agent.tools.hardware_bus_names import (
+    DECIDING_CONFIRMATION,
+    GUIDED_STEP,
+    ROUTINE_RUNNING,
+)
 from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolResult
 from solus_api.agent.tools.untrusted import call_display_paths, redact_value
@@ -42,6 +47,7 @@ from solus_api.deps import (
     require_role,
 )
 from solus_api.hardware.device_memory import dismiss
+from solus_api.hardware.guided import LIMP_LINE
 from solus_api.hardware.host_topology import LocalHostProvider
 from solus_api.models import ConfirmationStatus, Role, Source, ToolConfirmation, TurnRole
 from solus_api.orchestration.config import load_orchestration_config
@@ -87,7 +93,30 @@ def sync_enqueuer(
     return enqueue_after_write
 
 
-def _decision_summary(decision: str, result: ToolResult, tool: str | None = None) -> str:
+ROUTINE_STOP_SUMMARY: Final = (
+    "the routine was stopped by you; the arm holds where it is with torque on"
+)
+
+
+def _stop_summary(declined: dict[str, Any] | None) -> str:
+    """A guided Stop: earlier steps may have written, so never "nothing was applied"."""
+    if declined is None:
+        return "guided steps stopped by you"
+    n = declined.get("wrote_steps", 0)
+    text = (
+        f"stopped by you after {n} steps that wrote to the motors"
+        if n
+        else "stopped by you before any step wrote to the motors"
+    )
+    return f"{text}. {LIMP_LINE}" if declined.get("limp") else text
+
+
+def _decision_summary(
+    decision: str,
+    result: ToolResult,
+    tool: str | None = None,
+    declined: dict[str, Any] | None = None,
+) -> str:
     """What the decision did, in the words the next turn's model reads.
 
     Deliberately distinguishes the three outcomes a person can produce from the
@@ -113,6 +142,10 @@ def _decision_summary(decision: str, result: ToolResult, tool: str | None = None
             )
         return "approved by you and applied ok" + sync_note
     if decision != "approve":
+        if tool == GUIDED_STEP:
+            return _stop_summary(declined)
+        if tool == ROUTINE_RUNNING:
+            return ROUTINE_STOP_SUMMARY
         return "rejected by you; nothing was applied"
     code = result.error.code.value if result.error is not None else "error"
     return f"not applied ({code}) — ask again to see the current change"
@@ -139,12 +172,17 @@ async def confirmation_output(
     return {"data": output_store.read((ctx.project.id, ctx.user.id, confirmation_id), cursor)}
 
 
-async def _admit_decision(request: Request, ctx: ProjectCtx, session: AsyncSession) -> None:
+async def _admit_decision(
+    request: Request, ctx: ProjectCtx, session: AsyncSession, decision: str, pending: bool
+) -> None:
     """SEC (SOLX-04 review): the decide endpoint is a destructive EXECUTION point
     — REST source creation requires a verified account (ADR-009), so executing
     the identical mutation from chat must too; and it gets the same admission
-    gate as the message route."""
+    gate as the message route. A reject of a PENDING row runs no tool and is never
+    frequency-capped (ADR-043 points 4/d: Stop must always land); a repeat on a finished row is."""
     require_role(ctx, Role.MEMBER)
+    if decision == "reject" and pending:
+        return
     try:
         await check_frequency_cap(
             ctx.user.id,
@@ -207,6 +245,7 @@ async def _record_decision_turn(
     decided: Row[Any],
     decision: str,
     result: ToolResult,
+    declined: dict[str, Any] | None = None,
 ) -> uuid.UUID:
     """THE OTHER HALF OF THE HISTORY FIX. The turn that proposed this recorded it
     as "parked, awaiting your approval" and then ended. Without a second turn
@@ -220,7 +259,7 @@ async def _record_decision_turn(
         conversation_id=decided.conversation_id,
         project_id=ctx.project.id,
         role=TurnRole.TOOL,
-        content=f"{decided.tool} → {_decision_summary(decision, result, decided.tool)}",
+        content=f"{decided.tool} → {_decision_summary(decision, result, decided.tool, declined)}",
         attrs=redact_value(
             {
                 "confirmation_id": str(confirmation_id),
@@ -336,6 +375,32 @@ async def _dismiss_declined_device(
         )
 
 
+async def _run_declined_hook(
+    ctx: ProjectCtx,
+    registry: ToolRegistry,
+    confirmation_id: uuid.UUID,
+    decided: Row[Any] | None,
+) -> dict[str, Any] | None:
+    """SOLUSDEV-326 P7: a rejected row's tool may say what the decline means (`on_declined`, duck
+    typed; a guided step's Stop ends its steps and says what it did). Best effort: logged,
+    never changes the decision."""
+    if decided is None or decided.status is not ConfirmationStatus.REJECTED:
+        return None
+    try:
+        hook = getattr(registered_tool(registry, decided.tool), "on_declined", None)
+        if hook is not None:
+            note = await hook(decided.args)
+            return note if isinstance(note, dict) else None
+    except Exception as exc:  # noqa: BLE001 — the decision stands whatever this does
+        logger.warning(
+            "decline hook failed confirmation=%s project=%s reason=%s",
+            confirmation_id,
+            ctx.project.id,
+            type(exc).__name__,
+        )
+    return None
+
+
 @router.post("/confirmations/{confirmation_id}")
 async def decide_tool_confirmation(
     request: Request,
@@ -352,28 +417,40 @@ async def decide_tool_confirmation(
     """Approve or reject a destructive action SOL parked (SOLUS-ONS-A5). The decision it
     settles becomes one outcome row: approve → `accepted`, reject → `rejected`, and the
     gate's own `expired` / `stale` (SOLUSDEV-321 P8)."""
-    await _admit_decision(request, ctx, session)
     before = await _status_before(session, ctx, confirmation_id)
+    await _admit_decision(
+        request, ctx, session, body.decision, before is ConfirmationStatus.PENDING
+    )
     # M5 (R1): the design as it stood at the click, before an approved tool can run (N2: guarded).
     signals = await signals_at_click(session, ctx.project.id, confirmation_id)
-    result = await decide_confirmation(
-        session,
-        registry,
-        confirmation_id,
-        approve=body.decision == "approve",
-        project_id=ctx.project.id,
-        user_id=ctx.user.id,
-    )
+    bound = DECIDING_CONFIRMATION.set(str(confirmation_id))
+    try:
+        result = await decide_confirmation(
+            session,
+            registry,
+            confirmation_id,
+            approve=body.decision == "approve",
+            project_id=ctx.project.id,
+            user_id=ctx.user.id,
+        )
+    finally:
+        DECIDING_CONFIRMATION.reset(bound)
     decided = await _decided_row(session, ctx, confirmation_id)
+    declined: dict[str, Any] | None = None
     if before is ConfirmationStatus.PENDING and body.decision == "reject":
         await _dismiss_declined_device(request, session, ctx, registry, confirmation_id, decided)
+        declined = await _run_declined_hook(ctx, registry, confirmation_id, decided)
     if body.decision == "approve" and result.ok and decided is not None:
         enqueue = sync_enqueuer(request, background_tasks, settings, ctx)
         result = await _with_graph_sync(request, enqueue, ctx, decided, result)
     turn_id = None
-    if decided is not None and decided.conversation_id is not None:
+    if (
+        before is ConfirmationStatus.PENDING
+        and decided is not None
+        and decided.conversation_id is not None
+    ):
         turn_id = await _record_decision_turn(
-            session, ctx, confirmation_id, decided, body.decision, result
+            session, ctx, confirmation_id, decided, body.decision, result, declined
         )
     outcome = outcome_decision(before, decided.status if decided is not None else None)
     if decided is not None and outcome is not None:

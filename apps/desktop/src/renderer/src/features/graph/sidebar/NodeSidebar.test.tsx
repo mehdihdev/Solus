@@ -8,12 +8,16 @@ import type { Entity } from '../../../lib/api/resources'
 import { useWorkspaceStore } from '../../../store/workspaceStore'
 import { useFocusStore } from '../../workspace/focusStore'
 import { emptySections } from '../useSolusConfig'
+import { ApiError } from '../../../lib/api/envelope.types'
+import { getBoard } from '../../../lib/api/hardware'
 import { NodeSidebar, type RobotsSidebarApi, type SolusSidebarApi } from './NodeSidebar'
 
 vi.mock('../../../lib/api/resources', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../lib/api/resources')>()
   return { ...actual, getGraphNeighborhood: vi.fn() }
 })
+
+vi.mock('../../../lib/api/hardware', () => ({ getBoard: vi.fn() }))
 
 const openSol = vi.hoisted(() => vi.fn())
 vi.mock('../../../lib/desktopBridge', async (importOriginal) => ({
@@ -275,4 +279,51 @@ it('renders the edge panel instead of the entity while an edge is selected', () 
   expect(screen.queryByTestId('robot-sidebar')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   expect(onEdgeClose).toHaveBeenCalledOnce()
+})
+
+describe('NodeSidebar — board brain (SOLUSDEV-326 P9)', () => {
+  it('routes a part with attrs.design to the board panel and reveals its schematic chip', async () => {
+    vi.mocked(getBoard).mockResolvedValue({
+      board: { part_id: 'b1', name: 'motor_driver', source: 'm.kicad_pro', components: 1, nets: 1 },
+      why: null,
+      pins: null,
+      expected: null,
+      limits: null,
+      firmware_check: {
+        checked_at: 't',
+        checked: 1,
+        unknown: 0,
+        mismatches: [
+          { kind: 'pin', code: 'PB1', schematic: 'PB0', net: 'N', file: 'a.ino', line: 1 }
+        ]
+      },
+      hardware: { state: 'not_seen' }
+    })
+    const onReveal = vi.fn()
+    const board = part({
+      id: 'b1',
+      name: 'motor_driver',
+      properties: { design: { component_id: 'chip-1' } }
+    })
+    render(
+      <NodeSidebar
+        projectId="p1"
+        entity={board}
+        robots={robots}
+        nodes={nodes}
+        onReveal={onReveal}
+      />
+    )
+    expect(await screen.findByText('Firmware check')).toBeInTheDocument()
+    expect(getBoard).toHaveBeenCalledWith('p1', 'b1')
+    fireEvent.click(screen.getByText('Show in schematic'))
+    expect(onReveal).toHaveBeenCalledWith('chip-1')
+  })
+
+  it('says so when the board is missing', async () => {
+    vi.mocked(getBoard).mockRejectedValue(new ApiError(404, 'not_found', 'No such board.'))
+    const board = part({ id: 'b2', properties: { design: { component_id: 'c' } } })
+    render(<NodeSidebar projectId="p1" entity={board} robots={robots} nodes={nodes} />)
+    expect(await screen.findByText('No such board.')).toBeInTheDocument()
+  })
 })

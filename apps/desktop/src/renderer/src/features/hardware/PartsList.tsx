@@ -250,10 +250,10 @@ export function PartsList({ projectId, refreshKey, onRead }: PartsListProps): Re
     )
   )
 
-  const add = (id: string): void => {
+  const change = (id: string, inGraph: boolean): void => {
     setAdding(id)
     setRefusal(null)
-    setInGraph(projectId, id, true)
+    setInGraph(projectId, id, inGraph)
       .then(load)
       // The server's own words: it names only the hardware this reader may see.
       .catch((error: unknown) => setRefusal({ id, text: hardwareErrorText(error) }))
@@ -273,7 +273,7 @@ export function PartsList({ projectId, refreshKey, onRead }: PartsListProps): Re
           <Button
             kind="ghost"
             disabled={adding === group.id}
-            onClick={() => add(group.id)}
+            onClick={() => change(group.id, true)}
             style={{ fontSize: 11, padding: '2px 8px' }}
           >
             Add robot
@@ -289,14 +289,14 @@ export function PartsList({ projectId, refreshKey, onRead }: PartsListProps): Re
       graph={graphWords(row.inGraph)}
       fresh={!!shown?.fresh.has(row.id)}
       add={
-        row.canAdd && (
+        (row.canAdd || row.canRemove) && (
           <Button
             kind="bare"
             disabled={adding === row.id}
-            onClick={() => add(row.id)}
+            onClick={() => change(row.id, row.canAdd)}
             style={{ color: 'var(--acc)', fontSize: 11, padding: '2px 4px' }}
           >
-            Add
+            {row.canAdd ? 'Add' : 'Remove'}
           </Button>
         )
       }

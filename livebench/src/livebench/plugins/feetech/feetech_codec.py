@@ -12,16 +12,20 @@ error-flagged replies discarded; a malformed reply is `None`, never an exception
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
+from livebench.hardware.bus_ops import ReplyClass
 from livebench.plugins.feetech.feetech_definitions import (
     CONTROL_TABLE_BY_PROTOCOL,
     DEFAULT_CANDIDATE_IDS,
     FEETECH_MODELS,
+    HOMING_OFFSET_MAX,
     HOMING_OFFSET_SIGN_BIT,
+    PRESENT_POSITION_SIGN_BIT,
     FeetechRegister,
 )
 
@@ -33,6 +37,7 @@ _INSTR_READ: Final = 0x02
 _INSTR_WRITE: Final = 0x03
 #: header(2) + id + len + err + chk — a status reply carrying no params.
 _STATUS_OVERHEAD: Final = 6
+_BROADCAST_ID: Final = 254
 
 
 class FeetechBusPort(Protocol):
@@ -101,25 +106,62 @@ class FeetechCodec:
         return self.write(servo_id, self.table["Torque_Enable"], int(enabled))
 
     @staticmethod
-    def parse_reply(data: bytes, *, servo_id: int) -> bytes | None:
-        """Status params from `data`, or None. Skips junk; rejects a bad checksum, another
-        servo's reply, or a reply flagging a hardware error."""
+    def encode_offset(value: int) -> int:
+        """Homing_Offset register value (bit 11 sign-magnitude) for a signed offset."""
+        if abs(value) > HOMING_OFFSET_MAX:
+            raise ValueError(f"a homing offset is within +-{HOMING_OFFSET_MAX}; {value} is not")
+        return abs(value) | (HOMING_OFFSET_SIGN_BIT if value < 0 else 0)
+
+    def decode_position(self, raw: int) -> int:
+        """Present_Position is sign-magnitude (bit 15) on protocol 0; protocol 1 reads it plain."""
+        if self.protocol_version == 1:
+            return raw
+        magnitude = raw & ((1 << PRESENT_POSITION_SIGN_BIT) - 1)
+        return -magnitude if raw >> PRESENT_POSITION_SIGN_BIT & 1 else magnitude
+
+    @staticmethod
+    def classify_reply(data: bytes, *, servo_id: int) -> tuple[ReplyClass, bytes | None]:
+        """How `data` answers a request to `servo_id`, with its status params when it parses.
+
+        clean: a valid reply with error byte 0. error_flagged: valid, error byte set (params kept,
+        the byte logged at debug). garbled: this id's header with a bad checksum or cut short.
+        silent: nothing that names this id. A header with no valid frame behind it counts as
+        garbled too (overlapping replies lose their ids). A valid reply later beats earlier junk."""
         marker = _HEADER + bytes([servo_id])
         i = data.find(marker)
+        seen = False
         while i != -1:
-            if len(data) >= i + 4:
-                length = data[i + 3]
-                end = i + 4 + length
-                if length >= 2 and len(data) >= end:
-                    body = data[i + 2 : end - 1]
-                    if (~sum(body) & 0xFF) == data[end - 1]:
-                        error = data[i + 4]
-                        if error == 0:
-                            return bytes(data[i + 5 : end - 1])
-                        logger.debug("servo %d flags hardware error 0x%02x", servo_id, error)
-                        return None
+            seen = True
+            length = data[i + 3] if len(data) > i + 3 else 0
+            end = i + 4 + length
+            if length >= 2 and len(data) >= end:
+                body = data[i + 2 : end - 1]
+                if (~sum(body) & 0xFF) == data[end - 1]:
+                    error = data[i + 4]
+                    if error == 0:
+                        return "clean", bytes(data[i + 5 : end - 1])
+                    logger.debug("servo %d flags hardware error 0x%02x", servo_id, error)
+                    return "error_flagged", bytes(data[i + 5 : end - 1])
             i = data.find(marker, i + 1)
-        return None
+        if seen or (data[:2] == _HEADER and not FeetechCodec._valid_frame(data)):
+            return "garbled", None  # a header with nothing valid behind it: overlapping replies
+        return "silent", None
+
+    @staticmethod
+    def _valid_frame(data: bytes) -> bool:
+        """A whole status frame, for whichever id, starts `data`."""
+        length = data[3] if len(data) > 3 else 0
+        end = 4 + length
+        return (
+            length >= 2 and len(data) >= end and (~sum(data[2 : end - 1]) & 0xFF) == data[end - 1]
+        )
+
+    @staticmethod
+    def parse_reply(data: bytes, *, servo_id: int) -> bytes | None:
+        """Status params from `data`, or None: junk is skipped; a bad checksum, another servo's
+        reply or a reply flagging a hardware error gives None."""
+        reply, params = FeetechCodec.classify_reply(data, servo_id=servo_id)
+        return params if reply == "clean" else None
 
     @staticmethod
     def ticks_to_degrees(ticks: int, *, ticks_per_rev: int, center: int) -> float:
@@ -151,17 +193,31 @@ class FeetechBus:
     def __init__(self, port: FeetechBusPort, codec: FeetechCodec | None = None) -> None:
         self._port = port
         self.codec = codec or FeetechCodec()
+        #: The polling sweep and teleop/bus-op writes run on different threads; each exchange
+        #: is atomic.
+        self._lock = threading.Lock()
 
-    def transact(self, servo_id: int, frame: bytes, reply_len: int) -> bytes | None:
+    def exchange(
+        self, servo_id: int, frame: bytes, reply_len: int
+    ) -> tuple[ReplyClass, bytes | None]:
         """Flush BEFORE asking: the bus is strictly request-response, so anything already queued
         (noise, a stale frame from a prior slip) is by definition not the answer to THIS
         request — accepting it would serve seconds-old positions as fresh readings."""
-        self._port.reset_input_buffer()
-        self._port.write(frame)
-        return self.codec.parse_reply(self._port.read(reply_len), servo_id=servo_id)
+        with self._lock:
+            self._port.reset_input_buffer()
+            self._port.write(frame)
+            data = self._port.read(reply_len)
+        return self.codec.classify_reply(data, servo_id=servo_id)
+
+    def transact(self, servo_id: int, frame: bytes, reply_len: int) -> bytes | None:
+        reply, params = self.exchange(servo_id, frame, reply_len)
+        return params if reply == "clean" else None
 
     def ping(self, servo_id: int) -> bool:
         return self.transact(servo_id, self.codec.ping(servo_id), _STATUS_OVERHEAD) is not None
+
+    def ping_class(self, servo_id: int) -> ReplyClass:
+        return self.exchange(servo_id, self.codec.ping(servo_id), _STATUS_OVERHEAD)[0]
 
     def read_register(self, servo_id: int, name: str) -> int | None:
         """One control-table register as an int, or None (silent servo, bad reply)."""
@@ -170,7 +226,50 @@ class FeetechBus:
         params = self.transact(servo_id, self.codec.read(servo_id, register), reply_len)
         if params is None or len(params) < register.size:
             return None
-        return self.codec.unword(params) if register.size == 2 else params[0]
+        raw = self.codec.unword(params) if register.size == 2 else params[0]
+        return self.codec.decode_position(raw) if name == "Present_Position" else raw
+
+    def write_register(self, servo_id: int, name: str, raw: int) -> ReplyClass:
+        """Write one register; the class of the ack. Silence is not failure (Response_Status_Level
+        0 sends no ack), so callers verify by reading back. Broadcast and values the register
+        cannot hold are refused before any frame."""
+        register = self.codec.table[name]
+        if servo_id == _BROADCAST_ID:
+            raise ValueError("id 254 is broadcast: a write there reaches every servo")
+        if not 0 <= raw < 1 << (8 * register.size):
+            raise ValueError(f"{name} cannot hold {raw}")
+        frame = self.codec.write(servo_id, register, raw)
+        return self.exchange(servo_id, frame, _STATUS_OVERHEAD)[0]
+
+    def read_window(self, servo_id: int, name: str, window: int) -> bytes:
+        """The raw bytes of a `window`-reply listen after one read: more than one reply's worth
+        means more than one servo answered (the collision probe)."""
+        register = self.codec.table[name]
+        reply_len = _STATUS_OVERHEAD + register.size
+        with self._lock:
+            self._port.reset_input_buffer()
+            self._port.write(self.codec.read(servo_id, register))
+            return self._port.read(reply_len * window)
+
+    def sweep(
+        self,
+        candidate_ids: Iterable[int] = DEFAULT_CANDIDATE_IDS,
+        *,
+        deadline: float | None = None,
+    ) -> tuple[list[FeetechServo], list[int]]:
+        """Clean responders with their model register, plus the ids that answered garbled
+        (several servos at one id), in scan order, until `deadline` (`time.monotonic`)."""
+        servos: list[FeetechServo] = []
+        garbled: list[int] = []
+        for servo_id in candidate_ids:
+            if deadline is not None and time.monotonic() > deadline:
+                break
+            reply = self.ping_class(servo_id)
+            if reply == "clean":
+                servos.append(FeetechServo(servo_id, self.read_register(servo_id, "Model_Number")))
+            elif reply == "garbled":
+                garbled.append(servo_id)
+        return servos, garbled
 
     def discover(
         self,
@@ -180,13 +279,7 @@ class FeetechBus:
     ) -> list[FeetechServo]:
         """Ping-responders plus their model register, in scan order, until `deadline`
         (`time.monotonic`). A servo whose model read fails is still discovered."""
-        servos: list[FeetechServo] = []
-        for servo_id in candidate_ids:
-            if deadline is not None and time.monotonic() > deadline:
-                break
-            if self.ping(servo_id):
-                servos.append(FeetechServo(servo_id, self.read_register(servo_id, "Model_Number")))
-        return servos
+        return self.sweep(candidate_ids, deadline=deadline)[0]
 
     def discover_ids(self, candidate_ids: Iterable[int] = DEFAULT_CANDIDATE_IDS) -> list[int]:
         return [servo.servo_id for servo in self.discover(candidate_ids)]

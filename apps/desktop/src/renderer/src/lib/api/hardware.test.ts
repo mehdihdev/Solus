@@ -5,6 +5,8 @@ import {
   acceptHardwareSuggestion,
   clearDeviceDismissals,
   getHardwareConfig,
+  getBoard,
+  getStepStatus,
   getEntityHardwareConfig,
   putEntityHardwareConfig,
   listDetectedDevices,
@@ -46,6 +48,14 @@ describe('hardware API client', () => {
   registerHardwareConfigurationTests()
 
   registerSuggestionsAndDetectionTests()
+
+  it('reads a board panel through the documented route', async () => {
+    const api = client()
+    const out = { board: { part_id: 'b1' } }
+    vi.mocked(api.request).mockResolvedValue(out)
+    expect(await getBoard('p1', 'b1', api)).toEqual(out)
+    expect(api.request).toHaveBeenLastCalledWith('/projects/p1/hardware/boards/b1')
+  })
 })
 
 function registerHardwareConfigurationTests(): void {
@@ -155,5 +165,23 @@ describe('the Hardware page reads and its one write (SOLUSDEV-326 P3)', () => {
     expect(c.request).toHaveBeenCalledExactlyOnceWith('/projects/p1/hardware/devices/dismissals', {
       method: 'DELETE'
     })
+  })
+})
+
+describe('getStepStatus', () => {
+  it('reads the step status route and returns its payload, null when the step is over', async () => {
+    const c = client()
+    vi.mocked(c.request).mockResolvedValueOnce({ line: 'a', ok: true, done: 1, total: 2 })
+    expect(await getStepStatus('p1', 'c1', c)).toEqual({ line: 'a', ok: true, done: 1, total: 2 })
+    expect(c.request).toHaveBeenCalledWith('/projects/p1/hardware/guided/c1/status')
+    vi.mocked(c.request).mockResolvedValueOnce(null)
+    expect(await getStepStatus('p1', 'c1', c)).toBeNull()
+  })
+
+  it('carries the robot id a running routine row answers with', async () => {
+    const c = client()
+    const routine = { line: 'Moving', ok: false, done: 1, total: 40, robot_id: 'r1' }
+    vi.mocked(c.request).mockResolvedValueOnce(routine)
+    expect((await getStepStatus('p1', 'c1', c))?.robot_id).toBe('r1')
   })
 })

@@ -41,9 +41,15 @@ export interface RobotReads {
   brains: number | null
 }
 
-function calibrationOf(config: HardwareConfig): string[] | null {
+/** Calibrated means measured: the repo layer's empty calibration has no range. */
+const hasRange = (values: unknown): boolean => {
+  const { range_min, range_max } = (values ?? {}) as Record<string, unknown>
+  return typeof range_min === 'number' && typeof range_max === 'number'
+}
+
+export function calibrationOf(config: HardwareConfig): string[] | null {
   const calibrated = Object.entries(config.parts ?? {})
-    .filter(([, part]) => part.calibration)
+    .filter(([, part]) => hasRange(part.calibration?.values))
     .map(([id]) => `parts.${id}`)
   if (calibrated.length === 0) return null
   const records = Object.entries(config.provenance ?? {}).filter(([path]) =>

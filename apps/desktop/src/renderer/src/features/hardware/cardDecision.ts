@@ -6,7 +6,7 @@
 // them to the conversation the card was asked in.
 import type { Card, OpenCard } from '@solus/shared-types'
 import { QUESTION_TOOL, fieldEdit } from '../../lib/api/card'
-import { decideSolConfirmation } from '../../lib/api/resources'
+import { decideSolConfirmation, type ConfirmationOutcome } from '../../lib/api/resources'
 import type { CardButton } from './HwCard'
 
 export const START_CARD: Card = {
@@ -87,6 +87,20 @@ export interface Press {
 const isRefusal = (error: unknown): error is Error =>
   error instanceof Error && error.name === 'ConfirmationRefused'
 
+/** Cards that run on the status route: a guided step and a running routine (one poll, one rule). */
+export const STEP_TOOLS: ReadonlySet<string> = new Set([
+  'hardware.guided_step',
+  'hardware.routine_running'
+])
+
+/** A step or routine card resumes SOL only when its press ended it: any reject or refusal, or an
+ *  approval whose outcome says `ended`. Every other card resumes when it says so. */
+function resumes(open: OpenCard, approve: boolean, outcome: ConfirmationOutcome | null): boolean {
+  if (!open.card.resumes) return false
+  if (!STEP_TOOLS.has(open.tool) || !approve || outcome === null) return true
+  return outcome.value?.ended === true
+}
+
 async function decide(
   projectId: string,
   open: OpenCard,
@@ -94,8 +108,13 @@ async function decide(
   handlers: CardHandlers
 ): Promise<string | null> {
   let refusal: string | null = null
+  let outcome: ConfirmationOutcome | null = null
   try {
-    await decideSolConfirmation(projectId, open.confirmation_id, approve ? 'approve' : 'reject')
+    outcome = await decideSolConfirmation(
+      projectId,
+      open.confirmation_id,
+      approve ? 'approve' : 'reject'
+    )
   } catch (error) {
     // Refused is the server's final word (expired, stale, already decided, the tool failed): the
     // card is over and SOL may still continue. Anything else never reached a decision and is the
@@ -105,7 +124,7 @@ async function decide(
   }
   handlers.onDecided(open, refusal === null ? (approve ? 'approve' : 'reject') : null)
   if (approve && refusal === null && open.card.receipt) handlers.onReceipt(open.card.receipt)
-  if (open.card.resumes) handlers.onResume(open)
+  if (resumes(open, approve, outcome)) handlers.onResume(open)
   return refusal
 }
 

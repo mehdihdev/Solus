@@ -13,6 +13,19 @@ vi.mock('./signalAnomalies', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./signalAnomalies')>()),
   getSignalAnomalies: vi.fn(async () => [])
 }))
+import { fetchOpenCards } from '../hardware/cardsApi'
+import { openCard } from '../hardware/testing/cards'
+vi.mock('../hardware/cardsApi', () => ({ fetchOpenCards: vi.fn() }))
+vi.mock('../../lib/api/hardware', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/api/hardware')>()),
+  getStepStatus: vi.fn(async () => ({
+    line: 'Moving',
+    ok: false,
+    done: 1,
+    total: 40,
+    robot_id: 'r1'
+  }))
+}))
 import * as resources from '../../lib/api/resources'
 import type { BenchDeviceRecent } from '../../lib/api/resources'
 
@@ -33,12 +46,22 @@ function entry(deviceId: string): BenchDeviceRecent {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(fetchOpenCards).mockResolvedValue({ card: null, queued: 0 })
   vi.mocked(getSignalAnomalies).mockResolvedValue([])
   useAuthStore.setState({ user: null })
   mockedRecent.mockImplementation(async (_p, deviceIds) => deviceIds.map(entry))
 })
 
 describe('DeviceBenchView', () => {
+  it('mounts the routine Stop on its header only for a running routine row', async () => {
+    vi.mocked(fetchOpenCards).mockResolvedValue({
+      card: openCard({ tool: 'hardware.routine_running' }, { receipt: 'SO-101: routine done' }),
+      queued: 0
+    })
+    render(<DeviceBenchView projectId="p1" deviceIds={['d1']} robotIds={['r1']} />)
+    expect(await screen.findByRole('button', { name: 'Stop' })).toBeInTheDocument()
+  })
+
   it('resolves focus beyond the unfocused panel cap using bounded batches', async () => {
     const ids = Array.from({ length: 18 }, (_, index) => `device-${index}`)
     mockedRecent.mockImplementation(async (_project, batch) =>

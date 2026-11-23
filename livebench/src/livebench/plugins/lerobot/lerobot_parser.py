@@ -24,6 +24,7 @@ from typing import Any, ClassVar, Final
 from solus_api.hardware.config import CalibrationMode
 
 from livebench.hardware.repo_config import RepoConfigMatch, RepoPartDecl
+from livebench.plugins.lerobot.lerobot_calibration import LerobotCalibrationFile
 from livebench.recognition.firmware import decode_extraction_source
 
 logger = logging.getLogger(__name__)
@@ -185,12 +186,15 @@ def _lerobot_class(cls: ast.ClassDef, source: Path) -> _LerobotClass | None:
     callee = _ident(call.func) or ""
     name = _lerobot_name(cls)
     params: dict[str, Any] = {"lerobot_name": name} if name else {}
+    kinds = _lerobot_kinds(cls)
+    if len(kinds) == 1:
+        params["lerobot_kind"] = kinds[0]  # the calibration folder: robots or teleoperators
     if toggled:
         params["note"] = _TOGGLE_NOTE
     return _LerobotClass(
         class_name=cls.name,
         source=source,
-        kinds=_lerobot_kinds(cls),
+        kinds=kinds,
         calibration_name=name if name and _SAFE_NAME.fullmatch(name) else None,
         protocol_hint=next((h for v, h in _PROTOCOL_HINTS.items() if callee.startswith(v)), None),
         port_hint=_str_const(next((kw.value for kw in call.keywords if kw.arg == "port"), None)),
@@ -297,6 +301,7 @@ class LerobotConfigParser:
     calibration file lerobot keeps for the class, or one bare match when it keeps none."""
 
     parser_id: ClassVar[str] = _PARSER_ID
+    calibration_file: ClassVar[type[LerobotCalibrationFile]] = LerobotCalibrationFile
 
     def __init__(self, calibration_root: Path | None = None) -> None:
         self._calibration_root = (

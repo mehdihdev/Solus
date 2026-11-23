@@ -161,6 +161,8 @@ def build_sol_registry(
     enqueue_sim: "SimEnqueue | None" = None,
     artifact_max_bytes: int | None = None,
     hardware_local: Any | None = None,
+    hardware_bus_writes: bool = False,
+    routine_host: Any | None = None,
 ) -> ToolRegistry:
     """Assemble the tool set SOL may invoke for ONE request, each tool bound to the
     request's project scope by Solus code. v1 exposes the W0-04 reference tool; new
@@ -226,6 +228,8 @@ def build_sol_registry(
             graph_hub=graph_hub,
             enqueue_sim=enqueue_sim,
             hardware_local=hardware_local,
+            hardware_bus_writes=hardware_bus_writes,
+            routine_host=routine_host,
             bridge=bridge,
             team_id=team_id,
             bridge_call_cap_bytes=bridge_call_cap_bytes,
@@ -371,6 +375,8 @@ def _register_user_tools(
     graph_hub: "LiveHub | None" = None,
     enqueue_sim: "SimEnqueue | None" = None,
     hardware_local: Any | None = None,
+    hardware_bus_writes: bool = False,
+    routine_host: Any | None = None,
     bridge: "BridgeSessionRegistry | None" = None,
     team_id: uuid.UUID | None = None,
     bridge_call_cap_bytes: int = 262_144,
@@ -391,6 +397,8 @@ def _register_user_tools(
             user_id=user_id,
             local=hardware_local,
             hub=graph_hub,
+            bus_writes=hardware_bus_writes,
+            routine_host=routine_host,
             sketches=bound_sketch_sources(
                 bridge,
                 project_id=project_id,

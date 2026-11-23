@@ -334,3 +334,26 @@ describe('resultWord', () => {
     expect(resultWord(c, button)).toBe(word)
   })
 })
+
+describe('primaryDisabled', () => {
+  it('disables the primary and leaves the secondary pressable', () => {
+    const onSecondary = vi.fn()
+    render(
+      <HwCard
+        card={card({ kind: 'step', primary: 'Go', secondary: 'Stop' })}
+        primaryDisabled
+        onSecondary={onSecondary}
+      />
+    )
+    const primary = screen.getByRole('button', { name: 'Go' })
+    expect(primary).toBeDisabled()
+    expect(primary).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(onSecondary).toHaveBeenCalledOnce()
+  })
+
+  it('leaves the primary enabled by default', () => {
+    render(<HwCard card={card({ primary: 'Go' })} />)
+    expect(screen.getByRole('button', { name: 'Go' })).toBeEnabled()
+  })
+})

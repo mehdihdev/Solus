@@ -47,7 +47,7 @@ PARAMS: Final[dict[str, Any]] = {
 }
 
 
-def _imitates_solus(card: dict[str, Any]) -> bool:
+def imitates_solus(card: dict[str, Any]) -> bool:
     """A question dressed as the gate's or as Solus's own words: a title that opens like an
     approval card's ("Approve:" is the gate's alone, so nothing may open "approv…"), or a title
     or button that opens with the "[Solus]" mark of Solus's own turns — the button's label
@@ -106,7 +106,7 @@ class AskUserTool:
                 "The question does not fit its card: keep each text within its bound.",
                 code=ToolErrorCode.INVALID_ARGS,
             ) from None
-        if _imitates_solus(card):
+        if imitates_solus(card):
             raise ToolException(
                 'A question\'s title cannot begin with "Approve" or "Approval" (those are an '
                 "approval card's), its first word must be plain ASCII letters, and neither it nor "

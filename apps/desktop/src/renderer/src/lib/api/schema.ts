@@ -2257,6 +2257,84 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/projects/{project_id}/hardware/boards/{part_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Board
+     * @description The Board panel (B4) of one board part the caller may see: its pins, the parts and limits
+     *     the schematic implies and the last firmware check. 404 `No such board.` otherwise.
+     */
+    get: operations['read_board_api_v1_projects__project_id__hardware_boards__part_id__get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/hardware/interrupted': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Interrupted
+     * @description Robots whose routine was cut off by an API restart, for the caller only.
+     */
+    get: operations['read_interrupted_api_v1_projects__project_id__hardware_interrupted_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/hardware/interrupted/{robot_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post?: never
+    /**
+     * Dismiss Interrupted
+     * @description Dismiss the caller's notice for one robot. Repeatable; another person's is untouched.
+     */
+    delete: operations['dismiss_interrupted_api_v1_projects__project_id__hardware_interrupted__robot_id__delete']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/hardware/guided/{confirmation_id}/status': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /** Step Status */
+    get: operations['step_status_api_v1_projects__project_id__hardware_guided__confirmation_id__status_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/projects/{project_id}/workspace-layout': {
     parameters: {
       query?: never
@@ -4363,6 +4441,46 @@ export interface components {
         | components['schemas']['HardwareRealConfig']
         | components['schemas']['ReplayRealConfig']
     }
+    /** BoardHead */
+    BoardHead: {
+      /**
+       * Part Id
+       * Format: uuid
+       */
+      part_id: string
+      /** Name */
+      name: string
+      /** Source */
+      source: string
+      /** Components */
+      components: number
+      /** Nets */
+      nets: number
+    }
+    /**
+     * BoardPanel
+     * @description B4's data; a section with no data is null and not drawn.
+     */
+    BoardPanel: {
+      board: components['schemas']['BoardHead']
+      /** Why */
+      why: string | null
+      /** Pins */
+      pins: components['schemas']['PinRowOut'][] | null
+      /** Expected */
+      expected: components['schemas']['ExpectedRoleOut'][] | null
+      /** Limits */
+      limits: components['schemas']['DesignLimitOut'][] | null
+      firmware_check: components['schemas']['FirmwareCheckOut'] | null
+      /** Hardware */
+      hardware: {
+        [key: string]: string
+      }
+    }
+    /** BoardPanelEnvelope */
+    BoardPanelEnvelope: {
+      data: components['schemas']['BoardPanel']
+    }
     /**
      * BrainClock
      * @description A brain's clock against the host (`brain.attrs.clock`), as measured. Recorded here only:
@@ -4700,6 +4818,17 @@ export interface components {
       /** Reason */
       reason?: string | null
     }
+    /** DesignLimitOut */
+    DesignLimitOut: {
+      /** Quantity */
+      quantity: string
+      /** Value */
+      value: number
+      /** Unit */
+      unit: string
+      /** Source */
+      source: string
+    }
     /**
      * DeviceNotice
      * @description `MessageCreate.notice`: something was plugged in. The server checks the device is on the
@@ -4901,6 +5030,13 @@ export interface components {
     /** ExpectedPartsEnvelope */
     ExpectedPartsEnvelope: {
       data: components['schemas']['ExpectedParts']
+    }
+    /** ExpectedRoleOut */
+    ExpectedRoleOut: {
+      /** Role */
+      role: string
+      /** Components */
+      components: string[]
     }
     /** ExpectedRow */
     ExpectedRow: {
@@ -5111,6 +5247,19 @@ export interface components {
       updated_at: string
       /** Subject Entities */
       subject_entities?: components['schemas']['SubjectOut'][] | null
+    }
+    /** FirmwareCheckOut */
+    FirmwareCheckOut: {
+      /** Checked At */
+      checked_at: string | null
+      /** Checked */
+      checked: number | null
+      /** Mismatches */
+      mismatches: {
+        [key: string]: unknown
+      }[]
+      /** Unknown */
+      unknown: number | null
     }
     /**
      * FocusIn
@@ -5416,6 +5565,23 @@ export interface components {
       | 'telemetry_summary'
       | 'sol_open_question'
       | 'compatibility_research'
+    /** InterruptedEnvelope */
+    InterruptedEnvelope: {
+      /** Data */
+      data: components['schemas']['InterruptedRow'][]
+    }
+    /** InterruptedRow */
+    InterruptedRow: {
+      /**
+       * Robot Id
+       * Format: uuid
+       */
+      robot_id: string
+      /** Robot Name */
+      robot_name: string
+      /** At */
+      at: string
+    }
     /**
      * InviteCreate
      * @description Exactly one target: an `email`, or a GitHub org member (`github_user_id` + display-only
@@ -5961,6 +6127,17 @@ export interface components {
     PhysicalRobotRename: {
       /** Name */
       name: string
+    }
+    /** PinRowOut */
+    PinRowOut: {
+      /** Pins */
+      pins: string[]
+      /** Net */
+      net: string
+      /** Goes To */
+      goes_to: {
+        [key: string]: string
+      }[]
     }
     /**
      * PlanType
@@ -7011,6 +7188,7 @@ export interface components {
       | 'ethernet'
       | 'ros2'
       | 'ssh'
+      | 'usb_video'
     /**
      * UiSurface
      * @description Where in the tool's UI the control lives.
@@ -11913,6 +12091,133 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['ExpectedPartsEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_board_api_v1_projects__project_id__hardware_boards__part_id__get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        part_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['BoardPanelEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_interrupted_api_v1_projects__project_id__hardware_interrupted_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['InterruptedEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  dismiss_interrupted_api_v1_projects__project_id__hardware_interrupted__robot_id__delete: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        robot_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  step_status_api_v1_projects__project_id__hardware_guided__confirmation_id__status_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        confirmation_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
         }
       }
       /** @description Validation Error */

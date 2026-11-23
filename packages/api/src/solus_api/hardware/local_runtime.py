@@ -48,6 +48,7 @@ NO_BRAIN = (
 _UNBOUND = "No device is bound to this brain yet."
 _NO_DRIVER = "This brain has no driver yet."
 _REMOTE = "This brain is reached through another computer."
+_CAMERA = "A camera is read by Live Bench; no session opens it."
 
 
 async def open_local_hardware(
@@ -198,6 +199,8 @@ def _unopenable(brain: HardwareConfig, via: str | None) -> str | None:
     """Why this host does not open a brain, or None."""
     if brain.identity is None:
         return _UNBOUND
+    if brain.identity.kind is TransportKind.USB_VIDEO:
+        return _CAMERA
     if via is not None:
         return _REMOTE
     return _NO_DRIVER if brain.protocol is None else None

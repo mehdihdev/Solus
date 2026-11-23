@@ -66,12 +66,19 @@ from solus_api.agent.tools.hardware_update_card import (
     _update_rows,
     _write_update,
 )
-from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolErrorCode
 from solus_api.contracts.action_gate import Card, CardField
 from solus_api.core.errors import APIError
 from solus_api.graph.live import graph_changed_frame
 from solus_api.graph.read_scope import IN_GRAPH, bind_scope
+from solus_api.hardware.camera_parts import (
+    PORT_NOTE,
+    camera_names,
+    check_camera_rows,
+    create_camera_parts,
+    is_camera_group,
+    refuse_held,
+)
 from solus_api.hardware.detect import (
     ConfirmIn,
     ConfirmResult,
@@ -86,19 +93,17 @@ from solus_api.hardware.detection_service import (
     confirm_inspected,
     replaceable_board,
 )
-from solus_api.hardware.device_memory import device_context
 from solus_api.hardware.inspections import INSPECTIONS, Inspection
 from solus_api.hardware.sketch_sources import print_order_sketch
 from solus_api.hardware.ssh_host_devices import (
     gated_host,
     host_errors,
-    local_proposal,
     needs_existing_robot,
     regate,
     shown_on,
 )
 from solus_api.hardware.store import robot_root
-from solus_api.models import GraphEntity, Project, User, utcnow
+from solus_api.models import Project, User, utcnow
 from solus_api.services.events import emit_event
 from solus_api.services.physical_robots import GraphChangeCounts
 
@@ -113,21 +118,6 @@ APPLY_EVIDENCE: Final = "hardware.apply_evidence"
 LINK_PART: Final = "hardware.link_part"
 IMPORT_DEFINITION: Final = "hardware.import_definition"
 SET_IN_GRAPH: Final = "hardware.set_in_graph"
-HARDWARE_CARDS: Final = (
-    ADD_PARTS,
-    ADD_CONNECTION,
-    APPLY_EVIDENCE,
-    LINK_PART,
-    IMPORT_DEFINITION,
-    SET_IN_GRAPH,
-    # The five SSH host cards (`hardware_host_cards.HOST_CARDS`, which imports this module, so the
-    # names are spelled here; a test holds the two equal).
-    "hardware.connect_host",
-    "hardware.install_agent",
-    "hardware.approve_host_folder",
-    "hardware.write_host_file",
-    "hardware.restart_host_service",
-)
 #: Rows one card adds or links: every one is a row of its preview, and a card shows all it does.
 MAX_CARD_ROWS: Final = 32
 CHANGED: Final = (
@@ -373,6 +363,8 @@ def _check_parts(
     repo_config_id: object,
 ) -> None:
     """What add_parts refuses before a card, saying what to do instead."""
+    if is_camera_group(proposal.device_ref):
+        return check_camera_rows(proposal, target, rows, MAX_CARD_ROWS)
     if proposal.identity is None or proposal.driver_id is None:
         raise _refusal_of(
             f"Nothing was identified on this device to add as parts; {ADD_CONNECTION} keeps it "
@@ -483,7 +475,9 @@ class AddParts(DeviceOffer, _HardwareCard):
     def stamp(self, args: dict[str, Any]) -> dict[str, Any]:
         found = self._inspection(args)
         proposal = found.proposal
-        target = _stored_target(args["target"])
+        # cameras are named per part, so "on their own" needs no name
+        bare = is_camera_group(proposal.device_ref) and args["target"] == {"kind": "none"}
+        target = args["target"] if bare else _stored_target(args["target"])
         if found.host is not None:
             needs_existing_robot(target)
         picks = args.get("rows") or [{"row_id": row.id} for row in proposal.rows]
@@ -495,6 +489,9 @@ class AddParts(DeviceOffer, _HardwareCard):
 
     async def shown(self, session: AsyncSession, args: Mapping[str, Any]) -> dict[str, Any]:
         proposal = ProposalOut.model_validate(args["proposal"])
+        if is_camera_group(proposal.device_ref):
+            picked = [row["row_id"] for row in args["rows"]]
+            await refuse_held(session, self.project_id, picked, self.scope().hides)
         offered = {match.config_id for match in proposal.repo_matches}
         if offered & await bound_repo_config_ids(session, self.project_id):
             raise APIError(
@@ -519,6 +516,8 @@ class AddParts(DeviceOffer, _HardwareCard):
     def rows(self, stored: Mapping[str, Any]) -> list[dict[str, Any]]:
         proposal = ProposalOut.model_validate(stored["proposal"])
         device = f"{proposal.device_ref}{_port_note(proposal)}"
+        if is_camera_group(proposal.device_ref):
+            return self._camera_rows(stored, proposal)
         replaces = stored["shown"].get("replaces")
         if replaces is not None:
             return _update_rows(replaces, proposal, device, _channels(stored, proposal))
@@ -544,6 +543,8 @@ class AddParts(DeviceOffer, _HardwareCard):
 
     def card(self, stored: dict[str, Any]) -> Card:
         proposal = ProposalOut.model_validate(stored["proposal"])
+        if is_camera_group(proposal.device_ref):
+            return self._camera_card(stored, proposal)
         target, device = stored["target"], chip(proposal.device_ref, 140)
         replaces = stored["shown"].get("replaces")
         if replaces is not None:
@@ -592,6 +593,8 @@ class AddParts(DeviceOffer, _HardwareCard):
 
     async def write(self, session: AsyncSession, args: Mapping[str, Any]) -> _Written:
         proposal = ProposalOut.model_validate(args["proposal"])
+        if is_camera_group(proposal.device_ref):
+            return await self._cameras(session, args, proposal)
         if args["target"]["kind"] == "none":
             return await self._board(session, args, proposal)
         accepted = [
@@ -625,6 +628,81 @@ class AddParts(DeviceOffer, _HardwareCard):
             if remote is not None:  # the owner gate again, after the robot
                 await regate(session, *who, remote)
         return _robot_written(result, proposal, args.get("repo_config_id"))
+
+    def _camera_rows(
+        self, stored: Mapping[str, Any], proposal: ProposalOut
+    ) -> list[dict[str, Any]]:
+        by_id = {row.id: row for row in proposal.rows}
+        names = camera_names(proposal.rows, stored["rows"])
+        none = stored["target"]["kind"] == "none"
+        return [
+            *([] if none else [_line_row("Robot", _robot_line(stored))]),
+            *(
+                _line_row(
+                    f"Camera {name}",
+                    f"{by_id[pick['row_id']].model or 'camera'} at {by_id[pick['row_id']].address}"
+                    + (PORT_NOTE if by_id[pick["row_id"]].address.startswith("port-") else ""),
+                )
+                for pick, name in zip(stored["rows"], names, strict=True)
+            ),
+            _line_row("Who sees it", _ONLY_YOU if none else _who_sees(stored)),
+        ]
+
+    def _camera_card(self, stored: Mapping[str, Any], proposal: ProposalOut) -> Card:
+        names = camera_names(proposal.rows, stored["rows"])
+        ported = any(
+            row.address.startswith("port-")
+            for row in proposal.rows
+            if row.id in {pick["row_id"] for pick in stored["rows"]}
+        )
+        return _offer(
+            f"Found {_counted(len(names), 'camera')} on this computer",
+            "Name them so recordings and the bench use the same names."
+            + (PORT_NOTE if ported else ""),
+            "Add",
+            f"{_counted(len(names), 'camera')} added",
+            more=_KEPT_OUT if stored["target"]["kind"] == "none" else _ON_ROBOT,
+            field=CardField(label="Names", value=", ".join(names)),
+        )
+
+    async def _cameras(
+        self, session: AsyncSession, args: Mapping[str, Any], proposal: ProposalOut
+    ) -> _Written:
+        """One part per picked camera, from the inspection alone: no session, no frame."""
+        names = camera_names(proposal.rows, args["rows"])
+        picks = [
+            (pick["row_id"].removeprefix("uvc:"), name)
+            for pick, name in zip(args["rows"], names, strict=True)
+        ]
+        target = args["target"]
+        created = await create_camera_parts(
+            session,
+            self.project_id,
+            self.user_id,
+            picks=picks,
+            robot_id=_uuid(target["robot_id"]) if target["kind"] == "existing" else None,
+            key=uuid.uuid5(self.project_id, f"{self.user_id}:{ADD_PARTS}:{_canonical(args)}"),
+        )
+        robot = args["shown"]["robot"]
+        return _Written(
+            value={
+                "part_ids": [str(part["id"]) for part in created],
+                "parts": names,
+                "device_ref": proposal.device_ref,
+                "in_graph": robot is not None and robot["in_graph"],
+            },
+            counts=GraphChangeCounts(
+                entities_created=len(created),
+                relations_created=0 if robot is None else len(created),
+            ),
+            events=tuple(
+                (
+                    "hardware.entity_created",
+                    {"entity_id": str(part["id"]), "kind": "part", "parent_id": None},
+                )
+                for part in created
+            ),
+        )
 
     async def _board(
         self, session: AsyncSession, args: Mapping[str, Any], proposal: ProposalOut
@@ -667,126 +745,15 @@ class AddParts(DeviceOffer, _HardwareCard):
         )
 
 
-class AddConnection(DeviceOffer, _HardwareCard):
-    name = ADD_CONNECTION
-    description = (
-        "Keep a device hardware.inspect_device identified nothing on as a plain connection of a "
-        "new robot (target new + name) or an existing one (robot_id). Parks a card."
-    )
-    params = {
-        "type": "object",
-        "properties": {"inspection_id": _ID, "target": _target_schema("new", "existing")},
-        "required": ["inspection_id", "target"],
-        "additionalProperties": False,
-    }
-    consent = "Keep the shown device as a plain connection"
-    stamps = ("shown", "proposal")
-
-    def working(self, args: dict[str, Any]) -> str:
-        return "Preparing to keep the device as a connection"
-
-    def stamp(self, args: dict[str, Any]) -> dict[str, Any]:
-        proposal = local_proposal(self._inspection(args))
-        heard = proposal.driver_id or proposal.rows or proposal.params or proposal.stream
-        if heard or proposal.identity is None or proposal.identity.kind.value != "usb_serial":
-            raise _refusal_of(
-                "Only a USB serial device nothing was identified on is kept as a plain "
-                f"connection; {ADD_PARTS} adds what was found."
-            )
-        target = _stored_target(args["target"])
-        return {**args, "target": target, "proposal": proposal.model_dump(mode="json")}
-
-    async def shown(self, session: AsyncSession, args: Mapping[str, Any]) -> dict[str, Any]:
-        await self._refuse_held(session, str(args["proposal"]["device_ref"]))
-        return {"robot": await _robot_shown(session, self.project_id, args["target"])}
-
-    async def _refuse_held(self, session: AsyncSession, device_ref: str) -> None:
-        """409 when other hardware already holds the device: the write would re-bind it to that
-        holder, not make the connection this card offers. A holder the member may see is named;
-        one they may not is never (docs/api/hardware.md §1a)."""
-        context = await device_context(session, self.project_id, [{"device_ref": device_ref}], None)
-        holders = context.holders.get(device_ref, ())
-        if not holders:
-            return
-        seen = next((held for held, attrs in holders if not self.scope().hides(attrs)), None)
-        holder = await session.get(GraphEntity, seen) if seen is not None else None
-        named = (
-            "a teammate's hardware that isn't in the graph yet"
-            if holder is None
-            else single_line(holder.name, 120)
-        )
-        raise APIError(
-            409,
-            "conflict",
-            f"This device is already connected to {named}. Nothing was added.",
-        )
-
-    def rows(self, stored: Mapping[str, Any]) -> list[dict[str, Any]]:
-        proposal = ProposalOut.model_validate(stored["proposal"])
-        return [
-            _line_row("Robot", _robot_line(stored)),
-            _line_row("Connection", f"{proposal.device_ref}{_port_note(proposal)}"),
-            _line_row("Who sees it", _who_sees(stored)),
-        ]
-
-    def card(self, stored: dict[str, Any]) -> Card:
-        proposal = ProposalOut.model_validate(stored["proposal"])
-        new = stored["target"]["kind"] == "new"
-        robot = chip(_robot_name(stored), 60)
-        return _offer(
-            "Firmware and protocol are unknown",
-            f"Keep {chip(proposal.device_ref, 140)} as a plain connection of "
-            f"{'a new robot ' if new else ''}{robot}; its raw data shows as it streams."
-            + _port_note(proposal),
-            "Add as a connection",
-            f"{_clipped(proposal.device_ref)} kept as a connection",
-            more="Solus keeps only how to reach it; what it is can be named later.",
-            field=CardField(label="Robot name", value=_robot_name(stored)) if new else None,
-        )
-
-    async def write(self, session: AsyncSession, args: Mapping[str, Any]) -> _Written:
-        proposal = ProposalOut.model_validate(args["proposal"])
-        body = ConfirmIn.model_validate(
-            {
-                "target": dict(args["target"]),
-                "accepted": [],
-                "connection_only": True,
-                "start_session": False,
-            }
-        )
-        result = await confirm_inspected(
-            session,
-            self.local,
-            project_id=self.project_id,
-            user_id=self.user_id,
-            proposal=proposal,
-            body=body,
-            in_graph=False,
-            onboarded_by=self.user_id,
-        )
-        return _robot_written(result, proposal, None)
-
-
-def register_hardware_cards(
-    registry: ToolRegistry,
-    sessions: async_sessionmaker[AsyncSession],
-    project_id: uuid.UUID,
-    *,
-    user_id: uuid.UUID,
-    local: Any,
-    hub: LiveHub,
-) -> None:
-    """The six card tools and the nine host tools (the connect card is what makes the reads
-    useful), as `user_id` in `project_id`, publishing through the app's `hub`."""
-    from solus_api.agent.tools.hardware_graph_cards import GRAPH_CARDS  # it imports this module
-    from solus_api.agent.tools.hardware_host_cards import register_host_cards
-    from solus_api.agent.tools.hardware_hosts import register_host_reads
-
-    for card in (AddParts, AddConnection, *GRAPH_CARDS):
-        registry.register(card(sessions, project_id, user_id, local, hub))
-    register_host_reads(registry, sessions, project_id, user_id=user_id, local=local)
-    register_host_cards(registry, sessions, project_id, user_id=user_id, local=local, hub=hub)
-
+from solus_api.agent.tools.hardware_card_registry import (  # noqa: E402  (the registry imports lazily)
+    HARDWARE_CARDS as HARDWARE_CARDS,
+)
+from solus_api.agent.tools.hardware_card_registry import (  # noqa: E402
+    register_hardware_cards as register_hardware_cards,
+)
+from solus_api.agent.tools.hardware_connection_card import (  # noqa: E402  (it imports this module)
+    AddConnection as AddConnection,
+)
 
 __all__ = [
     "ADD_CONNECTION",

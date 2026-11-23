@@ -1079,21 +1079,35 @@ All routes are under `/api/v1/projects/{project_id}/sol` and resolve through `Pr
 reaches it, so another tenant OR another teammate in the same project gets `404`. Writes
 require the `member` role; reads need only a resolvable project.
 
-| Method | Path                                    | Purpose                                                                                 | Success |
-| ------ | --------------------------------------- | --------------------------------------------------------------------------------------- | ------- |
-| GET    | `/sol/tools`                            | List the W0-04 tool descriptors SOL may invoke (fixed by code)                          | `200`   |
-| POST   | `/sol/conversations`                    | Create a conversation (`{title?}`)                                                      | `201`   |
-| GET    | `/sol/conversations`                    | List the caller's conversations (cursor-paginated)                                      | `200`   |
-| GET    | `/sol/conversations/{id}`               | Get one owned conversation                                                              | `200`   |
-| DELETE | `/sol/conversations/{id}`               | Soft-delete an owned conversation                                                       | `204`   |
-| GET    | `/sol/conversations/{id}/turns`         | List a conversation's turns (cursor-paginated)                                          | `200`   |
-| GET    | `/sol/conversations/{id}/confirmations` | Restore this owner's active, unexpired approval cards                                   | `200`   |
-| PATCH  | `/sol/conversations/{id}`               | Rename an owned conversation (`{title}`, non-blank, trimmed — SOLUSDEV-233)             | `200`   |
-| POST   | `/sol/conversations/{id}/messages`      | Append a user message and **stream** SOL's reply (SSE)                                  | `200`   |
-| POST   | `/sol/confirmations/{id}`               | Decide a parked destructive action (`{decision: approve\|reject}` — no `amend`, CTR-03) | `200`   |
-| GET    | `/sol/cards/open`                       | The caller's oldest open card in this project and how many more wait (SOLUSDEV-326)     | `200`   |
+| Method | Path                                                              | Purpose                                                                                                                                                                                                                                                                                                                          | Success |
+| ------ | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| GET    | `/sol/tools`                                                      | List the W0-04 tool descriptors SOL may invoke (fixed by code)                                                                                                                                                                                                                                                                   | `200`   |
+| POST   | `/sol/conversations`                                              | Create a conversation (`{title?}`)                                                                                                                                                                                                                                                                                               | `201`   |
+| GET    | `/sol/conversations`                                              | List the caller's conversations (cursor-paginated)                                                                                                                                                                                                                                                                               | `200`   |
+| GET    | `/sol/conversations/{id}`                                         | Get one owned conversation                                                                                                                                                                                                                                                                                                       | `200`   |
+| DELETE | `/sol/conversations/{id}`                                         | Soft-delete an owned conversation                                                                                                                                                                                                                                                                                                | `204`   |
+| GET    | `/sol/conversations/{id}/turns`                                   | List a conversation's turns (cursor-paginated)                                                                                                                                                                                                                                                                                   | `200`   |
+| GET    | `/sol/conversations/{id}/confirmations`                           | Restore this owner's active, unexpired approval cards                                                                                                                                                                                                                                                                            | `200`   |
+| PATCH  | `/sol/conversations/{id}`                                         | Rename an owned conversation (`{title}`, non-blank, trimmed — SOLUSDEV-233)                                                                                                                                                                                                                                                      | `200`   |
+| POST   | `/sol/conversations/{id}/messages`                                | Append a user message and **stream** SOL's reply (SSE)                                                                                                                                                                                                                                                                           | `200`   |
+| POST   | `/sol/confirmations/{id}`                                         | Decide a parked destructive action (`{decision: approve\|reject}` — no `amend`, CTR-03); a reject is never frequency-capped (ADR-043 point 4, SOLUSDEV-326 P7, 2026-11-21)                                                                                                                                                       | `200`   |
+| GET    | `/sol/cards/open`                                                 | The caller's oldest open card in this project and how many more wait (SOLUSDEV-326)                                                                                                                                                                                                                                              | `200`   |
+| GET    | `/projects/{project_id}/hardware/guided/{confirmation_id}/status` | A running guided step's or motion routine's live line, `{data: {line, ok, done, total} \| null}`; memory only, the caller's own `hardware.guided_step` or `hardware.routine_running` row, else 404 `not_found` (SOLUSDEV-326 P7 and P8; docs/api/hardware.md)                                                                    | `200`   |
+| GET    | `/projects/{project_id}/hardware/boards/{part_id}`                | A board the user designed, the B4 panel's data: `{data: {board, why, pins, expected, limits, firmware_check, hardware} }`; a section with no data is `null`; reads ungated, team-scoped; 404 `not_found` "No such board." for a part the caller cannot see or one without `attrs.design` (SOLUSDEV-326 P9; docs/api/hardware.md) | `200`   |
+| GET    | `/projects/{project_id}/hardware/interrupted`                     | The caller's notices that an app restart cut a robot's routine short: `{data: [{robot_id, robot_name, at}]}`, newest first, one per robot, at most 20; the caller's own only (SOLUSDEV-326 follow-up C; docs/api/hardware.md, "Interrupted routines")                                                                            | `200`   |
+| DELETE | `/projects/{project_id}/hardware/interrupted/{robot_id}`          | Dismiss the caller's notice for one robot; repeatable, `204` also when none is left; another person's notices are untouched (SOLUSDEV-326 follow-up C; docs/api/hardware.md)                                                                                                                                                     | `204`   |
 
 SOLX-04: `GET /sol/tools` additionally lists `solus.list_integrations`, `solus.connect_integration` (destructive — parks through the CTR-03 gate), and `solus.verify_integration` when the connector registry is wired. Connecting from chat is discovery → confirm → verify; OAuth providers are pointed at the in-app flow (credentials never pass through tool arguments).
+
+**A reject is never frequency-capped (SOLUSDEV-326 P7, 2026-11-21; ADR-043 point 4).** The
+decide route keeps the member role and verification for every decision. The decision
+frequency cap (`429 frequency_cap`) applies to an approve, and to a reject of a row that is
+no longer pending (a repeat); a reject of a pending row is never capped. Such a reject runs
+no tool code, except that a guided step's Stop calls the step tool's decline hook, which ends
+the steps, and a routine's Stop (`hardware.routine_running`) calls its decline hook, which stops
+the routine (docs/api/hardware.md, "Servo buses and guided steps" and "Motion routines"). For the HTTP limiter
+(`core/ratelimit.py`), a reject body has its own bucket at the read limit (1200 a minute);
+every other decide write uses the 120-a-minute write bucket.
 
 **Approval restoration (SOLUSDEV-261).** The confirmations GET requires the same
 owner-private conversation access as history, with explicit project, team, user,
@@ -1499,7 +1513,7 @@ serials refuse with candidates — `409 device_ambiguous` — unless an explicit
 `confirmed_device_path` pick is supplied). Errors: `409 too_many_sessions` (per-project cap 4),
 `404 device_not_found`, `503 source_unavailable`, `422` for config/path violations, and
 `409 device_busy` when something else holds the device (SOLUSDEV-326 serial owner;
-`details: [{device_ref, holder}]`, docs/api/hardware.md §7). A `serial` session's port is held
+`details: [{device_ref, holder, program}]`, docs/api/hardware.md §7). A `serial` session's port is held
 exclusively through the owner, like a `robot` or `hardware` session's.
 
 Session state is in-memory and project-keyed (BenchEventRing posture — lifecycle, not history;

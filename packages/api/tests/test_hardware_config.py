@@ -188,7 +188,7 @@ def test_binding_cannot_contain_the_part_separator() -> None:
 
 def test_transport_prefixes_are_transports_not_drivers() -> None:
     assert set(TRANSPORT_PREFIX) == set(TransportKind)
-    assert set(TRANSPORT_PREFIX.values()) == {"usb", "can", "ble", "bt", "ip", "ros2", "ssh"}
+    assert set(TRANSPORT_PREFIX.values()) == {"usb", "can", "ble", "bt", "ip", "ros2", "ssh", "uvc"}
     assert part_ref("usb:5B42134331", "1") == "usb:5B42134331/1"
     assert part_ref("can:ODRV-3F2A-CAN0", "0x10") == "can:ODRV-3F2A-CAN0/0x10"
 

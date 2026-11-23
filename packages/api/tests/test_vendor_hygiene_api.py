@@ -96,6 +96,17 @@ def test_sols_hardware_tools_are_under_the_ratchet() -> None:
         "agent/tools/hardware_host_cards.py",
         "agent/tools/hardware_host_connect.py",
         "agent/tools/hardware_host_files.py",
+        "agent/tools/hardware_bus_gate.py",
+        "agent/tools/hardware_bus_write.py",
+        "agent/tools/hardware_guided.py",
+        "agent/tools/hardware_guided_step.py",
+        "agent/tools/hardware_calibration.py",
+        "agent/tools/hardware_calibration_file.py",
+        "agent/tools/hardware_card_registry.py",
+        "agent/tools/hardware_routine.py",
+        "agent/tools/hardware_routine_running.py",
+        "agent/tools/hardware_board.py",
+        "agent/tools/hardware_board_card.py",
     } <= swept
 
 

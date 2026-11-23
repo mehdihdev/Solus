@@ -189,3 +189,46 @@ def test_source_refs_list_the_accounts_own_references_sorted_bounded_and_path_fr
     refs = reader.source_refs(project, account)
     assert refs == sorted(f"source:{key}" for key in many)[:32]
     assert not any(str(selected) in found for found in refs)
+
+
+def _authorize(source: SourceFixture, path: Path, *, sha: str | None = None) -> None:
+    _, _, state, _, account, ref = source
+    document = json.loads(state.read_text())
+    entry = document["accounts"][str(account)]["sources"][ref[7:]]
+    entry["path"] = str(path)
+    entry["contentSha256"] = sha or hashlib.sha256(path.read_bytes()).hexdigest()
+    state.write_text(json.dumps(document))
+
+
+@pytest.mark.parametrize("suffix", [".ino", ".c", ".cc", ".cpp", ".h", ".hpp", ".INO"])
+def test_firmware_source_suffixes_are_read(source: SourceFixture, suffix: str) -> None:
+    reader, selected, _, project, account, ref = source
+    firmware = selected.with_name(f"fw{suffix}")
+    firmware.write_bytes(b"#define ISENSE_PIN PB1\n")
+    _authorize(source, firmware)
+    result = reader.read_source(project, account, ref)
+    assert result.content == b"#define ISENSE_PIN PB1\n" and result.suffix == suffix.lower()
+
+
+@pytest.mark.parametrize("fault", ["unauthorized", "symlink", "oversized", "changed"])
+def test_firmware_source_keeps_every_check(source: SourceFixture, fault: str) -> None:
+    reader, selected, _, project, account, ref = source
+    firmware = selected.with_name("fw.ino")
+    firmware.write_bytes(b"int x;\n")
+    if fault == "unauthorized":
+        _authorize(source, firmware)
+        ref = f"source:{uuid.uuid4()}"  # a reference nobody authorized
+    elif fault == "symlink":
+        real = selected.with_name("real.ino")
+        real.write_bytes(b"int x;\n")
+        firmware.unlink()
+        firmware.symlink_to(real)
+        _authorize(source, firmware, sha=hashlib.sha256(b"int x;\n").hexdigest())
+    elif fault == "oversized":
+        firmware.write_bytes(b"x" * (256 * 1024 + 1))
+        _authorize(source, firmware)
+    else:
+        _authorize(source, firmware)
+        firmware.write_bytes(b"int y;\n")
+    with pytest.raises(LocalSourceError):
+        reader.read_source(project, account, ref)

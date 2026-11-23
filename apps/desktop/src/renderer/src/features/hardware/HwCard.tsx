@@ -20,6 +20,8 @@ export interface HwCardProps {
   status?: string | null
   /** 0 to 1, beside the status line. */
   progress?: number | null
+  /** The primary waits (a step that is not ready); the secondary stays pressable. */
+  primaryDisabled?: boolean
   /** The field as the person has it; the card's own value when not given. */
   fieldValue?: string
   onFieldChange?: (value: string) => void
@@ -174,7 +176,8 @@ function Field({ field, value, disabled, onFieldChange }: FieldProps): React.JSX
   )
 }
 
-interface ActionsProps extends Pick<HwCardProps, 'card' | 'onPrimary' | 'onSecondary' | 'error'> {
+interface ActionsProps
+  extends Pick<HwCardProps, 'card' | 'onPrimary' | 'onSecondary' | 'error' | 'primaryDisabled'> {
   pressed: Pressed
   /** The field as it stands; '' when the card has none. */
   value: string
@@ -185,7 +188,10 @@ function Actions(props: ActionsProps): React.JSX.Element {
   const label = (button: CardButton, own: string): string =>
     pressed?.button === button ? pressed.word : own
   // An emptied field has no answer to give: the person fills it in or says "Not now".
-  const primaryOff = pressed?.button === 'secondary' || (card.field !== null && !value.trim())
+  const primaryOff =
+    pressed?.button === 'secondary' ||
+    (card.field !== null && !value.trim()) ||
+    !!props.primaryDisabled
   return (
     <div className="hw-card__actions">
       <Button
@@ -193,6 +199,7 @@ function Actions(props: ActionsProps): React.JSX.Element {
         size="md"
         data-primary=""
         disabled={primaryOff}
+        aria-disabled={primaryOff}
         onClick={props.onPrimary}
       >
         {label('primary', card.primary)}
@@ -246,6 +253,7 @@ export function HwCard(props: HwCardProps): React.JSX.Element {
         card={card}
         pressed={pressed}
         value={value}
+        primaryDisabled={props.primaryDisabled}
         onPrimary={props.onPrimary}
         onSecondary={props.onSecondary}
         error={props.error}

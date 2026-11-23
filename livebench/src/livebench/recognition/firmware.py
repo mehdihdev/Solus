@@ -68,7 +68,18 @@ FindingKind = Literal[
     "analog_read",
     "library_include",
     "goal_call",
+    "bus_bitrate",
+    "gain_constant",
 ]
+#: An MCU pin name the source states verbatim (`PB1`, `PA15`); anything else is not one.
+_MCU_PIN_NAME: Final = re.compile(r"P[A-K](?:1[0-5]|[0-9])")
+#: `gain` as a word (`ISENSE_GAIN`, `gain`) or a camel segment (`senseGain`); not inside
+#: `against` or `again`.
+_GAIN_NAME: Final = re.compile(r"(?:^|[^A-Za-z])(?i:gain)(?![a-z])|(?<=[a-z])Gain(?![a-z])")
+#: A CAN controller object: `Can`, `CAN1`, `FDCAN1`; not `Canvas` or `candle`.
+_CAN_TARGET: Final = re.compile(r"(?:fd)?can\d*", re.IGNORECASE)
+#: Names from untrusted source are clipped to one short line before they leave this module.
+_MAX_NAME: Final = 64
 #: A goal call's name: two arguments or more, the first a numeric bus address. `digitalWrite`,
 #: and a one-argument `Wire.write(0x01)`, are not goal calls.
 _GOAL_CALL: Final = re.compile(r"^(?:write|setgoal|settarget)", re.IGNORECASE)
@@ -168,6 +179,17 @@ def _float_or_none(text: str) -> float | None:
 def _constant_finding(
     name: str, value_text: str, file: str, line: int, language: Literal["cpp", "python"]
 ) -> FirmwareFinding | None:
+    pin_ref = _mcu_pin_ref(value_text)
+    if pin_ref is not None:
+        return FirmwareFinding(
+            name=_clip(name),
+            kind="pin_constant",
+            file=file,
+            line=line,
+            language=language,
+            pin_ref=pin_ref,
+            name_hint=_name_hint(_clip(name)),
+        )
     if _PIN_NAME.search(name):
         pin = _int_or_none(value_text)
         if pin is None:
@@ -194,7 +216,29 @@ def _constant_finding(
             value=value,
             name_hint=_name_hint(name),
         )
+    if _GAIN_NAME.search(name):
+        gain = _float_or_none(value_text)
+        if gain is None or not math.isfinite(gain):
+            return None
+        return FirmwareFinding(
+            name=_clip(name),
+            kind="gain_constant",
+            file=file,
+            line=line,
+            language=language,
+            value=gain,
+        )
     return None
+
+
+def _clip(name: str) -> str:
+    return name.splitlines()[0][:_MAX_NAME] if name else name
+
+
+def _mcu_pin_ref(value_text: str) -> str | None:
+    """`PB1  // shunt` -> `PB1`: the pin name only when the value IS one (no resolution)."""
+    value = value_text.split("//", 1)[0].split("/*", 1)[0].strip()
+    return value if _MCU_PIN_NAME.fullmatch(value) else None
 
 
 def _arguments(call: Node) -> list[Node]:
@@ -257,9 +301,20 @@ def _cpp_constant(node: Node, file: str, line: int) -> FirmwareFinding | None:
         return None
     name = _text(node.child_by_field_name("declarator"))
     value_node = node.child_by_field_name("value")
-    if name and value_node is not None and value_node.type == "number_literal":
+    if name and value_node is not None and value_node.type in ("number_literal", "identifier"):
         return _constant_finding(name, _text(value_node), file, line, "cpp")
     return None
+
+
+def _can_bitrate(call: Node, target: str, file: str, line: int) -> FirmwareFinding | None:
+    """`Can.begin(1000000)`: the bitrate only when the argument is a numeric literal."""
+    arg = _first_argument(call)
+    rate = _number_or_none(arg) if arg is not None else None
+    if rate is None:
+        return None
+    return FirmwareFinding(
+        name=target, kind="bus_bitrate", file=file, line=line, language="cpp", value=rate
+    )
 
 
 def _cpp_call(node: Node, file: str, line: int) -> FirmwareFinding | None:
@@ -276,6 +331,8 @@ def _cpp_call(node: Node, file: str, line: int) -> FirmwareFinding | None:
             kind = "attach_call"
         elif method == "begin" and target in {"Wire", "Wire1", "Wire2"}:
             kind = "bus_begin"
+        elif method == "begin" and _CAN_TARGET.fullmatch(target):
+            return _can_bitrate(node, _clip(target), file, line)
         else:
             return None
     else:

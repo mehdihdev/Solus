@@ -7884,6 +7884,214 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/hardware/boards/{part_id}": {
+      "get": {
+        "summary": "Read Board",
+        "description": "The Board panel (B4) of one board part the caller may see: its pins, the parts and limits\nthe schematic implies and the last firmware check. 404 `No such board.` otherwise.",
+        "operationId": "read_board_api_v1_projects__project_id__hardware_boards__part_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "part_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Part Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardPanelEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/hardware/interrupted": {
+      "get": {
+        "summary": "Read Interrupted",
+        "description": "Robots whose routine was cut off by an API restart, for the caller only.",
+        "operationId": "read_interrupted_api_v1_projects__project_id__hardware_interrupted_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterruptedEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/hardware/interrupted/{robot_id}": {
+      "delete": {
+        "summary": "Dismiss Interrupted",
+        "description": "Dismiss the caller's notice for one robot. Repeatable; another person's is untouched.",
+        "operationId": "dismiss_interrupted_api_v1_projects__project_id__hardware_interrupted__robot_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "robot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Robot Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/hardware/guided/{confirmation_id}/status": {
+      "get": {
+        "summary": "Step Status",
+        "operationId": "step_status_api_v1_projects__project_id__hardware_guided__confirmation_id__status_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "confirmation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Confirmation Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Step Status Api V1 Projects  Project Id  Hardware Guided  Confirmation Id  Status Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects/{project_id}/workspace-layout": {
       "get": {
         "summary": "Get Layout",
@@ -16347,6 +16555,133 @@
         "required": ["mode", "config"],
         "title": "BenchSessionIn"
       },
+      "BoardHead": {
+        "properties": {
+          "part_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Part Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "components": {
+            "type": "integer",
+            "title": "Components"
+          },
+          "nets": {
+            "type": "integer",
+            "title": "Nets"
+          }
+        },
+        "type": "object",
+        "required": ["part_id", "name", "source", "components", "nets"],
+        "title": "BoardHead"
+      },
+      "BoardPanel": {
+        "properties": {
+          "board": {
+            "$ref": "#/components/schemas/BoardHead"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Why"
+          },
+          "pins": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PinRowOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pins"
+          },
+          "expected": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ExpectedRoleOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected"
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DesignLimitOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limits"
+          },
+          "firmware_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FirmwareCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hardware": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Hardware"
+          }
+        },
+        "type": "object",
+        "required": [
+          "board",
+          "why",
+          "pins",
+          "expected",
+          "limits",
+          "firmware_check",
+          "hardware"
+        ],
+        "title": "BoardPanel",
+        "description": "B4's data; a section with no data is null and not drawn."
+      },
+      "BoardPanelEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/BoardPanel"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "BoardPanelEnvelope"
+      },
       "BrainClock": {
         "properties": {
           "offset_ms": {
@@ -17091,6 +17426,29 @@
         "type": "object",
         "title": "DeclineBody"
       },
+      "DesignLimitOut": {
+        "properties": {
+          "quantity": {
+            "type": "string",
+            "title": "Quantity"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": ["quantity", "value", "unit", "source"],
+        "title": "DesignLimitOut"
+      },
       "DeviceNotice": {
         "properties": {
           "kind": {
@@ -17494,6 +17852,24 @@
         "type": "object",
         "required": ["data"],
         "title": "ExpectedPartsEnvelope"
+      },
+      "ExpectedRoleOut": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "components": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Components"
+          }
+        },
+        "type": "object",
+        "required": ["role", "components"],
+        "title": "ExpectedRoleOut"
       },
       "ExpectedRow": {
         "properties": {
@@ -17980,6 +18356,54 @@
         ],
         "title": "FindingOut",
         "description": "Headline, evidence and explanation are UNTRUSTED text (CLAUDE.md \u00a77). `causes_ranked` (the\nnarration's order of the evidence's cause kinds) and `robot_id` (the root an observer\nfinding's evidence names) default, so a row older than narration still serializes."
+      },
+      "FirmwareCheckOut": {
+        "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked"
+          },
+          "mismatches": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Mismatches"
+          },
+          "unknown": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown"
+          }
+        },
+        "type": "object",
+        "required": ["checked_at", "checked", "mismatches", "unknown"],
+        "title": "FirmwareCheckOut"
       },
       "FocusIn": {
         "properties": {
@@ -18765,6 +19189,40 @@
         ],
         "title": "InteractionContext",
         "description": "What kind of interaction the caller is in. The gateway maps this \u2192\n`Complexity` with no model call. Extend as new callers appear."
+      },
+      "InterruptedEnvelope": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/InterruptedRow"
+            },
+            "type": "array",
+            "title": "Data"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "InterruptedEnvelope"
+      },
+      "InterruptedRow": {
+        "properties": {
+          "robot_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Robot Id"
+          },
+          "robot_name": {
+            "type": "string",
+            "title": "Robot Name"
+          },
+          "at": {
+            "type": "string",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": ["robot_id", "robot_name", "at"],
+        "title": "InterruptedRow"
       },
       "InviteCreate": {
         "properties": {
@@ -20180,6 +20638,34 @@
         "type": "object",
         "required": ["name"],
         "title": "PhysicalRobotRename"
+      },
+      "PinRowOut": {
+        "properties": {
+          "pins": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pins"
+          },
+          "net": {
+            "type": "string",
+            "title": "Net"
+          },
+          "goes_to": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Goes To"
+          }
+        },
+        "type": "object",
+        "required": ["pins", "net", "goes_to"],
+        "title": "PinRowOut"
       },
       "PlanType": {
         "type": "string",
@@ -22908,7 +23394,8 @@
           "wifi",
           "ethernet",
           "ros2",
-          "ssh"
+          "ssh",
+          "usb_video"
         ],
         "title": "TransportKind"
       },

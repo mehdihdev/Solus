@@ -10,6 +10,7 @@ import { isQuestion, pressOf, shownCard, type CardHandlers } from './cardDecisio
 import { useDeviceStore } from './deviceStore'
 import { HwCard, type CardButton } from './HwCard'
 import { useOpenCard } from './useOpenCard'
+import { stepCardId, stepProps, useStepStatus } from './useStepStatus'
 
 /** Motion step 1: how long the pressed button shows its result word. */
 const RESULT_MS = 600
@@ -250,6 +251,7 @@ export function CardSlot(props: CardSlotProps): React.JSX.Element {
   const busy = working ?? identifying
   const shown = shownCard(unanswered(read, pressed, answering), expired, showStart && busy === null)
   const { answered, arrivedAt } = useArrival(slot, shown)
+  const step = stepProps(useStepStatus(projectId, pressed ? null : stepCardId(shown)))
   const fieldValue = fieldOf(shown, edit)
 
   async function press(button: CardButton): Promise<void> {
@@ -300,7 +302,9 @@ export function CardSlot(props: CardSlotProps): React.JSX.Element {
           key={shown.key}
           card={shown.card}
           rows={shown.type === 'open' ? shown.open.preview : undefined}
-          status={live.status}
+          status={live.status ?? step.status}
+          progress={step.progress}
+          primaryDisabled={step.primaryDisabled}
           fieldValue={fieldValue}
           onFieldChange={(value) => setEdit({ key: shown.key, value })}
           onPrimary={() => void press('primary')}

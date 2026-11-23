@@ -6,7 +6,7 @@ import {
 } from '../../../lib/api/hardwareTopology'
 import type { Entity } from '../../../lib/api/resources'
 import { useSettingsStore } from '../../../store/settingsStore'
-import { cardBadge } from '../navigation/cardBadge'
+import { cardBadge, isBoardPart } from '../navigation/cardBadge'
 import { GraphNavigator, type GraphNavigatorProps } from '../navigation/GraphNavigator'
 import { inGraph } from '../navigation/graphIndex'
 import { RobotWiredView } from './RobotWiredView'
@@ -94,7 +94,10 @@ function TopologyGraph(props: GraphNavigatorProps): React.JSX.Element {
   // B5: one badge per card; the Live Bench branch adds sourceChanged here.
   const badgeFor = useCallback(
     (entity: Entity) =>
-      cardBadge({ brain: entity.type === 'hardware_brain', live: facts.live.has(entity.id) }),
+      cardBadge({
+        brain: entity.type === 'hardware_brain' || isBoardPart(entity),
+        live: facts.live.has(entity.id)
+      }),
     [facts.live]
   )
   const metaFor = useCallback((entity: Entity) => facts.lines.get(entity.id), [facts.lines])

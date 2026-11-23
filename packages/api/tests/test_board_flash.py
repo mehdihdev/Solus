@@ -798,3 +798,52 @@ async def test_the_saved_firmware_is_the_members_newest_read_unless_a_flash_is_l
     assert (await bench.tool.preview(stored))[-1]["after"] == (
         f"Read {read_at(12)['read_at']}; kept as r12"
     )
+
+
+@pytest.mark.parametrize("wrapper", [BoardFlashTool, ChipReadTool])
+async def test_a_moving_routine_refuses_the_pause_and_nothing_reaches_the_board(
+    wrapper: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from solus_api.hardware.routines import ROUTINES
+
+    bench = _Bench(wrapper=wrapper)
+    args = (
+        ARGS
+        if wrapper is BoardFlashTool
+        else {k: ARGS[k] for k in ("sketch", "fqbn", "device_ref")}
+    )
+    stored = await bench.carded(args)
+    sent = len(bench.raw.calls)
+    monkeypatch.setitem(ROUTINES._ops, "r1", SimpleNamespace(device_ref=PORT_REF))  # noqa: SLF001
+    with pytest.raises(ToolException) as refused:
+        await bench.tool.invoke(stored)
+    assert refused.value.message == (
+        "A routine is moving this arm: press Stop first. Nothing was written."
+    )
+    assert refused.value.code is ToolErrorCode.UNAVAILABLE
+    assert len(bench.raw.calls) == sent and bench.log == [] and bench.timers == []
+
+
+async def test_a_routine_cannot_reserve_while_the_pause_is_in_flight() -> None:
+    from guided_rig import FakeClock
+    from routine_rig import FakeCallbacks
+    from solus_api.hardware import routines
+
+    bench = _Bench()
+    stored = await bench.carded()
+    gate = bench.local.gate = threading.Event()
+    task = asyncio.ensure_future(bench.tool.invoke(stored))
+    await asyncio.sleep(0.05)  # the pause thread is waiting on the gate
+    try:
+        with pytest.raises(routines.RoutineRefused) as busy:
+            await routines.ROUTINES.reserve(
+                {"duration_s": 1.0}, project_id="p1", user_id="u1", conversation_id="c",
+                robot_id="r", device_ref=PORT_REF, run_id="run",
+                callbacks=FakeCallbacks(FakeClock()),
+            )  # fmt: skip
+    finally:
+        gate.set()
+    await task
+    assert busy.value.words == routines.BUS_BUSY_WORDS

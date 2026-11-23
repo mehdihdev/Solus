@@ -30,6 +30,7 @@ from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from solus_api.agent.dynamic_gate import registered_tool
+from solus_api.agent.tools.hardware_bus_names import GUIDED_STEP, ROUTINE_RUNNING
 from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolCall
 from solus_api.agent.tools.untrusted import REDACTED, redact_text
@@ -207,13 +208,21 @@ async def oldest_open_card(
     user_id: uuid.UUID,
     *also: ColumnElement[bool],
 ) -> tuple[ToolConfirmation, int] | None:
-    """The member's oldest open card here, and how many are open in all; None when none is."""
+    """The member's open card here (a running routine, a running guided step, then the oldest), and
+    how many are open in all; None when none is."""
     found = (
         await session.execute(
             select(ToolConfirmation, func.count().over())
             .join(Conversation, Conversation.id == ToolConfirmation.conversation_id)
             .where(*open_card_rows(project_id, user_id), *also)
-            .order_by(ToolConfirmation.created_at, ToolConfirmation.id)
+            # A running routine first (its arm is moving), then a guided step (its arm is held
+            # open), then oldest first.
+            .order_by(
+                (ToolConfirmation.tool != ROUTINE_RUNNING),
+                (ToolConfirmation.tool != GUIDED_STEP),
+                ToolConfirmation.created_at,
+                ToolConfirmation.id,
+            )
             .limit(1)
         )
     ).first()

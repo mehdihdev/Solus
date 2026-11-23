@@ -14,11 +14,12 @@ from test_sol_reasoner import _ctx, _run
     "mode,expected",
     [
         # model_rounds, tool_calls, timeout_seconds, max_input_tokens (the standard tier's
-        # 24,000-token context budget + 21,000 fixed prompt + 1,000 per allowed tool call),
+        # 24,000-token context budget + 22,000 fixed prompt + 1,000 per allowed tool call),
         # max_model_calls, web_searches, web_fetches (SOLUSDEV-321 P1-T3; P5 fix 1, M3;
-        # SOLUSDEV-322 P8-T4 and the P10 merge of main; SOLUSDEV-326 P2-T5's card tools).
-        (ActionMode.GUIDE, (5, 8, 120, 53_000, 6, 1, 2)),
-        (ActionMode.DO, (16, 24, 300, 69_000, 18, 1, 2)),
+        # SOLUSDEV-322 P8-T4 and the P10 merge of main; SOLUSDEV-326 P2-T5's card tools;
+        # P7-T13 re-pinned the fixed prompt to 22,000).
+        (ActionMode.GUIDE, (5, 8, 120, 54_000, 6, 1, 2)),
+        (ActionMode.DO, (16, 24, 300, 70_000, 18, 1, 2)),
     ],
 )
 def test_server_owned_limits(mode: ActionMode, expected: tuple[int, ...]) -> None:
@@ -39,7 +40,7 @@ def test_a_measured_fixed_part_replaces_the_default() -> None:
     from solus_api.orchestration.enums import Complexity
 
     default = turn_limits(ActionMode.GUIDE, Complexity.STANDARD)
-    assert default.max_input_tokens == 24_000 + 21_000 + 8 * 1_000
+    assert default.max_input_tokens == 24_000 + 22_000 + 8 * 1_000
     big = turn_limits(ActionMode.GUIDE, Complexity.STANDARD, fixed_tokens=20_000)
     assert big.max_input_tokens == 24_000 + 20_000 + 8 * 1_000
     assert big == replace(default, max_input_tokens=big.max_input_tokens)
@@ -89,6 +90,8 @@ def test_the_default_fixed_part_tracks_what_the_runner_measures(tmp_path: Path) 
         # with the app's hub, its card tools too.
         hardware_local=object(),
         graph_hub=LiveHub(),
+        # SOLUSDEV-326 P7-T13: measured with the servo-bus opt-in on, so its descriptors count.
+        hardware_bus_writes=True,
     )
     nonce = prompt.new_nonce()
     system = prompt.system_prompt(

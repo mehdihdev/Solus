@@ -56,7 +56,7 @@ async def test_a_write_in_a_turn_that_asked_for_firmware_keeps_its_card(tmp_path
 
     turn = uuid.uuid4()
     with bind_turn_id(turn):
-        firmware_recipe._note_routed(turn)
+        firmware_recipe.note_routed(turn)
         routed = await BuildExecutionPolicy(registry, ActionMode.DO).prepare(write)
     with bind_turn_id(uuid.uuid4()):
         owned = await BuildExecutionPolicy(registry, ActionMode.DO).prepare(write)

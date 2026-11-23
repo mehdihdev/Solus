@@ -23,7 +23,7 @@ the strongest identity claim telemetry can make.
 import statistics
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Final, Literal
 
 from solus_api.contracts.action_gate import DiffRow, ToolConfirmationEvent
@@ -32,6 +32,26 @@ from solus_api.fingerprint.contract import MatchState, Modality, ModalityMatch, 
 #: Normalized command units; deliberately small — identification needs a twitch, not a sweep.
 MAX_MAGNITUDE: Final = 0.2
 MAX_DURATION_SECONDS: Final = 5.0
+
+# Routine (P8) limits, all new; the two caps above stay as they are (ground rule 10).
+#: A routine segment may not ask for more than this fraction of the joint's span per second.
+MAX_SPEED_FRACTION_PER_S: Final = 0.2
+#: Targets stay this fraction of the calibrated span inside either end of the range.
+EDGE_MARGIN_FRACTION: Final = 0.05
+#: One card must stay readable and one sweep thread bounded.
+MAX_ROUTINE_JOINTS: Final = 8
+MAX_WAYPOINTS: Final = 16
+#: Servo torque limit set before torque goes on: enough to move, weak enough to stall safely.
+TORQUE_LIMIT_FRACTION: Final = 0.5
+#: Setpoint period; each goal is at most one tick of capped speed ahead of the last.
+TICK_S: Final = 0.1
+#: No fresh reading for this long stops the routine.
+GAP_S: Final = 0.5
+#: A joint further than this fraction of its span from its goal for TRACKING_S is not following.
+TRACKING_FRACTION: Final = 0.1
+TRACKING_S: Final = 0.5
+#: A joint that drifted more than this fraction of its span since approval refuses the start.
+START_DRIFT_FRACTION: Final = 0.02
 
 #: A channel identifies only when its deflection clears this z-score…
 SCORE_THRESHOLD: Final = 5.0
@@ -61,6 +81,43 @@ CommandFn = Callable[[MotionPlan], Awaitable[None]]
 
 
 @dataclass(frozen=True)
+class RoutineJoint:
+    """One joint of a routine, keyed by part entity id, in its Live Bench unit.
+
+    `requested_*` is what was asked; `lower`/`upper` what will be used; `bound` which limit won.
+    """
+
+    part_id: str
+    label: str
+    unit: str
+    requested_lower: float
+    requested_upper: float
+    lower: float
+    upper: float
+    bound: Literal["cap", "config", "calibration", "request"]
+    speed: float
+    start: float | None = None  # the pose at approval, when known (the card's "before")
+
+
+@dataclass(frozen=True)
+class RoutinePlan:
+    """A bounded multi-joint routine: what the gate shows is what runs."""
+
+    kind: str
+    joints: tuple[RoutineJoint, ...]
+    duration_s: float
+    waypoints: tuple[tuple[float, tuple[tuple[str, float], ...]], ...]
+    torque_limit_fraction: float
+    from_sim_run: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.joints:
+            raise ValueError("a routine needs at least one joint")
+        if not 0 < self.duration_s <= MAX_DURATION_SECONDS:
+            raise ValueError(f"duration out of range: {self.duration_s}")
+
+
+@dataclass(frozen=True)
 class ActiveIdResult:
     verdict: Literal["identified", "no_result", "refused"]
     channel: str | None
@@ -69,8 +126,57 @@ class ActiveIdResult:
     evidence: ModalityMatch | None
 
 
-def propose_motion(plan: MotionPlan) -> ToolConfirmationEvent:
+def _range(lower: float, upper: float, unit: str) -> str:
+    return f"{lower:g} {unit} to {upper:g} {unit}"
+
+
+def _joint_row(joint: RoutineJoint) -> DiffRow:
+    used = _range(joint.lower, joint.upper, joint.unit)
+    if (joint.requested_lower, joint.requested_upper) != (joint.lower, joint.upper):
+        asked = _range(joint.requested_lower, joint.requested_upper, joint.unit)
+        used = f"{used} (requested {asked}; limited by {joint.bound})"
+    before = None if joint.start is None else f"{joint.start:g} {joint.unit}"
+    return DiffRow(label=joint.label, before=before, after=used)
+
+
+def _propose_routine(plan: RoutinePlan) -> ToolConfirmationEvent:
+    names = ", ".join(j.label for j in plan.joints)
+    duration = f"{plan.duration_s:g} s"
+    if len(plan.joints) == 1:
+        only = plan.joints[0]
+        what = f"{only.label} {_range(only.lower, only.upper, only.unit)}"
+    else:
+        what = f"{len(plan.joints)} joints ({names})"
+    speeds = ", ".join(f"{j.label} {j.speed:g} {j.unit}/s" for j in plan.joints)
+    preview = [
+        *(_joint_row(j) for j in plan.joints),
+        DiffRow(label="Duration", after=duration),
+        DiffRow(label="Speed", after=speeds),
+        DiffRow(label="Torque limit", after=f"{plan.torque_limit_fraction * 100:g}%"),
+        DiffRow(label="Stops", after="Stop, a warning, a gap in readings"),
+    ]
+    if plan.from_sim_run:
+        preview.append(DiffRow(label="Sim run", after=plan.from_sim_run))
+    return ToolConfirmationEvent(
+        confirmation_id=uuid.uuid4().hex,
+        tool="hardware.run_routine",
+        args={
+            "kind": plan.kind,
+            "joints": [asdict(j) for j in plan.joints],
+            "duration_s": plan.duration_s,
+            "waypoints": [[t, [list(p) for p in pts]] for t, pts in plan.waypoints],
+            "torque_limit_fraction": plan.torque_limit_fraction,
+            "from_sim_run": plan.from_sim_run,
+        },
+        summary=f"{plan.kind.capitalize()} {what} for {duration}",
+        preview=preview,
+    )
+
+
+def propose_motion(plan: MotionPlan | RoutinePlan) -> ToolConfirmationEvent:
     """The gate payload: the exact motion, visible before anything moves."""
+    if isinstance(plan, RoutinePlan):
+        return _propose_routine(plan)
     return ToolConfirmationEvent(
         confirmation_id=uuid.uuid4().hex,
         tool="active_identification",

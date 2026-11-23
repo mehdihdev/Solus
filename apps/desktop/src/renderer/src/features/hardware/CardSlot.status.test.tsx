@@ -4,6 +4,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenCard } from '@solus/shared-types'
+import { getStepStatus } from '../../lib/api/hardware'
 import { decideSolConfirmation, type ConfirmationOutcome } from '../../lib/api/resources'
 import { getConfirmationOutput, type ConfirmationOutput } from '../../lib/api/resources.commands'
 import { hasCommandOutput } from '../sol/commandCard'
@@ -19,6 +20,11 @@ vi.mock('../../lib/api/resources', async (importOriginal) => ({
 vi.mock('../../lib/api/resources.commands', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../lib/api/resources.commands')>()),
   getConfirmationOutput: vi.fn()
+}))
+
+vi.mock('../../lib/api/hardware', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/api/hardware')>()),
+  getStepStatus: vi.fn()
 }))
 
 const handlers = {
@@ -234,5 +240,75 @@ describe('the live status line', () => {
     expect(screen.getByRole('region')).toHaveAttribute('data-leaving', 'true')
     await tick(120)
     expect(screen.queryByRole('region')).toBeNull()
+  })
+})
+
+describe('a guided step card', () => {
+  const STEP = {
+    kind: 'step',
+    title: 'Connect only the gripper motor',
+    primary: 'Set it to ID 6',
+    secondary: 'Stop'
+  } as const
+  const stepCard = (): OpenCard => openCard({ tool: 'hardware.guided_step' }, STEP)
+  const primary = (): HTMLElement => screen.getByRole('button', { name: 'Set it to ID 6' })
+  const reading = (line: string, ok: boolean, done = 0): void => {
+    vi.mocked(getStepStatus).mockResolvedValue({ line, ok, done, total: 4 })
+  }
+
+  it('draws the route line and progress; the primary waits while not ok, Stop stays enabled', async () => {
+    serve(stepCard())
+    reading('0 motors seen', false, 1)
+    const view = await mount()
+    await tick(1000)
+    expect(status(view)).toBe('0 motors seen')
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25')
+    expect(primary()).toBeDisabled()
+    expect(primary()).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
+  })
+
+  it('enables the primary once the line says ok, and again when the route answers null', async () => {
+    serve(stepCard())
+    reading('ready', true)
+    await mount()
+    await tick(1000)
+    expect(primary()).toBeEnabled()
+    reading('moved', false)
+    await tick(1000)
+    expect(primary()).toBeDisabled()
+    vi.mocked(getStepStatus).mockResolvedValue(null)
+    await tick(1000)
+    expect(primary()).toBeEnabled()
+  })
+
+  it('Stop decides while a step runs, and polling ends with the press', async () => {
+    serve(stepCard(), null)
+    reading('x', false)
+    vi.mocked(decideSolConfirmation).mockResolvedValue({ ok: false })
+    await mount()
+    await tick(1000)
+    press('Stop')
+    await tick()
+    expect(decideSolConfirmation).toHaveBeenCalledWith('p1', 'c1', 'reject')
+    const calls = vi.mocked(getStepStatus).mock.calls.length
+    await tick(3000)
+    expect(vi.mocked(getStepStatus).mock.calls.length).toBe(calls)
+  })
+
+  it('a press inside the arrival guard decides nothing, even with the primary enabled', async () => {
+    serve(stepCard())
+    vi.mocked(getStepStatus).mockResolvedValue(null)
+    render(<CardSlot projectId="p1" working={null} showStart={false} {...handlers} />)
+    await tick()
+    press('Set it to ID 6')
+    expect(decideSolConfirmation).not.toHaveBeenCalled()
+  })
+
+  it('never reads the status route for another card', async () => {
+    serve(flashCard())
+    await mount()
+    await tick(3000)
+    expect(getStepStatus).not.toHaveBeenCalled()
   })
 })

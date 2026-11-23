@@ -96,6 +96,17 @@ describe('readHardwareSource', () => {
     await expect(readHardwareSource(executable)).rejects.toThrow()
   })
 
+  it.each(['.ino', '.c', '.cc', '.cpp', '.h', '.hpp', '.INO'])(
+    'reads authorized firmware source %s',
+    async (suffix) => {
+      const { home } = setup()
+      const firmware = join(home, `main${suffix}`)
+      writeFileSync(firmware, 'void setup() {}')
+      const read = await readHardwareSource(firmware)
+      expect(read.canonicalPath).toBe(firmware)
+    }
+  )
+
   it('refuses a symlinked parent that changes the selected canonical path', async () => {
     const { home } = setup()
     const target = join(home, 'target')

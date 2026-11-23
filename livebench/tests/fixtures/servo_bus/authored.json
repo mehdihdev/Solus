@@ -1,0 +1,53 @@
+{
+  "entries": [
+    {
+      "label": "AUTHORED",
+      "provenance": "computed from the vendor ST memory map by the checksum rule; not captured from hardware",
+      "reason": "Lock (55) = 0 at id 1: unlock EEPROM",
+      "request_hex": "ffff0104033700c0",
+      "reply_hex": null
+    },
+    {
+      "label": "AUTHORED",
+      "provenance": "computed from the vendor ST memory map by the checksum rule; not captured from hardware",
+      "reason": "ID (5) 1 -> 6",
+      "request_hex": "ffff0104030506ec",
+      "reply_hex": null
+    },
+    {
+      "label": "AUTHORED",
+      "provenance": "computed from the vendor ST memory map by the checksum rule; not captured from hardware",
+      "reason": "Lock (55) = 1 at the new id 6",
+      "request_hex": "ffff0604033701ba",
+      "reply_hex": null
+    },
+    {
+      "label": "AUTHORED",
+      "provenance": "computed from the vendor ST memory map by the checksum rule; not captured from hardware",
+      "reason": "Homing_Offset (31) = -1934, sign-magnitude 0x0f8e",
+      "request_hex": "ffff0105031f8e0f3a",
+      "reply_hex": null
+    },
+    {
+      "label": "AUTHORED",
+      "provenance": "computed from the vendor ST memory map by the checksum rule; not captured from hardware",
+      "reason": "Min_Position_Limit (9) = 907",
+      "request_hex": "ffff010503098b035f",
+      "reply_hex": null
+    },
+    {
+      "label": "AUTHORED",
+      "provenance": "computed from the vendor ST memory map by the checksum rule; not captured from hardware",
+      "reason": "Max_Position_Limit (11) = 3220",
+      "request_hex": "ffff0105030b940c4b",
+      "reply_hex": null
+    },
+    {
+      "label": "AUTHORED",
+      "provenance": "computed from the vendor ST memory map by the checksum rule; not captured from hardware",
+      "reason": "the ack a write at id 1 gets (a status with no params)",
+      "request_hex": "ffff0104033700c0",
+      "reply_hex": "ffff010200fc"
+    }
+  ]
+}

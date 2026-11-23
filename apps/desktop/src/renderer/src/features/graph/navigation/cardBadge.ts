@@ -16,3 +16,15 @@ export function cardBadge({ sourceChanged, brain, live }: CardBadgeFacts): CardB
   if (brain) return 'brain'
   return live ? 'live' : null
 }
+
+/** A KiCad board part (SOLUSDEV-326 P9): a part whose attrs carry the `design` it came from. */
+export function isBoardPart(entity: {
+  type: string
+  properties?: Record<string, unknown>
+}): boolean {
+  return (
+    entity.type === 'part' &&
+    typeof entity.properties?.design === 'object' &&
+    entity.properties.design !== null
+  )
+}

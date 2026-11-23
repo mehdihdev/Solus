@@ -1,6 +1,6 @@
 # Hardware configuration storage and migration
 
-**Last updated:** 2026-11-21 (SOLUSDEV-326 P6: the `ssh` transport kind and robot computers; 2026-11-15: a stored config lists its brains). **Status:**
+**Last updated:** 2026-11-22 (SOLUSDEV-326 P7 closing fact-check: cameras and calibration as built; P6: the `ssh` transport kind and robot computers; 2026-11-15: a stored config lists its brains). **Status:**
 approved design for SOLUSDEV-251; implementation and migration results must be recorded
 separately in the completion report.
 **Authority:** ADR-034 amendment 2026-09-07; [hardware routes](../api/hardware.md),
@@ -36,15 +36,15 @@ The stored v2 type is `EntityHardwareConfig`; `ConfigDraft` omits entity_id for 
 `HardwareConfig` v1 remains the explicit runtime/plugin compatibility type. No protected
 connector, focus, driver or telemetry interface changes.
 
-| Field              | Shape / bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema_version`   | Required literal integer 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `entity_id`        | Required real subject UUID; agrees with route and configured_entity_id.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `component`        | Optional/null; existing PartConfig fields for this subject: calibration, limits, telemetry, firmware, lifecycle.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `identity`         | List (at most 16, default empty) of brains `{kind,binding?,via?,protocol?}` (SOLUSDEV-326). `kind` host\|mcu\|onboard (default host). `binding` portable `{kind,binding,vid?,pid?}`; kinds usb_serial, usb_can, ble, bt_classic, wifi, ethernet, ros2, ssh (an `ssh` binding only on an `onboard` brain, and only as a host key fingerprint: see Robot computers over SSH below); binding 1–128 non-whitespace characters without slash; VID/PID 0–65535; no local last_seen_path; absent until a device is bound. Bound brains have unique device refs. `via` names another brain's device ref in this config; no brain is reached through itself. `protocol` is that brain's driver slug (1–64 characters) and at most 32 scalar parameters, validated against the installed driver schema before connection. |
-| `bus_map`          | At most 256 `{protocol,address,part_entity_id?,model?,brain?}` entries; protocol/address 1–64 characters, address without whitespace, model at most 128. Targets must be eligible live parts in this project. `brain` is the device ref of the brain the row sits behind; null means the config's only brain and is refused when there are several. Uniqueness is per (brain, protocol, address): the same address on two brains is two endpoints.                                                                                                                                                                                                                                                                                                                                                              |
-| `disambiguated_by` | Optional literal user; records reviewed choice, never permanent ambiguous-port consent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `provenance`       | Dotted field path → `{by,source?}`; existing library/repo/user/sol/detected values. Prefixes cover descendants, longest prefix wins. Source is a portable label/opaque reference, at most 512 characters.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Field              | Shape / bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `schema_version`   | Required literal integer 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `entity_id`        | Required real subject UUID; agrees with route and configured_entity_id.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `component`        | Optional/null; existing PartConfig fields for this subject: calibration, limits, telemetry, firmware, lifecycle.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `identity`         | List (at most 16, default empty) of brains `{kind,binding?,via?,protocol?}` (SOLUSDEV-326). `kind` host\|mcu\|onboard (default host). `binding` portable `{kind,binding,vid?,pid?}`; kinds usb_serial, usb_can, ble, bt_classic, wifi, ethernet, ros2, ssh (an `ssh` binding only on an `onboard` brain, and only as a host key fingerprint: see Robot computers over SSH below), usb_video (a camera: see Cameras on this computer below; SOLUSDEV-326 P7); binding 1–128 non-whitespace characters without slash; VID/PID 0–65535; no local last_seen_path; absent until a device is bound. Bound brains have unique device refs. `via` names another brain's device ref in this config; no brain is reached through itself. `protocol` is that brain's driver slug (1–64 characters) and at most 32 scalar parameters, validated against the installed driver schema before connection. |
+| `bus_map`          | At most 256 `{protocol,address,part_entity_id?,model?,brain?}` entries; protocol/address 1–64 characters, address without whitespace, model at most 128. Targets must be eligible live parts in this project. `brain` is the device ref of the brain the row sits behind; null means the config's only brain and is refused when there are several. Uniqueness is per (brain, protocol, address): the same address on two brains is two endpoints.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `disambiguated_by` | Optional literal user; records reviewed choice, never permanent ambiguous-port consent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `provenance`       | Dotted field path → `{by,source?}`; existing library/repo/user/sol/detected values. Prefixes cover descendants, longest prefix wins. Source is a portable label/opaque reference, at most 512 characters.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 Component bounds preserve the existing model: calibration mode is optional
 `degrees|range_0_100|range_m100_100|linear|raw`, calibration and limit values each have at most
@@ -178,6 +178,51 @@ publishes each channel's non-default display and range as the `channel_display` 
 keyed like the driver's channel roles, and the bench series carries them
 (`docs/contracts/telemetry-packet.md` §2a).
 
+### Calibration and cameras (SOLUSDEV-326 P7)
+
+Approved 2026-11-21 (the P7 checkpoint, Q19 and Q12).
+
+**Written by `hardware.save_calibration` (SOLUSDEV-326 P7).** `component.calibration` is
+`{mode, values: {homing_offset, range_min, range_max, drive_mode: 0}, source, owner: "solus"}`,
+written only after the same values were written to that motor and read back. Provenance is one
+record at `component.calibration`, `{by: "user", source}`; records deeper under it are removed.
+`source` is `solus:calibration/<operation id>`, or the portable reference of the authorized
+calibration file it was read from. `mode` keeps the part's mode, else what its config or library
+slot declares. Adding a robot from a repo config writes no empty calibration, and adding it
+again keeps a saved one.
+
+A part reads as calibrated only when its calibration stores a range (`range_min` and
+`range_max`). No value of a calibration is ever put in an event.
+
+**Cameras on this computer (SOLUSDEV-326 P7).** A `usb_video` binding is a camera's USB serial
+number, or `port-<USB port path>` when it has none (identity basis: port position, said on the
+card and on the part). Device ref `uvc:<binding>`. Solus finds cameras in the system's device list
+(`/sys/class/video4linux`) and never opens a camera node; no session or inspection opens one. A
+camera part's telemetry is `frame` (display `video`), `frame_rate` (Hz), `brightness` (%),
+`frame_signature` (id) and `scene_change` (%), as Live Bench reads them.
+
+### Motion reads (SOLUSDEV-326 P8)
+
+Planned 2026-11-22 (SOLUSDEV-326 P8-T0). A motion routine reads, and never writes, these keys.
+
+- The part's calibration must store `range_min`, `range_max` and `mode`. A joint without them is not
+  calibrated and is refused ("Calibrate it first"). The span is `range_max` minus `range_min`, or a full
+  turn for a wrapped joint.
+- The part's limits may carry `position_min_<unit>` and `position_max_<unit>` (the unit is the joint's
+  Live Bench unit: `deg` or `%`), and `velocity_max` in the same unit per second. Each is an optional
+  free key of `PartLimits`, documented in `livebench` `envelopes.py`. A limit clamps a target, and
+  shows on the card as the bound that won.
+- `PartLimits` validation (as built, fix round 1): every value is finite; any `velocity_*` key is
+  above zero; a `position_min*` key is below its `position_max*` key when both are present (a limit
+  of equal or reversed ends is refused at save). A bad limit fails the model's validation when it is
+  built (`PartLimits`), so no routine moves on it. A routine refuses a joint whose `velocity_max` is not a positive number
+  ("<joint>'s speed limit in its config is not a positive number: fix the config first.").
+- No limit key sets the servo's torque register. The torque limit is the route plan's fixed 50 %
+  (`TORQUE_LIMIT_FRACTION`), set in software, and never from a config key. Config current or torque
+  limits act through the envelopes, which raise findings, and a finding stops a routine.
+- The motion writes none of these keys. A routine never saves a calibration or a limit, and a
+  `manifest.routine` (docs/api/bench-runs.md) is the only record it writes.
+
 ### Derived binding relations
 
 A manual `binds` relation runs from the CONFIG graph node to each endpoint part with attributes
@@ -190,6 +235,47 @@ Assignment disables bindings from a previous owner with `disabled_reason:ownersh
 without erasing saved bus-map evidence or part calibration. Explicit reviewed versioned CONFIG
 PUT rebuilds/re-enables appropriate bindings. Configuration/assignment/deletion transactions
 publish cache invalidation only after commit; rollback cannot expose a half-updated mapping.
+
+### Boards from a design (SOLUSDEV-326 P9)
+
+Planned 2026-11-22 (SOLUSDEV-326 P9-T0); as built at the P9 closing (SOLUSDEV-326 P9-T11). Route plan:
+`docs/api/hardware.md`, "A board the user designed (SOLUSDEV-326 P9)".
+
+- **`attrs.design` on a board part.** A `PART` entity's graph attributes hold one object, written by
+  `add_board`: `design: {source_id, component_id, refdes, notes}`. `source_id` is the KiCad project's
+  source id as a UUID string. `component_id` is the MCU component's entity id as a UUID string. `refdes`
+  is the MCU's reference designator (text, one printable line, at most 128 characters). `notes` is a list
+  of the non-`current_a` limits, each `{quantity, value, unit, source}` (see Limit keys). A part with no
+  `attrs.design` is not a board (the board route answers 404 for it). No size limit or length limit beyond
+  the 128-character text cap is enforced on `attrs.design` in code.
+- **The brain.** The board part's `identity` (HardwareConfig v2) is one row `{kind: "mcu", binding}`. A
+  `null` binding is the unbound brain a board has before it is plugged in; the row's provenance is `sol`.
+  When the card's device variant binds the board, `binding` is the device's transport binding (kind,
+  binding, vid, pid) and its provenance is `detected`.
+- **Lifecycle and visibility.** The board part and its planned parts are `planned`, with provenance `sol`
+  and source `kicad:<refdes>`. They are created with the in-graph visibility flag false
+  (`visibility_attrs(in_graph=False)`, as the onboarding parts are).
+- **Planned part attributes.** `attrs` is `{role, expected_from}`, where `role` is one of `motor`,
+  `encoder`, `current_sense`, `temperature`, `can_bus` and `expected_from` is `kicad:<refdes>` of the
+  anchor part. Its name is "<role with spaces> <refdes>", at most 128 characters.
+- **Limit provenance.** A limit written from a schematic field has provenance
+  `{by: "sol", source: "kicad:<refdes>"}`, where `<refdes>` is the component that holds the field
+  (`kicad:Q1` for a FET's `Id`, `kicad:R12` for a shunt, `kicad:U2` for an amplifier's `Gain`). The
+  source is a portable label at most 512 characters, as every provenance source is. No vendor source is
+  ever written.
+- **Limit keys.** `current_a` (A) is a `PartLimits` key (`values.current_a`), written on the planned part
+  whose components include its source refdes, else on the board part. `current_scale` (V/A) and
+  `sense_gain` (V/V) have no key: they are written as `{quantity, value, unit, source}` notes in
+  `attrs.design.notes` on the board part. A decision on their storage remains open for the human (route
+  plan, Residuals).
+- **Planned edges.** Each planned part is hung off the board part by a live manual `contains` edge
+  (origin `manual`, evidence `user_confirmed`, confidence 1.0). No `same_as` edge is written, and no edge
+  id is derived. A second add is refused, not updated in place.
+- **Firmware record.** A check stores `attrs.firmware_check` on the board part: `{checked_at, checked,
+mismatches, unknown}`, where `checked_at` is an ISO time, `checked` and `unknown` are counts, and
+  `mismatches` is the list of mismatch rows (`{kind, code, schematic, net, file, line}`). The list is
+  empty when the design has a hidden part (a teammate cannot see it). A record is written on every check,
+  clean or not.
 
 ## Reviewed operation records
 

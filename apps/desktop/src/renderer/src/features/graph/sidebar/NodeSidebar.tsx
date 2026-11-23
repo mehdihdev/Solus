@@ -17,6 +17,7 @@ import { isLocalEntityKind } from '../../project/localFolder.constants'
 import { useFocusStore } from '../../workspace/focusStore'
 import { LocalOpenPanel } from '../LocalOpenPanel'
 import { SourceRevisionPicker } from '../SourceRevisionPicker'
+import { isBoardPart } from '../navigation/cardBadge'
 import { relationWords } from '../navigation/edgeSentence'
 import { findSolusEntry } from '../solusActions'
 import { notifySourceViewChanged } from '../sourceViewEvents'
@@ -24,6 +25,8 @@ import type { FindingsBySubject } from '../useFindings'
 import type { usePhysicalRobots } from '../robots/usePhysicalRobots'
 import type { useSolusNodes } from '../useSolusNodes'
 import { AccountSidebar, type AccountSidebarProps } from './AccountSidebar'
+import { BoardBrainPanel } from './BoardBrainPanel'
+import { useBoardBrain } from './useBoardBrain'
 import { ConnectionsPanel } from './ConnectionsPanel'
 import { EdgePanel } from './EdgePanel'
 import { openSolSubject } from './openSolSubject'
@@ -81,11 +84,47 @@ function isSolusNode(entity: Entity, nodes: SolusSidebarApi): boolean {
   )
 }
 
+/** A KiCad board part (attrs.design): its own B4 panel. "Show in schematic" focuses the MCU. */
+function BoardRail({
+  projectId,
+  entity,
+  onReveal
+}: Pick<NodeSidebarProps, 'projectId' | 'onReveal'> & { entity: Entity }): React.JSX.Element {
+  const { status, data, error } = useBoardBrain(projectId ?? '', entity.id)
+  const chip = (entity.properties?.design as { component_id?: unknown }).component_id
+  if (status === 'ready')
+    return (
+      <BoardBrainPanel
+        board={data}
+        onShowInSchematic={
+          typeof chip === 'string'
+            ? () => (onReveal ?? ((id) => void useFocusStore.getState().focus(id)))(chip)
+            : undefined
+        }
+      />
+    )
+  if (status === 'missing') return <Centered>No such board.</Centered>
+  if (status === 'error') return <Centered>Could not load the board. {error}</Centered>
+  return (
+    <Centered>
+      <Spinner />
+    </Centered>
+  )
+}
+
 function route(
   entity: Entity,
-  { robots, nodes, account }: Pick<NodeSidebarProps, 'robots' | 'nodes' | 'account'>,
+  {
+    robots,
+    nodes,
+    account,
+    projectId,
+    onReveal
+  }: Pick<NodeSidebarProps, 'robots' | 'nodes' | 'account' | 'projectId' | 'onReveal'>,
   onAskSol: () => void
 ): ReactNode {
+  if (projectId && isBoardPart(entity))
+    return <BoardRail projectId={projectId} entity={entity} onReveal={onReveal} />
   if (ROBOT_TYPES.has(entity.type)) return robots.renderSidebar(entity)
   if (entity.type === 'integration_account')
     return account ? <AccountSidebar entity={entity} {...account} /> : null

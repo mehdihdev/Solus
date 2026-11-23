@@ -622,7 +622,9 @@ async def test_a_busy_serial_device_is_409_device_busy_never_unavailable(
     assert busy.status_code == 409, busy.text
     error = busy.json()["error"]
     assert error["code"] == "device_busy"
-    assert error["details"] == [{"device_ref": "usb:5B42135040", "holder": "upload"}]
+    assert error["details"] == [
+        {"device_ref": "usb:5B42135040", "holder": "upload", "program": None}
+    ]
     assert "busy" in error["message"]
     await me(client, bob_headers)  # another team's member learns nothing about the device
     assert (await client.post(url, json=body, headers=bob_headers)).status_code == 404

@@ -68,6 +68,19 @@ class TransportRegistry:
             raise ValueError(f"transport {kind.value} is already registered")
         self._openers[kind] = opener
 
+    def wrap(self, kind: TransportKind, make: Callable[[Opener], Opener]) -> Callable[[], None]:
+        """Replace `kind`'s opener with `make(previous)`; the returned undo puts `previous` back
+        (a second call changes nothing)."""
+        previous = self._openers.get(kind)
+        if previous is None:
+            raise ValueError(f"transport {kind.value} is not registered")
+        self._openers[kind] = make(previous)
+
+        def undo() -> None:
+            self._openers[kind] = previous
+
+        return undo
+
     def kinds(self) -> list[TransportKind]:
         return list(self._openers)
 

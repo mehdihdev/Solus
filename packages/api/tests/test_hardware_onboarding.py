@@ -773,6 +773,11 @@ def test_every_hardware_read_says_what_it_is_doing() -> None:
         LIST_PARTS: {},
         READ_EVIDENCE: {"source": "cad"},
         SEARCH_LIBRARY: {"q": "servo"},
+        "hardware.board_pin_map": {},
+        "hardware.check_firmware_against_board": {
+            "component_id": str(uuid.uuid4()),
+            "source_ref": f"source:{uuid.uuid4()}",
+        },
     }
     assert set(args) == set(HARDWARE_READS)
     lines: dict[str, Any] = {}

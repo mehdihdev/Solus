@@ -8,6 +8,7 @@ from livebench.hardware.interrogator import InterrogatorRegistry, Safety, interr
 from livebench.hardware.registries import Registries
 from livebench.plugins.feetech import register
 from livebench.plugins.feetech.feetech_interrogator import FeetechBusInterrogator
+from servo_bus_sim import ServoBusSim, SimServo
 from solus_api.fingerprint.contract import MatchState, Modality
 from solus_api.hardware.config import TransportKind
 
@@ -99,3 +100,36 @@ def test_a_bus_without_readable_offsets_carries_no_signature() -> None:
     channel = FeetechFakeChannel({1: 2047}, models={1: 777})
     result = FeetechBusInterrogator().probe(channel, budget_s=0.2)
     assert result is not None and result.details == {}
+
+
+def test_motors_colliding_at_one_id_are_reported_as_collision_evidence() -> None:
+    """Six new motors chained at ID 1 give no clean reply; that is evidence, not silence."""
+    channel = ServoBusSim([SimServo(1, position=100 * i) for i in range(6)], binding="5B42134331")
+    result = FeetechBusInterrogator().probe(channel, budget_s=1.0)
+    assert result is not None
+    assert result.details["collisions"] == [1]
+    assert "several motors answer at id 1" in result.summary.lower()
+    (match,) = result.evidence
+    assert match.evidence["matched_on"] == "collision" and match.evidence["value"] is None
+    assert match.source_ref.external_ref == "usb:5B42134331/1"
+
+
+def test_collisions_beside_clean_servos_are_both_reported() -> None:
+    channel = ServoBusSim([SimServo(2), SimServo(5, position=1), SimServo(5, position=9)])
+    result = FeetechBusInterrogator().probe(channel, budget_s=1.0)
+    assert result is not None and result.details["collisions"] == [5]
+    assert [e.address for e in result.bus_map] == ["2"]
+
+
+def test_scs_protocol_reads_no_homing_offset() -> None:
+    channel = FeetechFakeChannel(
+        {1: 2047},
+        models={1: 777},
+        homing={1: 5},
+        params={"baud": 1_000_000, "protocol_version": 1},
+        byteorder="big",
+    )
+    result = FeetechBusInterrogator().probe(channel, budget_s=0.5)
+    assert result is not None and result.details == {}
+    assert result.params["protocol_version"] == 1
+    assert all(frame[5] != 0x1F for frame in channel.sent if frame[4] == 0x02)

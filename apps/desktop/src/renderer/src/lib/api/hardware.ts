@@ -10,6 +10,7 @@ import type { components } from './schema'
 export type HardwareConfig = components['schemas']['HardwareConfig']
 export type EntityHardwareConfig = components['schemas']['EntityHardwareConfig']
 export type TransportBinding = components['schemas']['TransportBinding']
+export type BoardPanel = components['schemas']['BoardPanel']
 export type BusMapEntry = components['schemas']['BusMapEntry']
 
 export interface HardwareConfigOut {
@@ -239,4 +240,34 @@ export function setInGraph(
     method: 'PUT',
     body: { in_graph: inGraph }
   })
+}
+
+/** The running guided step's live line (docs/api/hardware.md, "Servo buses and guided steps").
+ *  `null` once the step is over. The schema leaves the body untyped, so the shape is here. */
+export interface StepStatus {
+  line: string
+  ok: boolean
+  done: number
+  total: number
+  /** Only a running routine row answers with it: the robot the routine moves. */
+  robot_id?: string
+}
+
+export function getStepStatus(
+  projectId: string,
+  confirmationId: string,
+  client: ApiClient = api
+): Promise<StepStatus | null> {
+  return client.request<StepStatus | null>(
+    `/projects/${projectId}/hardware/guided/${confirmationId}/status`
+  )
+}
+
+/** B4's data for a board part (docs/api/hardware.md, "A board the user designed"). */
+export function getBoard(
+  projectId: string,
+  partId: string,
+  client: ApiClient = api
+): Promise<BoardPanel> {
+  return client.request<BoardPanel>(`/projects/${projectId}/hardware/boards/${partId}`)
 }

@@ -81,7 +81,9 @@ LIMITS = gateway.default_orchestration_config().limits
 
 
 def test_the_descriptor_is_withheld_from_the_model_by_one_constant() -> None:
-    assert SERVER_DRIVEN_TOOLS == frozenset({"research"})
+    assert SERVER_DRIVEN_TOOLS == frozenset(
+        {"research", "hardware.guided_step", "hardware.routine_running"}
+    )  # P7-T13, P8-T10
     assert TOOL_MODULE_SET is SERVER_DRIVEN_TOOLS  # research_tool.py exports the same set
     registry = ToolRegistry()
     register_research_tool(registry, brave_tools=_brave())

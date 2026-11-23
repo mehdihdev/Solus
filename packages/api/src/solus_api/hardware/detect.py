@@ -45,6 +45,7 @@ from solus_api.hardware.links import (
     persist_suggestions,
     suggest_links,
 )
+from solus_api.hardware.repo_calibration import repo_calibration
 from solus_api.hardware.repo_evidence import SourceRefs
 from solus_api.hardware.runtime import bound_refs, brains_of, resolve_runtime_config
 from solus_api.hardware.store import (
@@ -994,14 +995,9 @@ async def confirm_proposal(
                 "telemetry": [
                     {"name": f"{name}.position", "unit": unit_for_mode(repo_part.calibration_mode)}
                 ],
-                "calibration": {
-                    "mode": repo_part.calibration_mode.value
-                    if repo_part.calibration_mode
-                    else None,
-                    "values": dict(repo_part.calibration or {}),
-                    "source": repo_part.calibration_source,
-                    "owner": "repo",
-                },
+                **repo_calibration(
+                    repo_part.calibration_mode, repo_part.calibration, repo_part.calibration_source
+                ),
             }
     layers = [
         ConfigLayer(by=FieldProvenance.DETECTED, document=detected),

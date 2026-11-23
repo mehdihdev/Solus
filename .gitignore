@@ -81,3 +81,6 @@ ds-bundle/
 .design-sync/.cache/
 .design-sync/learnings/
 .design-sync/node_modules
+
+# SOLUSDEV-326: tsc -b once emitted .js beside every .ts here (482bc240); the desktop source holds none.
+apps/desktop/src/**/*.js

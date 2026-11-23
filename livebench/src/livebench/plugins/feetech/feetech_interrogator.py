@@ -51,24 +51,31 @@ class FeetechBusInterrogator:
     safety: ClassVar[Safety] = Safety.PING
 
     def probe(self, channel: Channel, *, budget_s: float) -> Interrogation | None:
-        bus = FeetechBus(as_bus_port(channel))
-        servos = bus.discover(DEFAULT_CANDIDATE_IDS, deadline=time.monotonic() + budget_s)
-        if not servos:
+        transport_params: dict[str, Any] = dict(getattr(channel, "params", None) or {})
+        protocol = int(transport_params.get("protocol_version", _DEFAULT_PROTOCOL_VERSION))
+        bus = FeetechBus(as_bus_port(channel), FeetechCodec(protocol))
+        servos, collisions = bus.sweep(DEFAULT_CANDIDATE_IDS, deadline=time.monotonic() + budget_s)
+        if not servos and not collisions:
             return None
         device_ref = channel.identity.device_ref
         driver_id = FeetechStsDriver.driver_id
-        transport_params: dict[str, Any] = dict(getattr(channel, "params", None) or {})
-        params: dict[str, Any] = {"protocol_version": _DEFAULT_PROTOCOL_VERSION}
+        params: dict[str, Any] = {"protocol_version": protocol}
         if transport_params.get("baud") is not None:
             params["baud"] = transport_params["baud"]
         ids = [servo.servo_id for servo in servos]
         models = ", ".join(sorted({_model_label(servo) for servo in servos}))
         plural = "" if len(servos) == 1 else "s"
-        summary = f"{len(servos)} servo{plural} on a serial servo bus ({_ids_label(ids)}, {models})"
+        summary = (
+            f"{len(servos)} servo{plural} on a serial servo bus ({_ids_label(ids)}, {models})"
+            if servos
+            else "a serial servo bus"
+        )
+        for servo_id in collisions:
+            summary += f"; several motors answer at id {servo_id}"
         # The burned homing offsets are this arm's calibration signature: two wire-identical
         # arms differ only here, and it is readable with one more register per servo.
         signature: dict[str, dict[str, int]] = {}
-        for servo in servos:
+        for servo in servos if "Homing_Offset" in bus.codec.table else ():
             raw = bus.read_register(servo.servo_id, "Homing_Offset")
             if raw is not None:
                 signature[str(servo.servo_id)] = {"homing_offset": FeetechCodec.homing_offset(raw)}
@@ -80,10 +87,30 @@ class FeetechBusInterrogator:
                 BusMapEntry(protocol=driver_id, address=str(s.servo_id), model=s.part_number)
                 for s in servos
             ],
-            evidence=[self._evidence(device_ref, driver_id, servo) for servo in servos],
+            evidence=[self._evidence(device_ref, driver_id, servo) for servo in servos]
+            + [self._collision_evidence(device_ref, driver_id, i) for i in collisions],
             confidence=_BUS_CONFIDENCE,
             summary=summary,
-            details={"calibration_signature": signature} if signature else {},
+            details={
+                **({"calibration_signature": signature} if signature else {}),
+                **({"collisions": collisions} if collisions else {}),
+            },
+        )
+
+    @staticmethod
+    def _collision_evidence(device_ref: str, driver_id: str, servo_id: int) -> ModalityMatch:
+        return ModalityMatch(
+            modality=Modality.BUS_ENUMERATION,
+            source_ref=SourceRef(
+                source_connector=driver_id, external_ref=part_ref(device_ref, str(servo_id))
+            ),
+            confidence=_BUS_CONFIDENCE,
+            state=MatchState.MATCHED,
+            evidence={
+                "matched_on": "collision",
+                "value": None,
+                "note": f"several motors answered at once at id {servo_id}",
+            },
         )
 
     @staticmethod

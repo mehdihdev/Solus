@@ -152,6 +152,7 @@ def test_follower_class_pairs_with_its_real_calibration(repo: Path, calibration_
     )
     assert follower.params == {
         "lerobot_name": "so_follower",
+        "lerobot_kind": "robots",
         "note": "Normalization depends on a runtime condition; mode is unresolved.",
     }
     assert [(p.name, p.address, p.model) for p in follower.parts] == SO_PARTS
@@ -173,6 +174,7 @@ def test_leader_yields_one_match_per_calibration_file(repo: Path, calibration_ro
         calibration_root / "teleoperators/so_leader/bee_leader_arm.json"
     )
     assert no_id.calibration_source == str(calibration_root / "teleoperators/so_leader/None.json")
+    assert bee.params["lerobot_kind"] == "teleoperators"
     assert (bee.parts[5].calibration or {})["range_min"] == 2032
     assert (no_id.parts[5].calibration or {})["range_min"] == 2037
 
@@ -222,7 +224,7 @@ def test_skips_examples_tests_docs_and_a_class_without_calibration_is_one_bare_m
     assert koch.protocol_hint == "dynamixel-2"
     assert koch.port_hint == "/dev/ttyUSB0"
     assert koch.calibration_source is None
-    assert koch.params == {"lerobot_name": "koch_follower"}
+    assert koch.params == {"lerobot_name": "koch_follower", "lerobot_kind": "robots"}
     assert koch.parts == [
         RepoPartDecl("shoulder_pan", "1", "xl430-w250", CalibrationMode.DEGREES),
         RepoPartDecl("elbow_flex", "2", "xl330-m288", CalibrationMode.RANGE_M100_100),

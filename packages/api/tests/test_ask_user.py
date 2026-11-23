@@ -19,7 +19,7 @@ from httpx import AsyncClient
 from solus_api.agent.confirmations import CONFIRMATION_TTL
 from solus_api.agent.runtime import AgentRunContext, build_sol_registry
 from solus_api.agent.stream import AgentEvent
-from solus_api.agent.tools.ask_user import PARAMS, _imitates_solus
+from solus_api.agent.tools.ask_user import PARAMS, imitates_solus
 from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolCall, ToolErrorCode
 from solus_api.agent.turn_context import with_conversation
@@ -211,7 +211,7 @@ async def test_a_question_cannot_pass_for_an_approval_or_for_solus(
     "title", ["Which arm is this?", "Add the Nano to Rover?", "Is the caf\u00e9 arm the leader?"]
 )
 def test_an_ordinary_title_is_no_imitation(title: str) -> None:
-    assert _imitates_solus({**QUESTION, "title": title}) is False
+    assert imitates_solus({**QUESTION, "title": title}) is False
 
 
 async def test_the_stored_arguments_are_the_masked_ones(

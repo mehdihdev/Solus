@@ -38,6 +38,8 @@ from solus_api.bridge.tool import _diff_rows
 from solus_api.contracts.action_gate import Card
 from solus_api.graph.read_scope import GraphReadScope
 from solus_api.hardware.bindings import binding_subjects
+from solus_api.hardware.guided import ROUTINE_MOVING_WORDS
+from solus_api.hardware.routines import ROUTINES, RoutineRefused
 from solus_api.hardware.topology import endpoint_id
 from solus_api.livebench.sessions import DeviceBusyError, SerialPurpose
 from solus_api.models import Activity, GraphEntity
@@ -341,6 +343,20 @@ class _BoardTool(ABC):
 
     async def _pause(self, device_ref: str) -> Callable[[], None]:
         """The port, given to the fork's own tool: the resume. Busy is said busy."""
+        try:  # held until the pause lands: the paused port then keeps a routine out
+            release = ROUTINES.hold_bus(device_ref)
+        except RoutineRefused:
+            raise self._refused(
+                device_ref,
+                "routine",
+                ToolException(ROUTINE_MOVING_WORDS, code=ToolErrorCode.UNAVAILABLE),
+            ) from None
+        try:
+            return await self._pause_held(device_ref)
+        finally:
+            release()
+
+    async def _pause_held(self, device_ref: str) -> Callable[[], None]:
         pausing = asyncio.ensure_future(
             asyncio.to_thread(
                 self._local.pause_serial,

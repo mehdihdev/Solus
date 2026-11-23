@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     )
 
     app_env: str = "dev"
+    # SOLUSDEV-326 FU-D: a simulated six-servo arm in the local runner's device list. Dev only:
+    # ignored in production and without a local runner. SOLUS_DEV_SIMULATED_ARM=true turns it on.
+    dev_simulated_arm: bool = False
     api_version: str = "0.1.0"
     build_sha: str = "dev"
 
@@ -283,6 +286,10 @@ class Settings(BaseSettings):
     # Run source syncs inline in the request instead of dispatching to ARQ /
     # background tasks. For tests and bare local dev only — prod uses the worker.
     sync_inline: bool = False
+    # SOLUSDEV-326 P7 (Q6): SOL servo-bus writes, guided steps, calibration saves. Off until a
+    # recorded run on real servos is in the repo; even on, registration also needs a local runner
+    # and the hub (not just a local API with a watcher).
+    hardware_bus_writes: bool = False
     # FP-01 LLM escalation (spec Part E). Off by default: the deterministic
     # matcher is fully functional without it. Read by the CALLER (FP-02 wiring)
     # to decide whether to build+pass an escalator — match() never reads this.

@@ -190,6 +190,8 @@ class CardInputs:
     #: card waiting for them here.
     devices: tuple[str, ...] = ()
     open_card: str | None = None
+    #: SOLUSDEV-326 — robots whose routine Solus stopped on this person (`hardware/interrupted.py`).
+    interrupted: tuple[str, ...] = ()
 
 
 async def build_project_card(
@@ -355,6 +357,7 @@ async def card_inputs(
             viewer_id=user_id,
             devices=await _waiting_devices(session, project_id, user_id),
             open_card=await _open_card_text(session, project_id, user_id),
+            interrupted=await _interrupted_robots(session, project_id, user_id),
         )
     except Exception:  # noqa: BLE001 — a card read must never fail the message
         logger.exception("project card inputs failed project=%s", project_id)
@@ -387,6 +390,7 @@ async def project_card_section(
             viewer=inputs.viewer_id,
             devices=inputs.devices,
             open_card=inputs.open_card,
+            interrupted=inputs.interrupted,
         )
     except Exception:  # noqa: BLE001 — a missing card must never fail the turn
         logger.exception("project card failed project=%s", project_id)
@@ -405,6 +409,7 @@ def render_card(
     viewer: UUID | None = None,
     devices: Sequence[str] = (),
     open_card: str | None = None,
+    interrupted: Sequence[str] = (),
 ) -> str:
     """Lines of DATA, at most CARD_MAX_TOKENS, every string redacted and capped. Over it, `.solus`
     subsection detail goes first, then source capabilities, then every robot and every source but
@@ -426,7 +431,7 @@ def render_card(
                 _listing("robots", robots, shown),
                 _listing("sources", sources, shown),
                 _solus_line(card, subsections=dropped < 1),
-                *_waiting_lines(devices, open_card),
+                *_waiting_lines(devices, open_card, interrupted),
                 *_machine_lines(machine),
             )
         )
@@ -486,14 +491,30 @@ def _solus_line(card: ProjectCard, *, subsections: bool) -> str:
     return ".solus: " + "; ".join(parts)
 
 
-def _waiting_lines(devices: Sequence[str], open_card: str | None) -> list[str]:
+def _waiting_lines(
+    devices: Sequence[str], open_card: str | None, interrupted: Sequence[str] = ()
+) -> list[str]:
     lines = []
     if devices:
         shown = "; ".join(_capped(device, _DEVICE_CAP) for device in devices)
         lines.append(f"plugged into this person's machine, not added or dismissed: {shown}")
     if open_card is not None:
         lines.append(f"card waiting for this person: {_capped(open_card, _COMMAND_FIELD_CAP)}")
+    if interrupted:
+        shown = ", ".join(_capped(robot, _NAME_CAP) for robot in interrupted)
+        lines.append(f"stopped mid-routine, motors still holding torque on: {shown}")
     return lines
+
+
+async def _interrupted_robots(
+    session: AsyncSession, project_id: UUID, user_id: UUID
+) -> tuple[str, ...]:
+    """Names of the robots `user_id` has an undismissed interrupted-routine notice for here."""
+    from solus_api.agent.cards import single_line
+    from solus_api.hardware.interrupted import list_interrupted
+
+    notices = await list_interrupted(session, project_id, user_id)
+    return tuple(single_line(n["robot_name"], _NAME_CAP) for n in notices[:_MAX_WAITING])
 
 
 async def _waiting_devices(

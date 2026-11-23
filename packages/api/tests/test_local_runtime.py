@@ -326,7 +326,9 @@ async def test_a_busy_device_refuses_the_session_with_409_device_busy(
     assert response.status_code == 409, response.text
     error = response.json()["error"]
     assert error["code"] == "device_busy"
-    assert error["details"] == [{"device_ref": "usb:5B42134331", "holder": "session"}]
+    assert error["details"] == [
+        {"device_ref": "usb:5B42134331", "holder": "session", "program": None}
+    ]
     assert app.state.bench_sessions.list(uuid.UUID(project)) == []
 
 

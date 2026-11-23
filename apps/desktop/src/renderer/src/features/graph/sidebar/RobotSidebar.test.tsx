@@ -303,7 +303,14 @@ it('says who set the calibration, and Recalibrate asks SOL in a turn that confir
       schema_version: 1,
       robot_entity_id: robot.id,
       parts: {
-        imu: { lifecycle: 'planned', calibration: { mode: 'degrees', values: {}, owner: 'solus' } },
+        imu: {
+          lifecycle: 'planned',
+          calibration: {
+            mode: 'degrees',
+            values: { range_min: 0, range_max: 4095 },
+            owner: 'solus'
+          }
+        },
         motor: { lifecycle: 'planned' }
       },
       provenance: {
@@ -341,7 +348,12 @@ it('says Saved alone when no record says who calibrated, and nothing when no par
     config: {
       schema_version: 1,
       robot_entity_id: robot.id,
-      parts: { imu: { lifecycle: 'planned', calibration: { owner: 'repo' } } }
+      parts: {
+        imu: {
+          lifecycle: 'planned',
+          calibration: { owner: 'repo', values: { range_min: 0, range_max: 4095 } }
+        }
+      }
     }
   })
   const view = render(<Harness />)

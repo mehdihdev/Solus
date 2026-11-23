@@ -407,7 +407,7 @@ async def test_no_source_returns_none(db: AsyncSession) -> None:
     junk = PartLimits.model_construct(
         values={"current_a": float("nan"), "temp_c": True, "stall_current_a": float("inf")}
     )
-    config = PartConfig(limits=junk)
+    config = PartConfig.model_construct(limits=junk)  # as if stored before the write rule
     assert await _build(db, "current", config=config) is None
     assert await _build(db, "temperature", config=config) is None
     # a reversed pair is a mistake, not a band

@@ -40,6 +40,14 @@ BOARD_TABLE: Final[dict[tuple[int, int], Board]] = {
     (0x303A, 0x1001): Board("Espressif ESP32-S3 native USB", BoardClass.MCU_BOARD, "an ESP32"),
     (0x239A, 0x80F4): Board("Adafruit Feather RP2040", BoardClass.MCU_BOARD),
     (0x2E8A, 0x0005): Board("Raspberry Pi Pico (RP2040, MicroPython)", BoardClass.MCU_BOARD),
+    # Vendor facts (SOLUSDEV-326 P9): ST's USB vendor id is 0x0483; 0x5740 is its virtual COM
+    # port (CDC) product id and 0xDF11 its DFU bootloader. Either says "an STM32", never which.
+    (0x0483, 0x5740): Board(
+        "STMicroelectronics STM32 native USB (CDC)", BoardClass.MCU_BOARD, "an STM32"
+    ),
+    (0x0483, 0xDF11): Board(
+        "STMicroelectronics STM32 DFU bootloader", BoardClass.MCU_BOARD, "an STM32"
+    ),
     # USB-UART bridges — the chip is known; the MCU behind it is NOT
     (0x1A86, 0x55D3): Board("WCH CH343/CH9102 USB-serial bridge", BoardClass.USB_BRIDGE),
     # Common on Arduino-compatible boards, but this bridge cannot establish the board model.

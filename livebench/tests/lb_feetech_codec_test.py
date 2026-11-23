@@ -6,15 +6,22 @@ Feetech test drives: silent until asked, answers per servo id, behind the `Chann
 """
 
 import re
+import threading
+import time
 from pathlib import Path
 
+import pytest
 from livebench.hardware.channel import Frame, as_bus_port
 from livebench.plugins.feetech.feetech_codec import FeetechBus, FeetechCodec, FeetechServo
 from livebench.plugins.feetech.feetech_definitions import (
+    BUS_TIMEOUT_S,
     CONTROL_TABLE_BY_PROTOCOL,
+    EEPROM_REGISTERS,
     FEETECH_BAUDS,
     FEETECH_MODELS,
     FEETECH_RESOLUTION,
+    HOMING_OFFSET_MAX,
+    PRESENT_POSITION_SIGN_BIT,
     STS_CONTROL_TABLE,
 )
 from solus_api.hardware.config import TransportBinding, TransportKind
@@ -257,3 +264,111 @@ def test_vendor_strings_live_only_under_plugins_and_definitions() -> None:
         if not {"plugins", "definitions"} & set(path.parts) and vendor.search(path.read_text())
     )
     assert offenders == []
+
+
+# ── P7-T2: reply classes, checked writes, sign handling, the bus lock ─────────────
+
+_OK = bytes.fromhex("ffff010200fc")
+
+
+def test_classify_reply_names_clean_flagged_garbled_and_silent() -> None:
+    classify = FeetechCodec.classify_reply
+    assert classify(_OK, servo_id=1) == ("clean", b"")
+    assert classify(bytes.fromhex("ffff0104040008ee"), servo_id=1) == (
+        "error_flagged",
+        bytes([0x00, 0x08]),
+    )
+    assert classify(bytes.fromhex("ffff010200fb"), servo_id=1) == ("garbled", None)  # checksum
+    assert classify(bytes.fromhex("ffff0105"), servo_id=1) == ("garbled", None)  # truncated
+    assert classify(b"", servo_id=1) == ("silent", None)
+    assert classify(bytes.fromhex("ffff020200fb"), servo_id=1) == ("silent", None)  # another id
+    assert classify(b"\x01\x02\x03", servo_id=1) == ("silent", None)
+
+
+def test_classify_prefers_a_clean_reply_after_a_garbled_header() -> None:
+    data = bytes.fromhex("ffff0105") + _OK
+    assert FeetechCodec.classify_reply(data, servo_id=1) == ("clean", b"")
+
+
+def test_encode_offset_is_sign_magnitude_to_2047() -> None:
+    assert FeetechCodec.encode_offset(-1934) == 0x800 | 1934 == 3982
+    assert FeetechCodec.encode_offset(2047) == 2047
+    assert FeetechCodec.encode_offset(-2047) == 0x800 | 2047
+    assert FeetechCodec.encode_offset(0) == 0
+    for bad in (2048, -2048):
+        with pytest.raises(ValueError, match="2047"):
+            FeetechCodec.encode_offset(bad)
+    assert FeetechCodec.homing_offset(FeetechCodec.encode_offset(-1934)) == -1934
+
+
+def test_decode_position_bit_15_on_protocol_0_only() -> None:
+    assert codec.decode_position(0x8000 | 5) == -5 and codec.decode_position(4095) == 4095
+    assert FeetechCodec(protocol_version=1).decode_position(0x8005) == 0x8005
+
+
+def test_read_register_returns_a_negative_present_position() -> None:
+    channel = FeetechFakeChannel({1: 0x8000 | 12})
+    assert FeetechBus(as_bus_port(channel)).read_register(1, "Present_Position") == -12
+
+
+def test_write_register_reports_the_reply_class_and_refuses_bad_values() -> None:
+    class Acker(FeetechFakeChannel):
+        def send(self, frame: Frame) -> None:
+            super().send(frame)
+            if frame.payload[4] == 0x03 and frame.payload[2] in self.positions:
+                self._pending += _feetech_status(frame.payload[2], b"")
+
+    bus = FeetechBus(as_bus_port(Acker({1: 0})))
+    assert bus.write_register(1, "Lock", 0) == "clean"
+    assert bus.write_register(2, "Lock", 0) == "silent"  # silence is not failure
+    with pytest.raises(ValueError, match="254"):
+        bus.write_register(254, "Lock", 0)
+    with pytest.raises(ValueError, match="cannot hold"):
+        bus.write_register(1, "Lock", 256)
+    with pytest.raises(ValueError, match="cannot hold"):
+        bus.write_register(1, "Lock", -1)
+    assert bus.write_register(1, "Homing_Offset", 0x0F8E) == "clean"  # 16-bit raw fits
+
+
+def test_read_window_returns_every_byte_of_a_two_reply_window() -> None:
+    bus = FeetechBus(as_bus_port(FeetechFakeChannel({1: 2048})))
+    assert bus.read_window(1, "Present_Position", 2) == bytes.fromhex("ffff0104000008f2")
+    assert bus.read_window(2, "Present_Position", 2) == b""
+
+
+def test_the_bus_lock_serialises_two_threads() -> None:
+    inside: list[int] = []
+    overlap: list[bool] = []
+
+    class Slow:
+        def write(self, data: bytes) -> int:
+            inside.append(1)
+            overlap.append(len(inside) > 1)
+            time.sleep(0.02)
+            inside.pop()
+            return len(data)
+
+        def read(self, size: int) -> bytes:
+            return b""
+
+        def reset_input_buffer(self) -> None: ...
+
+        def close(self) -> None: ...
+
+    bus = FeetechBus(Slow())
+    threads = [threading.Thread(target=bus.ping, args=(i,)) for i in (1, 2, 3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert overlap == [False, False, False]
+
+
+def test_vendor_baud_table_and_scs_table() -> None:
+    assert FEETECH_BAUDS[5:] == (76_800, 57_600, 38_400)
+    assert CONTROL_TABLE_BY_PROTOCOL[1] is not STS_CONTROL_TABLE
+    assert "Homing_Offset" not in CONTROL_TABLE_BY_PROTOCOL[1]
+    assert CONTROL_TABLE_BY_PROTOCOL[1]["Lock"].address == 48
+    assert STS_CONTROL_TABLE["Lock"].address == 55
+    assert EEPROM_REGISTERS == frozenset(range(5, 40))
+    assert (PRESENT_POSITION_SIGN_BIT, HOMING_OFFSET_MAX, BUS_TIMEOUT_S) == (15, 2047, 0.05)

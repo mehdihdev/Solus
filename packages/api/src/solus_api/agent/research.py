@@ -46,6 +46,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from solus_api.agent.modes import DispatchFn
 from solus_api.agent.stream import RESEARCH_QUESTION_CAP, RESEARCH_TITLE_CAP, AgentEvent
 from solus_api.agent.tools import ToolCall, ToolDescriptor, ToolError, ToolErrorCode, ToolResult
+from solus_api.agent.tools.hardware_bus_names import GUIDED_STEP, ROUTINE_RUNNING
 from solus_api.agent.tools.tool import ToolException
 from solus_api.agent.tools.untrusted import REDACTED, redact_text
 from solus_api.agent.turn_scope import PART_TOKEN, name_tokens
@@ -73,7 +74,8 @@ logger = logging.getLogger("solus.agent.research")
 #: registered (dispatch needs them, `GET /sol/tools` lists them) but are never offered to the
 #: model (`model_visible`) and a model-proposed call to one is refused (`withhold_server_driven`).
 TOOL_NAME: Final = "research"
-SERVER_DRIVEN_TOOLS: Final = frozenset({TOOL_NAME})
+# The model never sees or calls the guided-step or routine-running tools: Solus parks those itself.
+SERVER_DRIVEN_TOOLS: Final = frozenset({TOOL_NAME, GUIDED_STEP, ROUTINE_RUNNING})
 
 #: The two vendored Brave tools this loop drives, by their REMOTE names
 #: (`integrations/mcp/brave/allowlist.yaml`). `call_tool` is injected, so the

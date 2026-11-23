@@ -131,3 +131,31 @@ def test_channel_module_names_no_vendor() -> None:
 
     source = Path(module.__file__).read_text().lower()
     assert re.search(r"\b(feetech|dynamixel|lerobot|sts3215|px4|odrive|mavlink)\b", source) is None
+
+
+def test_wrap_replaces_an_opener_with_one_built_from_the_previous_and_undoes_it() -> None:
+    registry = TransportRegistry()
+    registry.register(TransportKind.USB_SERIAL, lambda b, p: _LoopbackChannel(b))
+    seen: list[str] = []
+
+    def around(previous: Any) -> Any:
+        def opener(binding: TransportBinding, params: Mapping[str, Any]) -> Any:
+            seen.append(binding.binding)
+            return previous(binding, params)
+
+        return opener
+
+    undo = registry.wrap(TransportKind.USB_SERIAL, around)
+    assert isinstance(registry.open(_binding("A"), {}), _LoopbackChannel) and seen == ["A"]
+    assert registry.kinds() == [TransportKind.USB_SERIAL]
+
+    undo()
+    registry.open(_binding("B"), {})
+    assert seen == ["A"]  # the original is back
+    undo()  # idempotent: a second undo changes nothing
+    assert isinstance(registry.open(_binding("C"), {}), _LoopbackChannel)
+
+
+def test_wrap_refuses_a_transport_nothing_registered() -> None:
+    with pytest.raises(ValueError, match="not registered"):
+        TransportRegistry().wrap(TransportKind.BLE, lambda previous: previous)

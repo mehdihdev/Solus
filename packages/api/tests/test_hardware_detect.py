@@ -309,7 +309,7 @@ async def test_propose_for_a_busy_device_is_409_device_busy_never_a_silent_propo
     assert resp.status_code == 409, resp.text
     error = resp.json()["error"]
     assert error["code"] == "device_busy"
-    assert error["details"] == [{"device_ref": DEVICE_REF, "holder": "session"}]
+    assert error["details"] == [{"device_ref": DEVICE_REF, "holder": "session", "program": None}]
     await me(client, bob_headers)  # another team never reaches the device, busy or not
     assert (await client.post(url, headers=bob_headers, json={})).status_code == 404
 

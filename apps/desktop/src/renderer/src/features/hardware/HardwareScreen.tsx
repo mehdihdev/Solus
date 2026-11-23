@@ -13,6 +13,7 @@ import type { CardHandlers } from './cardDecision'
 import { CardSlot, type CardSlotHandle } from './CardSlot'
 import { isOffer, useDeviceStore } from './deviceStore'
 import { DoneSoFar } from './DoneSoFar'
+import { InterruptedLine } from './InterruptedLine'
 import { PartsList } from './PartsList'
 import { usePlugInNotice } from './usePlugInNotice'
 
@@ -116,6 +117,7 @@ function HardwarePage({ projectId }: { projectId: string }): React.JSX.Element {
     <div className="hw-page" style={COLUMN}>
       <div style={MAIN}>
         <Header onAddHardware={addHardware} />
+        <InterruptedLine projectId={projectId} />
         <div style={{ marginTop: 20 }}>
           <CardSlot
             ref={slot}

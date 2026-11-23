@@ -24,14 +24,16 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import ColumnElement, func, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from solus_api.agent.command_gate import COMMAND_TOOLS, event_program
+from solus_api.agent.tools.hardware_bus_names import GUIDED_STEP, ROUTINE_RUNNING, STOP_LABEL
 from solus_api.core.errors import APIError
+from solus_api.hardware.routines import END_REASONS
 from solus_api.models import (
     ConfirmationStatus,
     Conversation,
@@ -75,6 +77,20 @@ def resume_prompt(ticket: ResumeTicket) -> str:
     Only sanitised, Solus-derived fields go in; command output stays in the fenced
     tool history. A card's turn (SOLUSDEV-326) names only its tool and confirmation: the
     card's title is built from model-proposed args and stays in that fenced history too."""
+    if ticket.tool == GUIDED_STEP:
+        return (
+            f"[Solus] The person's guided steps ended: they {ticket.outcome} on the {ticket.tool} "
+            f"card (confirmation {ticket.confirmation_id}). What happened is the newest tool turn "
+            "in the history, the one marked with that confirmation. Continue the task from "
+            "there: take the next step it needs, or say briefly that it is done."
+        )
+    if ticket.tool == ROUTINE_RUNNING:
+        return (
+            f"[Solus] The person's motion routine ended ({ticket.outcome}) on the {ticket.tool} "
+            f"card (confirmation {ticket.confirmation_id}). What happened is the newest tool turn "
+            "in the history, the one marked with that confirmation. Continue the task from there: "
+            "take the next step it needs, or say briefly that it is done."
+        )
     if ticket.card:
         return (
             f"[Solus] The person {ticket.outcome} the {ticket.tool} card (confirmation "
@@ -216,6 +232,16 @@ async def check_resume(
         raise APIError(422, "validation_error", "This action's outcome is not recorded yet.")
     if decision.attrs.get("resumed") is True:
         raise APIError(409, "already_resumed", "This action already continued the turn.")
+    step_outcome = _step_outcome(row, decision.attrs) if row.tool == GUIDED_STEP else None
+    if row.tool == GUIDED_STEP and step_outcome is None:
+        raise APIError(422, "validation_error", "This step did not end its guided steps.")
+    routine_end = (
+        await _routine_end(session, conversation_id, project_id, confirmation_id)
+        if row.tool == ROUTINE_RUNNING
+        else None
+    )
+    if row.tool == ROUTINE_RUNNING and routine_end is None:
+        raise APIError(422, "validation_error", "This routine has not ended yet.")
     chain = await _chain_length(session, conversation_id, project_id)
     if chain >= (MAX_CARD_RESUMES if card else MAX_CONSECUTIVE_RESUMES):
         raise APIError(
@@ -228,12 +254,52 @@ async def check_resume(
         program=event_program(row.args.get("argv") if isinstance(row.args, dict) else None)
         or "other",
         outcome=(
-            _CARD_DECISIONS.get(row.status, "answered")
+            routine_end
+            if routine_end is not None
+            else step_outcome
+            if step_outcome is not None
+            else _CARD_DECISIONS.get(row.status, "answered")
             if card
             else decision_outcome(decision.attrs.get("result"), row.status)
         ),
         card=card,
     )
+
+
+async def _routine_end(
+    session: AsyncSession,
+    conversation_id: uuid.UUID,
+    project_id: uuid.UUID,
+    confirmation_id: uuid.UUID,
+) -> str | None:
+    """The reason a routine ended, from its Solus-written end turn (`attrs.routine_end`); None
+    while it moves. Only the closed reason vocabulary ever reaches a prompt."""
+    reason = await session.scalar(
+        select(ConversationTurn.attrs["routine_end"].astext).where(
+            *_decision_turn(conversation_id, project_id, confirmation_id),
+            ConversationTurn.attrs.has_key("routine_end"),
+        )
+    )
+    if reason is None:
+        return None
+    return reason if reason in END_REASONS else "ended"
+
+
+def _step_outcome(row: ToolConfirmation, turn: dict[str, Any]) -> str | None:
+    """How a guided step's steps ended, from Solus-recorded fields only; None while they run on
+    (an approved press that wrote and parked the next step). Never any model text."""
+    if row.status is ConfirmationStatus.REJECTED:
+        secondary = row.card.get("secondary") if isinstance(row.card, dict) else None
+        return "stopped them" if secondary == STOP_LABEL else "chose the plan's other button"
+    result = turn.get("result")
+    if isinstance(result, dict):
+        if result.get("ok") is False:
+            return "were refused"
+        value = result.get("value")
+        if isinstance(value, dict) and value.get("ended") is True:
+            return "finished them"
+    # An end no press reports (timeout, restart): Solus wrote the turn itself.
+    return "let them end unseen" if "guided_end" in turn else None
 
 
 def _resumes_as_card(row: ToolConfirmation) -> bool:

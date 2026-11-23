@@ -62,6 +62,8 @@ from uuid import UUID
 
 from solus_api.livebench.sessions import DeviceBusyError, SerialPurpose
 
+from livebench.hardware.port_holder import holding_program
+
 logger = logging.getLogger(__name__)
 
 #: What a listener keeps of the session's stream, newest bytes first: device input is untrusted
@@ -412,7 +414,15 @@ class SerialOwner:
     """Device ref → its one holder, for the whole process. Ports open on worker threads; the lock
     is held only to look and to record, never across an open."""
 
-    def __init__(self, *, plugged_s: Callable[[str], float | None] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        plugged_s: Callable[[str], float | None] | None = None,
+        names_local_programs: bool = True,
+    ) -> None:
+        #: False for ports on another machine (a robot computer's relay): this machine's
+        #: processes say nothing about who holds them, so the busy error never names one.
+        self._names_local_programs = names_local_programs
         self._lock = threading.Lock()
         self._holders: dict[str, HeldPort | _Reservation] = {}
         #: Device ref → the node the owner last cleared HUPCL on.
@@ -428,6 +438,7 @@ class SerialOwner:
         open_port: Callable[[], RawPort],
         *,
         timeout_s: float = DEFAULT_LISTEN_TIMEOUT_S,
+        path: str | None = None,
     ) -> HeldPort | PortListener:
         """The port `claimant` uses: a listener on its own member's session port for an
         interrogation (reads waiting at most `timeout_s`), else the device held (`hold`)."""
@@ -439,19 +450,28 @@ class SerialOwner:
                 and claimant.listens_to(held.claimant)
             ):
                 return held.listen(timeout_s)
-        return self.hold(device_ref, claimant, open_port)
+        return self.hold(device_ref, claimant, open_port, path=path)
 
     def hold(
-        self, device_ref: str, claimant: Claimant, open_port: Callable[[], RawPort]
+        self,
+        device_ref: str,
+        claimant: Claimant,
+        open_port: Callable[[], RawPort],
+        *,
+        path: str | None = None,
     ) -> HeldPort:
-        """Hold the device for `claimant`, opening its port: one holder per device."""
+        """Hold the device for `claimant`, opening its port: one holder per device. `path` is the
+        tty, when known: another program holding it is then named in the busy error."""
         reservation = self._reserve(device_ref, claimant)
         try:
             raw = open_port()
         except BaseException as exc:
             self._release(device_ref, reservation)
             if isinstance(exc, OSError) and exc.errno in _BUSY_ERRNOS:
-                raise DeviceBusyError(device_ref, None) from exc  # another program holds it
+                program = holding_program(path) if path and self._names_local_programs else None
+                raise DeviceBusyError(
+                    device_ref, None, program, another_program=True
+                ) from exc  # another program
             raise
         try:
             node = _clear_hupcl(raw)
@@ -469,6 +489,16 @@ class SerialOwner:
             self._release(device_ref, reservation)
             raise
         return held
+
+    def holder(self, device_ref: str) -> tuple[Claimant, bool] | None:
+        """Who holds `device_ref` and whether it is paused; None when free. Read-only."""
+        with self._lock:
+            held = self._holders.get(device_ref)
+            if held is None:
+                return None
+            if isinstance(held, HeldPort):
+                return held.claimant, held.paused_by is not None
+            return held.claimant, False
 
     def opening_restarts(self, device_ref: str, path: str) -> bool:
         """Whether claiming `device_ref`, whose node is at `path`, would open its port and so

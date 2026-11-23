@@ -26,6 +26,9 @@ const api = vi.hoisted(() => ({
   decideSolConfirmation: vi.fn(),
   useSolChat: vi.fn()
 }))
+vi.mock('./InterruptedLine', () => ({
+  InterruptedLine: ({ projectId }: { projectId: string }) => <p>interrupted for {projectId}</p>
+}))
 vi.mock('./cardsApi', () => ({ fetchOpenCards: vi.fn() }))
 vi.mock('../../lib/api/resources', async (original) => ({
   ...(await original<typeof import('../../lib/api/resources')>()),
@@ -120,6 +123,14 @@ describe('the page', () => {
     expect(screen.getByTestId('card-slot').parentElement?.style.marginTop).toBe('20px')
     expect(screen.getByTestId('done-so-far')).toHaveTextContent('')
     expect(screen.getByRole('heading', { level: 2, name: /Robot parts/ })).toBeInTheDocument()
+  })
+
+  it('shows the interrupted-routine line for its project, above the slot', async () => {
+    await mount()
+    const line = screen.getByText(/^interrupted for /)
+    expect(line.compareDocumentPosition(screen.getByTestId('card-slot'))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    )
   })
 
   it('mounts no SOL panel of its own: SOL is the shell’s sidebar, and the slot’s chat is the Hardware surface', async () => {

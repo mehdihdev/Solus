@@ -634,6 +634,8 @@ async def get_sol_registry(
         # SOLUSDEV-326 P2-T4: the hardware reads only where this machine's devices are watched —
         # a local runner, and never a production API (the device watcher's own condition).
         hardware_local=local if watcher_wanted(settings.app_env, local) else None,
+        hardware_bus_writes=settings.hardware_bus_writes,
+        routine_host=getattr(request.app.state, "routine_host", None),
     )
 
 

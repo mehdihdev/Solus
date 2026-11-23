@@ -22,7 +22,7 @@ from solus_contracts.hardware_local_state import (
 )
 
 _REF = re.compile(r"source:([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\Z")
-_FORMATS = {".json", ".yaml", ".yml", ".toml", ".py"}
+_FORMATS = {".json", ".yaml", ".yml", ".toml", ".py", ".ino", ".c", ".cc", ".cpp", ".h", ".hpp"}
 MAX_SOURCE_BYTES = 256 * 1024
 #: What one review may read at once (the propose body's `source_refs` bound).
 MAX_SOURCE_REFS = 32
@@ -41,6 +41,8 @@ class VerifiedHardwareSource:
     source_ref: str
     suffix: str
     content: bytes = field(repr=False)
+    #: The file's base name only (never a path: local paths stay on this machine).
+    name: str = ""
 
 
 def _read_regular(path: Path, limit: int) -> bytes:
@@ -147,7 +149,7 @@ class LocalHardwareSources:
             raise LocalSourceError("relink_required") from None
         if hashlib.sha256(content).hexdigest() != source.content_sha256:
             raise LocalSourceError("source_changed")
-        return VerifiedHardwareSource(source_ref, path.suffix.lower(), content)
+        return VerifiedHardwareSource(source_ref, path.suffix.lower(), content, path.name)
 
     def binding_hint(
         self, project_id: uuid.UUID, account_id: uuid.UUID, entry_id: uuid.UUID

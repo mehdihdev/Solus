@@ -15,8 +15,9 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+import threading
 import time
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncGenerator, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import ClassVar, Final, Literal
@@ -33,8 +34,11 @@ from solus_api.hardware.config import (
 )
 
 from livebench.hardware.channel import Channel, as_bus_port
+from livebench.hardware.motion import MOTION_PORTS
+from livebench.plugins.feetech.feetech_bus_ops import FEETECH_BUS_RULES, open_feetech_bus_ops
 from livebench.plugins.feetech.feetech_codec import FeetechBus, FeetechCodec
 from livebench.plugins.feetech.feetech_definitions import (
+    BUS_TIMEOUT_S,
     DEFAULT_BAUD,
     DEFAULT_CANDIDATE_IDS,
     DEFAULT_RESOLUTION,
@@ -45,6 +49,7 @@ from livebench.plugins.feetech.feetech_definitions import (
     LOAD_PERCENT_PER_UNIT,
     MAX_SERVO_ID,
 )
+from livebench.plugins.feetech.feetech_motion import FeetechMotionOps
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +109,23 @@ class _FeetechJoint:
             return fraction * 100.0, unit
         return float(ticks), _TICK_UNIT
 
+    def tick_pair(self) -> tuple[float, float] | None:
+        """(zero_tick, ticks_per_unit) with ticks = zero_tick + value * ticks_per_unit, the exact
+        inverse of `position` (it is affine in every calibrated mode); None for a raw joint,
+        which a routine refuses."""
+        if self.mode is CalibrationMode.DEGREES:
+            if self.span is not None:
+                return (self.span[0] + self.span[1]) / 2, (self.resolution - 1) / 360.0
+            return float(self.center), self.resolution / 360.0
+        if self.span is None:
+            return None
+        low, high = self.span
+        if self.mode is CalibrationMode.RANGE_0_100:
+            return low, (high - low) / 100.0
+        if self.mode is CalibrationMode.RANGE_M100_100:
+            return (low + high) / 2, (high - low) / 200.0
+        return None
+
 
 def _span(part: PartConfig | None) -> tuple[float, float] | None:
     values = part.calibration.values if part is not None and part.calibration else {}
@@ -155,6 +177,11 @@ class FeetechPacketSource:
         self._period = 1.0 / poll_hz
         self._seq = seq
         self._closed = False
+        #: One lock around each sweep and each motion call: writes land between sweeps.
+        self._lock = threading.Lock()
+        self._last: tuple[float, dict[int, int]] = (0.0, {})
+        self._token: int | None = None
+        self.motion_ops = FeetechMotionOps(bus, self._lock, self._joints, lambda: self._last)
 
     def _health(self, joint: _FeetechJoint) -> dict[str, tuple[float, str]]:
         out: dict[str, tuple[float, str]] = {}
@@ -173,16 +200,28 @@ class FeetechPacketSource:
     def _sweep(self, with_health: bool) -> dict[str, tuple[float, str]]:
         """One sequential pass over the bus (worker thread — every read blocks)."""
         readings: dict[str, tuple[float, str]] = {}
-        for joint in self._joints:
-            ticks = self._bus.read_register(joint.servo_id, "Present_Position")
-            if ticks is None:
-                continue  # one silent/garbled servo costs one sample, not the sweep
-            readings[f"{joint.prefix}.position"] = joint.position(ticks)
-            if with_health:
-                readings.update(self._health(joint))
+        seen: dict[int, int] = {}
+        with self._lock:
+            for joint in self._joints:
+                ticks = self._bus.read_register(joint.servo_id, "Present_Position")
+                if ticks is None:
+                    continue  # one silent/garbled servo costs one sample, not the sweep
+                seen[joint.servo_id] = ticks
+                readings[f"{joint.prefix}.position"] = joint.position(ticks)
+                if with_health:
+                    readings.update(self._health(joint))
+            self._last = (time.monotonic(), seen)
         return readings
 
-    async def __aiter__(self) -> AsyncIterator[TelemetryPacket]:
+    async def __aiter__(self) -> AsyncGenerator[TelemetryPacket, None]:
+        self._token = MOTION_PORTS.register(self._device_id, self.motion_ops)
+        try:
+            async for packet in self._poll():
+                yield packet
+        finally:  # the link ended, the source closed or the consumer went away
+            self._unregister()
+
+    async def _poll(self) -> AsyncGenerator[TelemetryPacket, None]:
         for sweep in itertools.count():
             if self._closed:
                 return
@@ -201,8 +240,14 @@ class FeetechPacketSource:
                 )
             await asyncio.sleep(max(0.0, self._period - (time.monotonic() - started)))
 
+    def _unregister(self) -> None:
+        if self._token is not None:
+            MOTION_PORTS.unregister(self._token)
+        self.motion_ops.close()
+
     async def aclose(self) -> None:
         self._closed = True  # bookkeeping before the close unblocks the sweep
+        self._unregister()
         try:
             self._bus.close()
         except OSError:  # pragma: no cover - best-effort
@@ -215,6 +260,11 @@ class FeetechStsDriver:
     display_name: ClassVar[str] = "Feetech STS/SCS servo bus"
     transports: ClassVar[frozenset[TransportKind]] = frozenset({TransportKind.USB_SERIAL})
     params_model: ClassVar[type[BaseModel]] = FeetechParams
+    bus_ops = staticmethod(open_feetech_bus_ops)
+    bus_rules = FEETECH_BUS_RULES
+    bus_timeout_s = BUS_TIMEOUT_S
+    #: Marker read with getattr (like `bus_ops`): a live session of this driver can be moved.
+    motion = True
 
     def __init__(self) -> None:
         #: Per-device monotonic `seq` (packet.py contract): survives reconnect incarnations.
@@ -270,6 +320,26 @@ class FeetechStsDriver:
             roles[f"{joint.prefix}.load"] = "diagnostic"
             roles[f"{joint.prefix}.temperature"] = "diagnostic"
         return roles
+
+    def tick_pairs(self, config: HardwareConfig) -> dict[str, tuple[int, float, float]]:
+        """part entity id -> (servo_id, zero_tick, ticks_per_unit) for each calibrated joint on
+        the bus map; raw (uncalibrated) joints are left out, which a routine refuses."""
+        params = FeetechParams.model_validate(
+            {
+                key: value
+                for key, value in (config.protocol.params if config.protocol else {}).items()
+                if key in FeetechParams.model_fields
+            }
+        )
+        pairs: dict[str, tuple[int, float, float]] = {}
+        for entry in config.bus_map:
+            if entry.protocol != self.driver_id or entry.part_entity_id is None:
+                continue
+            joint = _joint(_servo_id(entry), entry, self._part(config, entry), params)
+            pair = joint.tick_pair()
+            if pair is not None:
+                pairs[str(entry.part_entity_id)] = (joint.servo_id, *pair)
+        return pairs
 
     @staticmethod
     def _part(config: HardwareConfig, entry: BusMapEntry | None) -> PartConfig | None:

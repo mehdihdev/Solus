@@ -19,6 +19,7 @@ for (or crash on) `import mujoco`.
 
 import asyncio
 import dataclasses
+import hashlib
 import importlib.util
 import logging
 import os
@@ -47,6 +48,7 @@ from solus_api.livebench.sessions import (
     SerialPurpose,
 )
 
+from livebench.hardware.cameras import CameraDevice, enumerate_cameras
 from livebench.recognition.passive import (
     PORT_BINDING_PREFIX,
     PortIdentity,
@@ -57,6 +59,7 @@ from livebench.sim.gazebo_family import family_on_disk
 from livebench.telemetry.stream_live import PacketStreamLiveConnection
 
 if TYPE_CHECKING:
+    from livebench.hardware.bus_ops import BusHandle
     from livebench.hardware.connection import RobotConnection
     from livebench.hardware.registries import Registries
     from livebench.hardware.replay import Recording
@@ -78,6 +81,10 @@ __all__ = [
     "hosts",
     "propose_device",
     "pause_serial",
+    "open_bus",
+    "bus_rules",
+    "parse_repo_configs",
+    "list_cameras",
 ]
 
 logger = logging.getLogger(__name__)
@@ -687,6 +694,135 @@ def _repo_configs(
         except ValueError as exc:
             logger.info("inspection left out source %.80s: %s", source.get("source_ref"), exc)
     return sorted(configs, key=lambda config: (config.source, config.config_id))
+
+
+def open_bus(
+    device_ref: str, driver_id: str, params: Mapping[str, Any], **kwargs: Any
+) -> "BusHandle":
+    """One servo bus held for a guided step (SOLUSDEV-326 P7); see `hardware.bus_hold.open_bus`."""
+    from livebench.hardware.bus_hold import open_bus as open_held
+
+    return open_held(device_ref, driver_id, params, **kwargs)
+
+
+def bus_rules(driver_id: str, **kwargs: Any) -> dict[str, dict[str, object]]:
+    """A driver's static write rules, with no port opened."""
+    from livebench.hardware.bus_hold import bus_rules as rules_of
+
+    return rules_of(driver_id, **kwargs)
+
+
+def plan_routine(
+    request: Mapping[str, Any],
+    joints: list[dict[str, Any]],
+    from_sim: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Plan a motion routine (pure, no port): `{plan, summary, rows}` or `{refusal}`."""
+    from livebench.hardware.motion_plan import RoutineRefusal, plan_motion_routine
+    from livebench.recognition.active import propose_motion
+
+    planned = plan_motion_routine(request, joints, from_sim)
+    if isinstance(planned, RoutineRefusal):
+        return {"refusal": planned.words}
+    card = propose_motion(planned.plan)
+    return {
+        "plan": planned.to_wire(),
+        "summary": card.summary,
+        "rows": [row.model_dump() for row in card.preview],
+    }
+
+
+def live_ticks(device_ref: str, *, project_id: UUID, user_id: UUID) -> dict[int, int] | None:
+    """Blocking: servo id -> ticks from the caller's own live session's latest sweep, or None when
+    that sweep is older than the routine gap. Raises BusRefused when the caller has no unpaused
+    session on the device. Opens no port."""
+    import time
+
+    from livebench.hardware import motion as motion_seam
+    from livebench.recognition.active import GAP_S
+
+    stamp, ticks = motion_seam.MOTION_PORTS.port_for(device_ref, project_id, user_id).present()
+    return None if time.monotonic() - stamp > GAP_S else dict(ticks)
+
+
+def tick_pairs(driver_id: str, config: Any) -> dict[str, tuple[int, float, float]]:
+    """part entity id -> (servo id, zero tick, ticks per unit) of each calibrated joint, from the
+    driver (the only place the unit-to-tick conversion lives); `{}` for a driver without one."""
+    from livebench.hardware.registries import default_registries
+
+    found = getattr(default_registries().drivers.get(driver_id), "tick_pairs", None)
+    return {} if found is None else dict(found(config))
+
+
+def start_routine(
+    device_ref: str, plan_wire: Mapping[str, Any], *, project_id: UUID, user_id: UUID
+) -> Any:
+    """Start a planned routine on the caller's own live session port; returns the running handle.
+
+    The handle has `status()`, `stop(reason)`, `join(timeout)` and `outcome` (set when it ends).
+    Raises ValueError for a malformed plan or one the driver cannot convert to ticks, and
+    BusRefused when the caller has no unpaused session on the device. Opens no port.
+    """
+    from livebench.hardware import motion as motion_seam
+    from livebench.hardware.motion_plan import PlannedRoutine
+    from livebench.hardware.motion_runner import RoutineRunner
+
+    planned = PlannedRoutine.from_wire(plan_wire)
+    for joint in planned.plan.joints:
+        planned.to_ticks(joint.part_id, 0.0)  # ValueError when the conversion is missing
+    ops = motion_seam.MOTION_PORTS.port_for(device_ref, project_id, user_id)
+    runner = RoutineRunner(ops, planned)
+    runner.start()
+    return runner
+
+
+def parse_repo_configs(repo_sources: list[dict[str, Any]], *, member: str) -> list[dict[str, Any]]:
+    """Every config the repo parsers read from the sources, with no port opened."""
+    from livebench.hardware.bus_hold import parse_repo_configs as parse
+
+    return parse(repo_sources, member=member)
+
+
+def _calibration_codec(parser_id: str) -> Any:
+    from livebench.hardware import registries as hardware_registries
+
+    parsers = hardware_registries.default_registries().repo_parsers
+    try:
+        return getattr(parsers.get(parser_id), "calibration_file", None)
+    except KeyError:
+        return None
+
+
+def list_cameras(sys_root: Path = Path("/sys")) -> list[CameraDevice]:
+    """USB cameras on this computer, from sysfs only (no camera node is opened)."""
+    return enumerate_cameras(sys_root)
+
+
+def compose_calibration_file(
+    parser_id: str,
+    params: Mapping[str, Any],
+    motors: list[Mapping[str, Any]],
+    values: Mapping[int, Mapping[str, Any]],
+    robot_name: str,
+) -> dict[str, str] | None:
+    """The calibration file a repo parser's tool reads, as {path, content, sha256}; None when the
+    parser has no codec. `motors`: {name, id} in declaration order; `values`: keyed by servo id."""
+    codec = _calibration_codec(parser_id)
+    if codec is None:
+        return None
+    path: str = codec.path_for(params, robot_name)  # the plugin reads its own params
+    content: str = codec.compose(values, [(str(m["name"]), int(m["id"])) for m in motors])
+    return {
+        "path": path,
+        "content": content,
+        "sha256": hashlib.sha256(content.encode()).hexdigest(),
+    }
+
+
+def parse_calibration_file(parser_id: str, text: str) -> dict[str, Any] | None:
+    """A calibration file's motors, {motors: {name: entry}}; None when the parser has no codec."""
+    codec = _calibration_codec(parser_id)
+    return None if codec is None else {"motors": codec.parse(text)}
 
 
 async def open_robot(

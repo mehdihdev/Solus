@@ -9,13 +9,16 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel
 
 from solus_api.agent.cards import single_line
 from solus_api.deps import ProjectCtx, SessionDep
 from solus_api.graph.read_scope import resolve_scope
+from solus_api.hardware.boards import BoardService, present_device_refs
 from solus_api.hardware.expected_parts import MAX_ROWS, MAX_SOURCES, Expected, expected_parts
+from solus_api.hardware.interrupted import clear_interrupted, list_interrupted
+from solus_api.livebench.bench_router import get_bench_local
 from solus_api.models import GraphEntity
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/hardware")
@@ -80,3 +83,92 @@ async def list_expected(ctx: ProjectCtx, session: SessionDep) -> dict[str, Any]:
             more=max(0, len(rows) - MAX_ROWS),
         ).model_dump(mode="json")
     }
+
+
+class BoardHead(BaseModel):
+    part_id: uuid.UUID
+    name: str
+    source: str
+    components: int
+    nets: int
+
+
+class PinRowOut(BaseModel):
+    pins: list[str]
+    net: str
+    goes_to: list[dict[str, str]]
+
+
+class ExpectedRoleOut(BaseModel):
+    role: str
+    components: list[str]
+
+
+class DesignLimitOut(BaseModel):
+    quantity: str
+    value: float
+    unit: str
+    source: str
+
+
+class FirmwareCheckOut(BaseModel):
+    checked_at: str | None
+    checked: int | None
+    mismatches: list[dict[str, Any]]
+    unknown: int | None
+
+
+class BoardPanel(BaseModel):
+    """B4's data; a section with no data is null and not drawn."""
+
+    board: BoardHead
+    why: str | None
+    pins: list[PinRowOut] | None
+    expected: list[ExpectedRoleOut] | None
+    limits: list[DesignLimitOut] | None
+    firmware_check: FirmwareCheckOut | None
+    #: `state` (not_seen, connected or last_seen) and, once a device is bound, its `device_ref`.
+    hardware: dict[str, str]
+
+
+class BoardPanelEnvelope(BaseModel):
+    data: BoardPanel
+
+
+@router.get("/boards/{part_id}", response_model=BoardPanelEnvelope)
+async def read_board(
+    part_id: uuid.UUID, request: Request, ctx: ProjectCtx, session: SessionDep
+) -> dict[str, Any]:
+    """The Board panel (B4) of one board part the caller may see: its pins, the parts and limits
+    the schematic implies and the last firmware check. 404 `No such board.` otherwise."""
+    scope = await resolve_scope(session, ctx.project.id, ctx.user.id)
+    visible = (scope.entity_predicate(), GraphEntity.deleted_at.is_(None))
+    present = await present_device_refs(get_bench_local(request))
+    boards = BoardService(session, ctx.project.id, ctx.user.id, visible)
+    return {"data": BoardPanel(**await boards.board(part_id, present)).model_dump(mode="json")}
+
+
+class InterruptedRow(BaseModel):
+    robot_id: uuid.UUID
+    robot_name: str
+    at: str
+
+
+class InterruptedEnvelope(BaseModel):
+    data: list[InterruptedRow]
+
+
+@router.get("/interrupted", response_model=InterruptedEnvelope)
+async def read_interrupted(ctx: ProjectCtx, session: SessionDep) -> dict[str, Any]:
+    """Robots whose routine was cut off by an API restart, for the caller only."""
+    return {"data": await list_interrupted(session, ctx.project.id, ctx.user.id)}
+
+
+@router.delete("/interrupted/{robot_id}", status_code=204)
+async def dismiss_interrupted(
+    robot_id: uuid.UUID, ctx: ProjectCtx, session: SessionDep
+) -> Response:
+    """Dismiss the caller's notice for one robot. Repeatable; another person's is untouched."""
+    await clear_interrupted(session, ctx.project.id, ctx.user.id, robot_id)
+    await session.commit()
+    return Response(status_code=204)

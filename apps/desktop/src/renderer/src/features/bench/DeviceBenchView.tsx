@@ -9,6 +9,7 @@ import { getSignalAnomalies } from './signalAnomalies'
 import type { ObserverEventOut } from '../../widgets/livebench/telemetry'
 import { partitionSignals } from './primarySignals'
 import { SignalWidget } from './SignalWidget'
+import { RoutineStop } from './RoutineStop'
 import { retainedDevices } from './retainedSignals'
 import { useBenchRealtimeData } from './BenchRealtime'
 import { getBenchDeviceRecent, type BenchDeviceRecent } from '../../lib/api/resources'
@@ -186,6 +187,8 @@ interface Props {
   onStreamChange?: (live: boolean) => void
   onConfirmBoard?: () => void
   robotCount?: number
+  /** The robots the sessions observe: a running routine's Stop shows in the header (SOLUSDEV-326 P8). */
+  robotIds?: readonly string[]
   /** A signal marker that names a finding opens it (SOLUSDEV-321 P2-T7). */
   onOpenFinding?: (findingId: string) => void
   /** Rendered under LIVE REASONING: the Live Bench mounts its Findings pane here. */
@@ -199,6 +202,7 @@ export function DeviceBenchView({
   onStreamChange,
   onConfirmBoard,
   robotCount,
+  robotIds = [],
   onOpenFinding,
   children
 }: Props): React.JSX.Element {
@@ -236,6 +240,7 @@ export function DeviceBenchView({
       <div className="bench-section-heading">
         <span>{primary.length} SIGNALS · CLICK TO SCOPE · CLICK NAME TO RENAME</span>
         <span>WINDOW 8 S</span>
+        <RoutineStop projectId={projectId} robotIds={robotIds} />
       </div>
       <DeviceChips current={current} />
       <SignalsStatus

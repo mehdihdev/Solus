@@ -125,6 +125,7 @@ export function BenchScreen({
             paused={paused}
             onStreamChange={onStreamChange}
             onConfirmBoard={onAddHardware}
+            robotIds={sessionRobots(sessions)}
           />
         </div>
         <section className="bench-secondary" aria-label="Runs and capture">
@@ -146,6 +147,11 @@ export function BenchScreen({
       </div>
     </BenchRealtimeContext.Provider>
   )
+}
+
+/** The robots this bench's sessions observe (a routine's Stop shows for them). */
+function sessionRobots(sessions: BenchSession[] | null): string[] {
+  return (sessions ?? []).flatMap((s) => (s.robot_entity_id ? [s.robot_entity_id] : []))
 }
 
 /** The right column: live signals, then the Findings pane under LIVE REASONING (SOLUSDEV-321

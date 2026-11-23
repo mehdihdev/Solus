@@ -19,21 +19,26 @@ from dataclasses import dataclass, replace
 from time import monotonic
 from typing import Any, Final
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from solus_api.graph import kinds
+from solus_api.graph.read_scope import resolve_scope
+from solus_api.hardware.board_writes import existing_board
 from solus_api.hardware.detect import (
     ProposalOut,
     bound_repo_config_ids,
     exclude_bound,
     propose_via_local,
 )
+from solus_api.hardware.library import programmable_chip_clause
 from solus_api.hardware.local_sources import (
     MAX_SOURCE_REFS,
     LocalHardwareSources,
     LocalSourceError,
 )
 from solus_api.hardware.ssh_host_devices import RemoteTarget, regate
-from solus_api.models import Project, User
+from solus_api.models import GraphEntity, Project, User
 from solus_api.services.events import emit_event
 
 #: The listen budget (spec decision 6): a passive listen and a ping, never a write.
@@ -46,6 +51,9 @@ INSPECTION_TTL_S: Final = 30 * 60.0
 #: call listens.
 INSPECTION_FRESH_S: Final = 120.0
 EVENT: Final = "hardware.inspected"
+MATCH_EVENT: Final = "hardware.board_matched"
+#: Most chip components read to find the designs of one family.
+MAX_DESIGNS: Final = 50
 
 
 @dataclass(frozen=True)
@@ -60,6 +68,10 @@ class Inspection:
     unasked: bool = False
     #: The robot computer's brain id when its device was heard over SSH (SOLUSDEV-326 P6).
     host: uuid.UUID | None = None
+    #: The one board design this device's USB family matches (Solus-computed, never the model's).
+    board_match: dict[str, str | None] | None = None
+    #: How many designs or identical devices made the family ambiguous (no match then).
+    board_candidates: int = 0
 
 
 class InspectionStore:
@@ -84,6 +96,8 @@ class InspectionStore:
         *,
         unasked: bool = False,
         host: uuid.UUID | None = None,
+        board_match: dict[str, str | None] | None = None,
+        board_candidates: int = 0,
     ) -> Inspection:
         inspection = Inspection(
             str(uuid.uuid4()),
@@ -94,6 +108,8 @@ class InspectionStore:
             self._clock(),
             unasked,
             host,
+            board_match,
+            board_candidates,
         )
         self._entries[inspection.id] = inspection
         while len(self._entries) > self._max_entries:
@@ -247,6 +263,87 @@ async def inspect_device(
     )
 
 
+def _family_token(headline: str) -> str | None:
+    """ "STM32" from the family-level headline "an STM32"; None for any other headline."""
+    article, _, token = headline.partition(" ")
+    return (token or None) if article in ("a", "an") and " " not in token else None
+
+
+async def _designs_of_family(session: AsyncSession, scope: Any, token: str) -> list[GraphEntity]:
+    """The programmable chips of this family the member may read here, by name. The family is
+    filtered in SQL (a bound, escaped ILIKE) before the limit; one more than `MAX_DESIGNS` is
+    read so a full page reads as ambiguous."""
+    family = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    chips = await session.scalars(
+        select(GraphEntity)
+        .where(
+            scope.entity_predicate(),
+            GraphEntity.deleted_at.is_(None),
+            GraphEntity.kind == kinds.COMPONENT,
+            programmable_chip_clause(GraphEntity.attrs),
+            func.split_part(GraphEntity.attrs["libsource"].astext, ":", 1).ilike(
+                f"%{family}%", escape="\\"
+            ),
+        )
+        .order_by(GraphEntity.name, GraphEntity.id)
+        .limit(MAX_DESIGNS + 1)
+    )
+    # SQL is authoritative (ILIKE); casefold on both sides here would still disagree on some
+    # characters (the Kelvin sign), so the rows are trusted as the database matched them.
+    return list(chips)
+
+
+async def _board_part_of(session: AsyncSession, scope: Any, component_id: uuid.UUID) -> str | None:
+    part = await existing_board(
+        session, (scope.entity_predicate(), GraphEntity.deleted_at.is_(None)), component_id
+    )
+    return str(part.id) if part is not None else None
+
+
+async def _same_device_count(local: Any, headline: str) -> int:
+    """Devices plugged into this computer with the same family headline; opens no port."""
+    from solus_api.hardware.detect import detected_devices_wire
+
+    try:
+        raw = await asyncio.to_thread(local.detect_devices)
+        return sum(d.get("headline") == headline for d in detected_devices_wire(raw))
+    except Exception:  # noqa: BLE001 - an unreadable list never stops an inspection
+        return 2  # ambiguous: it cannot be said that exactly one is plugged in
+
+
+async def match_board(
+    session: AsyncSession,
+    local: Any,
+    proposal: ProposalOut,
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    this_computer: bool = True,
+) -> tuple[ProposalOut, dict[str, str | None] | None, int]:
+    """(proposal, board_match, candidates): a family-level USB headline against the member's
+    visible board designs. Exactly one design and one such device is a match, and the headline
+    then says so; otherwise no match, and `candidates` says how many made it ambiguous."""
+    token = _family_token(proposal.headline)
+    if token is None:
+        return proposal, None, 0
+    scope = await resolve_scope(session, project_id, user_id)
+    designs = await _designs_of_family(session, scope, token)
+    if not designs:
+        return proposal, None, 0
+    devices = await _same_device_count(local, proposal.headline) if this_computer else 1
+    candidates = max(len(designs), devices)
+    if candidates > 1:
+        return proposal, None, candidates
+    family = proposal.headline
+    match = {
+        "component_id": str(designs[0].id),
+        "part_id": await _board_part_of(session, scope, designs[0].id),
+        "family": family,
+    }
+    said = f"{family[0].upper()}{family[1:]} board is plugged in, and this design uses one."
+    return proposal.model_copy(update={"headline": said}), match, 1
+
+
 async def record_inspection(
     session: AsyncSession,
     local: Any,
@@ -264,12 +361,22 @@ async def record_inspection(
     bound = await bound_repo_config_ids(session, project_id)
     if remote is not None:  # a record never outlives the gate: the owner gate, again
         await regate(session, project_id, user_id, local, remote)
+    proposal, board_match, candidates = await match_board(
+        session,
+        local,
+        exclude_bound(proposal, bound),
+        project_id,
+        user_id,
+        this_computer=remote is None,
+    )
     inspection = store.put(
         project_id,
         user_id,
-        exclude_bound(proposal, bound),
+        proposal,
         unasked=unasked,
         host=remote.brain_id if remote is not None else None,
+        board_match=board_match,
+        board_candidates=candidates,
     )
     user = await session.get(User, user_id)
     project = await session.get(Project, project_id)
@@ -289,4 +396,13 @@ async def record_inspection(
                 **({"host_id": str(inspection.host)} if inspection.host is not None else {}),
             },
         )
+        if candidates:  # counts only
+            emit_event(
+                session,
+                user=user,
+                event_type=MATCH_EVENT,
+                team_id=project.team_id,
+                project_id=project_id,
+                payload={"candidate_count": candidates, "matched": board_match is not None},
+            )
     return inspection

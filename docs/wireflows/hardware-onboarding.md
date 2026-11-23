@@ -1,6 +1,6 @@
 # Wireflow — the Hardware page (SOLUSDEV-326)
 
-**Last updated:** 2026-11-17 (SOLUSDEV-326: SOL is the shell's sidebar, after the merge of
+**Last updated:** 2026-11-22 (SOLUSDEV-326 P7 closing fact-check: the Step card; 2026-11-17: SOL is the shell's sidebar, after the merge of
 SOLUSDEV-327; the page's own docked panel is removed).
 
 Hardware onboarding happens with SOL, one card at a time, on one page: `features/hardware`
@@ -211,6 +211,134 @@ choice: 0, text: <the new value>}` in that card's conversation; the server expir
 - **Done so far** is a fixed 30 px mono row: "Done so far: " and this visit's receipts joined by
   " · ", or empty (the row stays, so nothing below moves).
 
+### The Step card (SOLUSDEV-326 P7)
+
+Planned 2026-11-21 (SOLUSDEV-326 P7; contract §Cards 8; docs/api/hardware.md, "Servo buses and
+guided steps"). Guided steps start from one approval card, the plan card, and then show one Step
+card at a time.
+
+- **The plan card** is an approval like any other: "Approve: set 6 motor IDs" (or "Approve: turn
+  torque off and calibrate"), Approve / Cancel. "more" shows every step and every write in it. It
+  files no receipt: the last step carries the operation's.
+- **The Step card.** Kicker "YOUR STEP", the `--sw` edge. The title and the body come from the
+  plan (SOL's `say`). On a write step the body adds a Solus line naming the write and its physical
+  effect ("Writes ID 6 to this motor's memory."; "Turns torque off on 6 motors: the arm goes limp
+  and can fall; hold it."), and the primary is Solus's own label ("Set it to ID 6", "Turn torque
+  off"). On another step the primary is the plan's. The secondary is "Stop", or the plan's other
+  choice on a step that does not write (for example "Use a LeRobot file instead"). Both decide the
+  card: the primary approves, the secondary rejects.
+- **The status line and progress.** While a Step card shows, the slot reads
+  `GET …/hardware/guided/{confirmation_id}/status` once a second and draws its `line` as the
+  card's status line and `done / total` as the progress bar. The primary is disabled while the
+  line says not ok (`ok: false`), and enabled when the route answers `null` (the step is over; the
+  press then gets the server's own words). A failed read keeps what is shown. A range step's line
+  names the joints that have not moved yet.
+- **Receipts.** Neither the plan card nor a step adds a receipt, except the last step, which adds
+  the operation's ("6 motor IDs set", "calibration readings taken").
+- **Stop.** A Stop is never refused as too many decisions. It frees the adapter at once. When the
+  plan wrote torque off, the ended-steps line and receipt say "The arm is now limp: support it."
+  As built (2026-11-22): the line is on the last step's receipt, on an end no press made, and on a
+  Stop press when a torque-off write ran. The Stop's decision summary says how many steps wrote
+  ("stopped by you after N steps that wrote to the motors"). A Stop is not counted against the
+  decision cap; a repeat press on a card already decided is capped.
+- **The end.** SOL is resumed only once the steps have ended (Stop, the other choice, the last
+  step, or a step that failed), never after each step. An end no press made (time-out, restart, a
+  deleted conversation) is a Solus line in the thread.
+- **Order in the slot.** A running step shows before any older card; the rest stay oldest first.
+- **The save card** follows a calibration: "Approve: save this calibration", one row per joint
+  (offset and range), Save / Redo. Redo rejects it; SOL can then run the steps again.
+- **The export offer.** After a save, SOL may offer the LeRobot calibration file: the
+  `machine.write_file` card shows the whole file and one row saying whether the text is exactly
+  what Solus composed.
+- **Names for the motors.** When no config or library definition names the motors, a Problem card
+  "Name the motors on this bus" has the field "Motor names and IDs". The primary is disabled while
+  it is empty; what the person types is their answer, never an approval.
+
+### The routine card and its Stop (SOLUSDEV-326 P8)
+
+Planned 2026-11-22 (SOLUSDEV-326 P8-T0; docs/api/hardware.md, "Motion routines"). A motion routine
+is one approval card, then a running row while the arm moves. Reduced motion rules are unchanged.
+
+- **The approval card.** Kicker "APPROVAL · THIS CHANGES THE HARDWARE", the `--warn` treatment. Example
+  (spec card #13, "each joint 5 degrees and back"):
+  - Title: "Approve: move 3 joints"
+  - Body: "<robot>: shoulder_pan, elbow_flex, wrist_flex · 4 s. This moves the arm."
+  - Rows, behind "more": one per joint, label "shoulder_pan", before "10 deg", after the range the
+    routine may use ("5 deg to 15 deg"), with "(requested 5 deg to 20 deg; limited by config)" when
+    clamped; then "Duration", "Speed", "Torque limit" ("50%") and "Stops" (as built; docs/api/hardware.md).
+  - Primary "Move the arm", secondary "Cancel". No receipt.
+  - A sim routine shows its sim rows behind "more", and the row "Assumes the sim zero is this joint's
+    calibrated middle." (a sim routine's card is the same card, with the sim rows added.)
+- **The running row.** The Step card's style (kicker "YOUR STEP", the `--sw` edge). Title "Moving
+  shoulder_pan" or "Moving 3 joints". Body: the plan's summary, then "Stop holds the arm where it is."
+  Primary "Done", disabled while the status line says not ok, which is while the arm moves. Secondary
+  "Stop". The status line reads "Moving: 3.2 s of 4.0 s" once a second, from the status route.
+- **Stop.** Stop is the card's second button, and it is never refused as too many decisions. It frees
+  the routine at once. The arm holds where it is, with torque on. The outcome turn says so, and says
+  that turning torque off is a separate card.
+- **Done.** Once the routine has ended, the primary enables and the press returns the outcome. A `done`
+  end adds the receipt "<robot>: routine done" to "Done so far". Any other end adds nothing.
+- **The end no press made.** A time-out, a stop from a finding or a gap, a restart or a deleted
+  conversation settles the running row as ended, and the Solus turn says why. The card leaves, as an
+  expired card does.
+- **The Live Bench Stop.** On the Live Bench session header, a Stop button shows while that session's
+  routine runs: within about 1 s of the approval (the open card is read every 1 s while the bench observes a robot), and it hides
+  within 0.5 s of the end (the running row's status is polled every 0.5 s). It
+  posts the same reject as the running row's Stop: it is never refused as too many decisions, and it
+  sits in the Tab order after the header's own controls. If the reject does not reach Solus, a line
+  under the header reads "Stop did not reach Solus: press it again, or use the Hardware page." Space
+  and Enter never approve anything, and the button takes focus only when the person moves focus to it.
+- **Order in the slot.** A running routine row shows before every other card, including a running
+  guided step. A card that arrives on its own never takes focus.
+- **Guide mode.** A routine card is never parked in Guide mode. The slot shows the refusal line instead
+  (docs/api/hardware.md, "Refusals").
+
+### The interrupted line and the simulated arm (SOLUSDEV-326 follow-ups C and D)
+
+- **The interrupted line.** When the app starts and its sweep finds a routine that never ended, the Hardware page shows one line above the card slot for each robot: "Solus stopped while <robot> was moving. Its motors are still holding with torque on." with a **Dismiss** button. The line carries no card. SOL offers the existing torque-off card from its thread. Dismiss removes the line, and a torque-off write for that robot that goes through removes it as well: a bus-write card whose torque-off verified, or a guided torque-off step that completed. An uncertain or failed write leaves the line. SOL's context carries the line as "stopped mid-routine, motors still holding torque on: <robot>", so the person can ask SOL what is still holding torque. A read that fails draws nothing.
+- **The busy card.** When a port is held by another program or by a Solus session, SOL's `inspect_device` says so and the model parks a Problem card in the card slot titled "This port is busy", whose body is the busy sentence (it names the program when Solus can see it). Its primary is "Try again", which listens again without approving a restart; a port still busy yields a fresh card on the next call. Its secondary is "Not now".
+- **The simulated arm.** With `SOLUS_DEV_SIMULATED_ARM=true` outside production, one device "Simulated arm" (six servos) is in the device list. Every card it produces says "Simulated arm" where it names the device: the step cards, the motion card and the calibration and bus-write cards. Its calibration range step records a degenerate range, since nothing moves by hand on it. It is for walking the cards before a real arm is on the desk, and it is never registered in a production build.
+
+### Board cards (SOLUSDEV-326 P9, spec cards 13 and 14)
+
+Planned 2026-11-22 (SOLUSDEV-326 P9-T0); as built at the P9 closing (SOLUSDEV-326 P9-T11). The card slot's
+existing grid and offer style apply.
+
+**Card 13, offer: "This is your <project> board".** Appears when `hardware.inspect_device` returns a
+`board_match` for a device whose family matches exactly one programmable chip of a design in this
+workspace and exactly one such device is plugged into this computer. Body: "An STM32 board is plugged in,
+and this design uses one: <refdes> in your KiCad schematic. I already know its pins and the parts on it."
+(the family words come from the device, "an STM32", and the body names the schematic refdes). Buttons:
+"Add" and "Not now". "Add" calls `hardware.add_board` with the `inspection_id`. "Not now" dismisses the
+device, as the existing offer does. Preview rows: Board, Chip, Expected parts (`<n>: <roles>`), Limits, Device.
+The title, "Added" confirmation ("<project> added") and the consent line are the card's own.
+
+**Offer without a device: "Add <project> as a board".** Appears when SOL proposes a board in the workspace
+(a KiCad project with a programmable chip) and no board part exists for it yet. Body: "<refdes> is a
+<value>, a programmable chip. Adding it shows its pins, the parts on it and the limits from your
+schematic." Buttons: "Add" and "Not now". "Not now" writes nothing. Preview rows: Board, Chip, Expected
+parts (`<n>: <roles>`), Limits (`<quantity> <value> <unit>`, or "none in the design").
+
+**Several candidates (no card).** When the match is ambiguous (several designs of the family, or several
+identical devices), no card is offered for the device. SOL asks which board it is, in its own words, and
+the person unplugs the one they mean; the device watcher's diff names it. No fixed question text is built
+in code.
+
+**Card 14, the firmware mismatch: not a card in P9.** The check parks no card. Its `board.firmware_mismatch`
+finding shows through the existing findings list. On the B4 panel (below), the "Firmware check" section
+shows the badge "N mismatch" and, for each stored mismatch, the line "The code reads <kind> on <code>. The
+schematic routes <net> to <schematic>." (for a pin, a bitrate or a gain alike, the kind word is the same
+template). Its two ghost buttons are "Show in code" and "Show in schematic", shown only when the panel is
+given those actions. "Propose a fix" is not built in P9 (the firmware recipe exists, but it needs a board
+brain; see the route plan's Residuals).
+
+**Refusals** (card 13 and the offers) use the words in the route plan's table. Guide mode refuses
+`hardware.add_board` with the generic mode refusal (the tool "changes the connected tool"), not a
+board-specific sentence.
+
+**Card 15 (approval, flash) is not in P9.** No board pin is written and no firmware is flashed. The blink
+step is deferred (the route plan's "The blink step").
+
 ### The parts list (`features/hardware/PartsList.tsx`)
 
 "Robot parts · N" (13 px/600; N counts parts), then the column headers (mono 10 px uppercase:
@@ -236,7 +364,7 @@ connected". A project switch or a sign-out drops them; the next read has the mac
   fades in with `local-row-in` (180 ms, off under reduced motion) at the end of its group; the
   first read animates nothing and no row that was on show moves.
 - **In workspace graph.** "in graph", or "not yet" with a button: an outlined "Add robot" on a
-  robot's row, a text "Add" on a part no robot holds. Both are the person's own action:
+  robot's row, a text "Add" on a part no robot holds, which reads "Remove" once that part is in the graph (FU-B: no card; every reader sees the button, and the server refuses anyone but the onboarder). Both are the person's own action:
   `PUT /hardware/entities/{id}/graph {in_graph: true}`, no card, then the list reads again. A
   robot's part has no button of its own (the route refuses it: it moves with its robot; narrower
   than the design, which draws "Add" on every part). A refusal prints under the table (never in
