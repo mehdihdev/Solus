@@ -14,7 +14,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Annotated, Any, Literal
@@ -50,7 +50,7 @@ from solus_api.agent.drive.binding import FrontAppBinding
 from solus_api.agent.execution_policy import BuildExecutionPolicy
 from solus_api.agent.expertise import turn_expertise
 from solus_api.agent.front_app import attached_event
-from solus_api.agent.history_evidence import enrich_history
+from solus_api.agent.history_evidence import enrich_history, settle_decisions
 from solus_api.agent.modes import ActionMode, build_mode_dispatch
 from solus_api.agent.onshape_turn_sync import OnshapeTurnSync, create_turn_sync
 from solus_api.agent.preferences import EngineeringPreferences
@@ -646,6 +646,22 @@ def _refusal_result(call_id: str, message: str) -> ToolResult:
     )
 
 
+def _tool_turn_attrs(
+    call: dict[str, Any], result: dict[str, Any], parked_ids: Mapping[str, str]
+) -> dict[str, Any]:
+    """A tool row's attrs. Redacted before persistence, not just before model context:
+    this row is served back out of /turns to the browser, so a secret-shaped tool value
+    would otherwise sit in Postgres in the clear AND render in the UI (SOLUS-RUN-01).
+    SOLUSDEV-330: a parked call names its card, so a decision clicked while this turn
+    still streamed is replayed after it (`history_evidence.settle_decisions`)."""
+    attrs = redact_value(
+        {"call": call, "result": result},
+        allowed_paths=call_display_paths(call.get("tool"), call.get("args")),
+    )
+    card = parked_ids.get(str(result.get("call_id")))
+    return attrs if card is None else {**attrs, "parked_confirmation_id": card}
+
+
 async def _persist_turn(
     *,
     sessionmaker: async_sessionmaker[Any],
@@ -660,6 +676,7 @@ async def _persist_turn(
     aborted: str | None,
     parked_tools: frozenset[str] = frozenset(),
     assistant_attrs: dict[str, Any] | None = None,
+    parked_ids: Mapping[str, str] | None = None,
 ) -> uuid.UUID:
     """Persist the completed turn (tool turns + the assistant turn) in a FRESH session and
     log the interaction. Returns the assistant turn id for the `done` marker."""
@@ -675,10 +692,7 @@ async def _persist_turn(
                 # this row is served back out of /turns to the browser, so a
                 # secret-shaped tool value would otherwise sit in Postgres in the
                 # clear AND render in the UI (SOLUS-RUN-01).
-                attrs=redact_value(
-                    {"call": call, "result": result},
-                    allowed_paths=call_display_paths(call.get("tool"), call.get("args")),
-                ),
+                attrs=_tool_turn_attrs(call, result, parked_ids or {}),
             )
         assistant = await SERVICE.append_turn(
             session,
@@ -887,11 +901,23 @@ class _TurnTranscript:
         return True
 
 
-def _drain_parked(parked: list[ParkedCall], parked_tools: set[str]) -> Iterator[str]:
+def _note_parked(
+    parked: Iterable[ParkedCall], parked_tools: set[str], parked_ids: dict[str, str]
+) -> None:
+    """M184: each card's tool, and (SOLUSDEV-330) which card each parked call made."""
+    for p in parked:
+        if p.confirmation_id is not None:
+            parked_tools.add(p.tool)
+            parked_ids[p.result.call_id] = str(p.confirmation_id)
+
+
+def _drain_parked(
+    parked: list[ParkedCall], parked_tools: set[str], parked_ids: dict[str, str]
+) -> Iterator[str]:
     """SOLUS-ONS-A5: a call the gate parked streams straight after its result, so the
-    client can show the concrete action and offer approve/reject inline. M184: each
-    card's tool is kept as the card is popped (the drained list names none)."""
-    parked_tools.update(p.tool for p in parked if p.confirmation_id is not None)
+    client can show the concrete action and offer approve/reject inline. Each card is
+    noted as it is popped (the drained list names none)."""
+    _note_parked(parked, parked_tools, parked_ids)
     while parked:
         request = parked.pop(0)
         yield format_sse(
@@ -934,6 +960,7 @@ async def _run_and_persist(
     answered: dict[str, Any] = {}
     #: M184: each parked card's tool, kept as the card is popped (the drained list names none).
     parked_tools: set[str] = set()
+    parked_ids: dict[str, str] = {}
     limits = turn_limits(ctx.action_mode)
     stream = runner.run(ctx)
     try:
@@ -945,7 +972,7 @@ async def _run_and_persist(
                         aborted = "loop_limit"
                         break
                     yield format_sse(event)
-                    for frame in _drain_parked(parked, parked_tools):
+                    for frame in _drain_parked(parked, parked_tools, parked_ids):
                         yield frame
         except (TimeoutError, asyncio.CancelledError, GeneratorExit) as error:
             aborted = _abort_code(error)
@@ -962,6 +989,7 @@ async def _run_and_persist(
         finally:
             await _cleanup_turn(stream, turn_sync)
 
+        _note_parked(parked, parked_tools, parked_ids)  # any an abort left unstreamed
         # Persist whatever completed — for a clean turn OR a bounded abort (a truncated
         # transcript is still worth keeping). A hard failure below falls to the outer except.
         done_turn_id = await _persist_turn(
@@ -975,10 +1003,8 @@ async def _run_and_persist(
             tool_turns=transcript.tool_turns,
             final_text=transcript.final_text,
             aborted=aborted,
-            # the popped cards, and any an abort left unstreamed
-            parked_tools=frozenset(
-                parked_tools.union(p.tool for p in parked if p.confirmation_id is not None)
-            ),
+            parked_tools=frozenset(parked_tools),
+            parked_ids=parked_ids,
             assistant_attrs={
                 **(assistant_attrs or {}),
                 **answered,
@@ -1320,7 +1346,9 @@ async def post_message(
     )
     history = tuple(
         TurnView(role=role, content=content)
-        for role, content in enrich_history([(t.role.value, t.content, t.attrs) for t in prior])
+        for role, content in enrich_history(
+            settle_decisions([(t.role.value, t.content, t.attrs) for t in prior])
+        )
     )
     if ticket is not None:
         await _admit_resume(session, ctx, conversation_id, ticket)
