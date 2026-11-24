@@ -17,7 +17,7 @@ from solus_api.agent.tools.remote_mcp import FS_MCP
 from solus_api.connectors.registry import ConnectorRegistry
 from solus_api.models import Project, Source, SourceStatus, SourceType
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 SERVER = FS_MCP.name
 
@@ -556,8 +556,15 @@ async def test_the_loader_ignores_a_disconnected_source(
     ],
 )
 async def test_hosted_grant_is_independent_only_of_rest_quota_error(
-    client, alice_headers, db, engine, status, code, revoked, allowed
-):
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    db: AsyncSession,
+    engine: AsyncEngine,
+    status: SourceStatus,
+    code: str | None,
+    revoked: bool,
+    allowed: bool,
+) -> None:
     from solus_api.agent.tools.hosted_tools import (
         INVENTORY_KEY,
         SourceHostedAuth,
@@ -599,7 +606,7 @@ async def test_hosted_grant_is_independent_only_of_rest_quota_error(
     async with maker() as session:
         if allowed:
             ref, actual = await auth._secret_ref(session)
-            assert actual.id == account.id and ref.startswith(account.secret_ref)
+            assert actual.id == account.id and ref.startswith(account.secret_ref or "")
         else:
             with pytest.raises(RemoteAuthError):
                 await auth._secret_ref(session)
@@ -613,8 +620,13 @@ async def test_hosted_grant_is_independent_only_of_rest_quota_error(
     "code,expected", [("quota_exhausted", 200), ("invalid_credentials", 404), ("api_error", 404)]
 )
 async def test_legacy_exchange_commit_retains_only_quota_error_eligibility(
-    client, alice_headers, db, monkeypatch, code, expected
-):
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    expected: int,
+) -> None:
     _install_fake_server(monkeypatch, ["get_featurescript"])
     project_id = await _project(client, alice_headers)
     source = await _onshape_source(db, project_id)
@@ -635,4 +647,5 @@ async def test_legacy_exchange_commit_retains_only_quota_error_eligibility(
         assert done.json()["data"]["state"] == "ready"
     db.expire_all()
     current = await db.get(Source, source_id)
+    assert current is not None
     assert current.status is SourceStatus.ERROR and current.last_error == {"code": code}

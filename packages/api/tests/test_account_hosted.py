@@ -31,7 +31,8 @@ def install(
 
 
 async def account(client: AsyncClient, headers: dict[str, str]) -> dict[str, Any]:
-    return (await _connect_account(client, headers))["connection"]
+    connection: dict[str, Any] = (await _connect_account(client, headers))["connection"]
+    return connection
 
 
 def base(connection: dict[str, Any]) -> str:
@@ -49,7 +50,8 @@ async def enable(
         f"{path}/oauth/exchange", json={"state": body["state"], "code": "code"}, headers=headers
     )
     assert response.status_code == 200, response.text
-    return response.json()["data"]
+    data: dict[str, Any] = response.json()["data"]
+    return data
 
 
 async def test_account_status_and_enable_are_owner_only(
@@ -479,8 +481,8 @@ async def test_foreign_account_mutations_touch_no_secrets_or_vendor_and_preserve
         guard.setattr(hosted_oauth, "ensure_client", forbidden)
         guard.setattr(hosted_oauth, "exchange_code", forbidden)
         for suffix in ("oauth/start", "probe", "oauth/exchange"):
-            kwargs = {"json": {"state": state, "code": "c"}} if suffix == "oauth/exchange" else {}
-            response = await client.post(f"{path}/{suffix}", headers=bob_headers, **kwargs)
+            body = {"state": state, "code": "c"} if suffix == "oauth/exchange" else None
+            response = await client.post(f"{path}/{suffix}", headers=bob_headers, json=body)
             assert response.status_code == 404
     owner = await client.post(
         f"{path}/oauth/exchange", json={"state": state, "code": "c"}, headers=alice_headers
