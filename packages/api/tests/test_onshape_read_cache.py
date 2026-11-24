@@ -151,7 +151,7 @@ async def test_large_donor_snapshot_is_usable_but_not_stored_above_cache_limit()
     assert fetch.await_count == 2
 
 
-@pytest.mark.parametrize("kind,mebibytes", [("donor_geometry", 33), ("feature_spec", 9)])
+@pytest.mark.parametrize("kind,mebibytes", [("donor_geometry", 33), ("feature_spec", 33)])
 async def test_kind_specific_acquisition_cap_refuses_and_does_not_cache(kind, mebibytes):
     cache = reader()
     fetch = AsyncMock(side_effect=[{"data": "x" * (mebibytes * 1024 * 1024)}, {"valid": True}])
@@ -162,7 +162,7 @@ async def test_kind_specific_acquisition_cap_refuses_and_does_not_cache(kind, me
     assert fetch.await_count == 2
 
 
-@pytest.mark.parametrize("kind,mebibytes", [("donor_geometry", 33), ("feature_spec", 9)])
+@pytest.mark.parametrize("kind,mebibytes", [("donor_geometry", 33), ("feature_spec", 33)])
 async def test_kind_specific_snapshot_validation_also_applies_to_cache_hits(kind, mebibytes):
     from solus_api.connectors.integration_cache import Fetched
 

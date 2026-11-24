@@ -522,8 +522,10 @@ It does not claim that SOL received an image or screenshot.
 
 ### Large immutable donor inspection payloads (SOLUSDEV-261)
 
-Immutable donor geometry may be acquired and validated up to 32 MiB of serialized
-JSON; feature specifications retain their 8 MiB bound. Cache storage retains its
+Immutable donor geometry and feature specifications may each be acquired and
+validated up to 32 MiB of serialized JSON (SOLUSDEV-330: specifications were
+8 MiB until a real imported-STEP Part Studio returned a 9.57 MB table, which
+refused every specification-verified write on that document). Cache storage retains its
 8 MiB per-entry ceiling. A valid donor above that storage ceiling is returned
 without caching, rather than failing inspection. Requests above the acquisition
 ceiling fail with a specific size diagnostic, never an assertion that the CAD

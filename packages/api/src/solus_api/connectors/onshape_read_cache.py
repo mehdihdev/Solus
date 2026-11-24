@@ -23,16 +23,28 @@ from solus_api.connectors.contracts import ConnectorError
 from solus_api.connectors.integration_cache import IntegrationCache
 from solus_api.connectors.onshape import ONSHAPE_ID_RE
 
-_MAX_SPEC_BYTES = 8 * 1024 * 1024
+#: SOLUSDEV-330: a real imported-STEP Part Studio returned a 9.57 MB spec table, so
+#: specs share the donor ceiling. Above the cache's 8 MiB storage ceiling they are
+#: returned uncached, exactly as large donors are.
+_MAX_SPEC_BYTES = 32 * 1024 * 1024
 _MAX_DONOR_BYTES = 32 * 1024 * 1024
 
 
-def _snapshot(value: Any, *, max_bytes: int = _MAX_SPEC_BYTES) -> Any:
+class PayloadTooLargeError(ValueError):
+    """Above the acquisition ceiling: a size problem, never malformed CAD data."""
+
+    def __init__(self, size: int) -> None:
+        super().__init__("immutable payload exceeds the bounded acquisition size")
+        self.size = size
+
+
+def _snapshot(value: Any, *, max_bytes: int | None = None) -> Any:
     if not isinstance(value, (dict, list)):
         raise ValueError("immutable specification must be a JSON object or array")
     encoded = json.dumps(value, allow_nan=False, separators=(",", ":"))
-    if len(encoded.encode("utf-8")) > max_bytes:
-        raise ValueError("immutable payload exceeds the bounded acquisition size")
+    size = len(encoded.encode("utf-8"))
+    if size > (_MAX_SPEC_BYTES if max_bytes is None else max_bytes):
+        raise PayloadTooLargeError(size)
     return json.loads(encoded)
 
 
@@ -119,6 +131,12 @@ def validated_feature_specs(body: Any) -> dict[str, Any]:
         _validate_parameter_collection(spec)
     try:
         return cast(dict[str, Any], _snapshot(body))
+    except PayloadTooLargeError as exc:
+        raise ConnectorError(
+            "api_error",
+            f"Onshape's feature specification table is too large to read "
+            f"({exc.size / 1_000_000:.1f} MB).",
+        ) from None
     except (ValueError, TypeError, OverflowError):
         raise ConnectorError(
             "api_error", "Onshape returned invalid feature specification values"

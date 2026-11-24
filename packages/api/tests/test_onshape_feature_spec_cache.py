@@ -84,6 +84,49 @@ async def test_malformed_specs_never_become_a_sticky_cache_entry(body: Any) -> N
     assert read.await_count == 2
 
 
+def _big_specs(size: int) -> dict[str, Any]:
+    """A VALID spec table padded to about `size` bytes, like a large imported STEP's."""
+    pad = "x" * 1000
+    count = size // 1050
+    return {
+        "featureSpecs": [
+            {"featureType": f"f{i}", "featureTypeName": pad, "parameters": []} for i in range(count)
+        ]
+    }
+
+
+async def test_a_large_valid_spec_table_is_used_without_caching() -> None:
+    """SOLUSDEV-330: a real imported-STEP Part Studio returned a 9.57 MB spec table.
+    The 8 MiB acquisition bound refused it as 'invalid values', which broke every
+    spec-verified write on that document. Like donor geometry, a valid table above
+    the cache's 8 MiB storage ceiling is returned, just not cached."""
+    big = _big_specs(10 * 1024 * 1024)
+    subject = connector()
+    read = AsyncMock(return_value=big)
+    subject.get_json = read
+    async with httpx.AsyncClient() as client:
+        assert await fetch(subject, client) == big
+        assert await fetch(subject, client) == big
+    assert read.await_count == 2, "above the storage ceiling, so refetched rather than cached"
+
+
+async def test_an_oversized_spec_table_fails_with_a_size_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Above the acquisition ceiling the error names the size, never malformed data
+    (onshape-development.md, large immutable payloads)."""
+    import solus_api.connectors.onshape_read_cache as read_cache
+
+    monkeypatch.setattr(read_cache, "_MAX_SPEC_BYTES", 50_000)
+    subject = connector()
+    subject.get_json = AsyncMock(return_value=_big_specs(200_000))
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ConnectorError) as caught:
+            await fetch(subject, client)
+    assert "too large" in caught.value.message
+    assert "invalid" not in caught.value.message
+
+
 @pytest.mark.parametrize("operation", [_get_feature_specs, _preview_add_feature])
 async def test_standalone_operations_refresh_tree_but_reuse_revision_specs(operation) -> None:
     subject = connector()
