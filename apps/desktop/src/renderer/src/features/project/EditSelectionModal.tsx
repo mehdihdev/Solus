@@ -7,6 +7,7 @@
 // into source config — the same code path the connect flow uses.
 import { useEffect, useState } from 'react'
 import { Mono } from '../../components/ui/Mono'
+import { ApiError } from '../../lib/api/envelope.types'
 import { Spinner } from '../../components/ui/Spinner'
 import {
   listSelectable,
@@ -112,9 +113,9 @@ export function EditSelectionModal({
   const [status, setStatus] = useState<Status>('loading')
   const [error, setError] = useState<string | null>(null)
 
+  // Initial state is already 'loading': the modal mounts fresh for one source
+  // each time it opens, so the effect only has to deliver the listing.
   useEffect(() => {
-    setStatus('loading')
-    setError(null)
     let cancelled = false
     listSelectable(projectId, sourceId)
       .then((found) => {
@@ -140,22 +141,35 @@ export function EditSelectionModal({
     setStatus('saving')
     try {
       await updateSource(projectId, sourceId, { config: selectionConfig(selection, chosen) })
-      // Re-sync so the graph reflects the new selection: newly tracked items are
-      // ingested and dropped ones are reconciled away.
-      await triggerSync(projectId, sourceId)
-      // Count only what was still listed — the picker's own diff does the same,
-      // so the row's notice matches the footer the user just confirmed.
-      const listed = new Set(items.map((item) => item.id))
-      const diff = selectionDiff(
-        current.filter((id) => listed.has(id)),
-        chosen.map((item) => item.id)
-      )
-      onSaved({ added: diff.added.length, removed: diff.removed.length })
-      onClose()
     } catch {
       setError('Could not save the selection. Check your access and try again.')
       setStatus('error')
+      return
     }
+    try {
+      // Re-sync so the graph reflects the new selection: newly tracked items are
+      // ingested and dropped ones are reconciled away.
+      await triggerSync(projectId, sourceId)
+    } catch (err) {
+      // A sync already running is fine: the server owes a follow-up sync for a
+      // changed selection, so the new documents land once it finishes.
+      if (!(err instanceof ApiError && err.code === 'sync_in_progress')) {
+        setError(
+          `Your selection was saved, but the sync to pick it up didn't start. Use Sync now to retry.`
+        )
+        setStatus('error')
+        return
+      }
+    }
+    // Count only what was still listed — the picker's own diff does the same,
+    // so the row's notice matches the footer the user just confirmed.
+    const listed = new Set(items.map((item) => item.id))
+    const diff = selectionDiff(
+      current.filter((id) => listed.has(id)),
+      chosen.map((item) => item.id)
+    )
+    onSaved({ added: diff.added.length, removed: diff.removed.length })
+    onClose()
   }
 
   return (
