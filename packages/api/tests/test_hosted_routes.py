@@ -547,6 +547,8 @@ async def test_the_loader_ignores_a_disconnected_source(
     [
         (SourceStatus.CONNECTED, None, False, True),
         (SourceStatus.ERROR, "quota_exhausted", False, True),
+        # SOLUSDEV-330: a REST rate limit does not touch the hosted grant either.
+        (SourceStatus.ERROR, "rate_limited", False, True),
         (SourceStatus.ERROR, "invalid_credentials", False, False),
         (SourceStatus.ERROR, "api_error", False, False),
         (SourceStatus.ERROR, None, False, False),

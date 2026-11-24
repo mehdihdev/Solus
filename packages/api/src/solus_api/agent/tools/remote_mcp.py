@@ -131,6 +131,9 @@ class RemoteMCPSpec:
     #: Exactly what we ask for and exactly what we accept back. A grant that
     #: comes back wider than this is an escalation and is REFUSED, not stored.
     scopes: tuple[str, ...] = ()
+    #: Tools the server lists to an account WITHOUT a subscription. Discovery that
+    #: finds only these means "subscribe first", never "ready".
+    unentitled_tools: frozenset[str] = frozenset()
     #: Where a customer goes to subscribe. Programmatic subscription is verified
     #: impossible (the Onshape Billing guide's only path is a browser redirect
     #: scoped to the *calling app's own* products, and Solus is not the
@@ -191,6 +194,9 @@ FS_MCP = RemoteMCPSpec(
     # Read + Write only. `OAuth2Delete` and `OAuth2ReadPII` are forbidden on the
     # record; the live spike confirmed the server issues a token without them.
     scopes=("OAuth2Read", "OAuth2Write"),
+    # SOLUSDEV-330, verified live: an unsubscribed account gets exactly these two,
+    # and `whoami` carries a warning to subscribe in the Onshape App Store.
+    unentitled_tools=frozenset({"whoami", "logout"}),
     subscribe_url=("https://cad.onshape.com/appstore/apps/Onshape%20Labs/6a29aea7c03f8bf659841734"),
     tools={
         # ---- reads -------------------------------------------------------

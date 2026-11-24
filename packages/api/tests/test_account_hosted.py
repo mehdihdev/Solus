@@ -77,6 +77,27 @@ async def test_account_status_and_enable_are_owner_only(
         assert forbidden not in (await client.get(path, headers=alice_headers)).text
 
 
+async def test_an_unsubscribed_account_is_not_ready(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SOLUSDEV-330. Without an App Store subscription fs-mcp still lists
+    `whoami` and `logout`. Solus never exposes `logout`, so `whoami` alone used to
+    read as "ready" while SOL had nothing that could edit a document."""
+    _install_fake_server(monkeypatch, ["whoami", "logout"])
+    connection = await account(client, alice_headers)
+
+    data = await enable(client, alice_headers, connection)
+
+    assert data["state"] == "subscription_required"
+    assert data["tool_count"] == 0
+    row = await db.get(AccountConnection, uuid.UUID(connection["id"]))
+    assert row is not None
+    assert SERVER not in (row.config.get("_hosted") or {})
+
+
 async def test_account_hosted_refuses_wrong_provider_unknown_server_and_strict_body(
     client: AsyncClient,
     alice_headers: dict[str, str],

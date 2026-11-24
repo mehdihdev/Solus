@@ -96,18 +96,24 @@ def _tool_error(exc: RemoteAuthError) -> ToolException:
     )
 
 
-def _hosted_source_available() -> ColumnElement[bool]:
-    """A REST quota failure does not revoke the separate hosted OAuth grant.
+#: Source errors about the REST connector alone, never the separate hosted grant.
+_REST_ONLY_ERRORS = ("quota_exhausted", "rate_limited")
 
-    Only the trusted runtime's exact Onshape quota error is exempted. All other
-    source failures remain blocked; account/grant checks still run separately.
+
+def _hosted_source_available() -> ColumnElement[bool]:
+    """A REST quota or rate-limit failure does not revoke the separate hosted grant.
+
+    Only the trusted runtime's exact Onshape quota and rate-limit errors are
+    exempted (SOLUSDEV-330 added `rate_limited`: the hosted server runs under its
+    own app and limits). All other source failures remain blocked; account/grant
+    checks still run separately.
     """
     return or_(
         Source.status == SourceStatus.CONNECTED,
         and_(
             Source.type == SourceType.ONSHAPE,
             Source.status == SourceStatus.ERROR,
-            Source.last_error["code"].as_string() == "quota_exhausted",
+            Source.last_error["code"].as_string().in_(_REST_ONLY_ERRORS),
         ),
     )
 
