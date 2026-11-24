@@ -50,7 +50,6 @@ from solus_api.agent.tools.remote_mcp import HOSTED_SERVERS, RemoteAuthError, Re
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import Tool, ToolException
 from solus_api.connectors import hosted_oauth
-from solus_api.connectors.hosted_oauth import HostedToken
 from solus_api.connectors.secrets import SecretNotFoundError, SecretStore
 from solus_api.models import (
     AccountConnection,
@@ -215,19 +214,15 @@ class SourceHostedAuth:
 
     async def _token_headers(self, ref: str) -> Mapping[str, str]:
         try:
-            token = HostedToken.from_json(await self._secret_store.get(ref))
+            raw = await self._secret_store.get(ref)
         except SecretNotFoundError as exc:
             raise RemoteAuthError(
                 "not_enabled",
                 "FeatureScript is not enabled for this Onshape source yet. Enable "
                 "it on the source in Sources.",
             ) from exc
-        except ValueError as exc:  # a corrupt stored value is not a live grant
-            raise RemoteAuthError(
-                "reconnect_required",
-                "The stored FeatureScript sign-in is unreadable. Reconnect "
-                "FeatureScript on the Onshape source.",
-            ) from exc
+        # Unreadable, or issued for a resource the server has since retired.
+        token = hosted_oauth.load_token(raw, self._spec)
         if token.expired(now=time.time()):
             client = await hosted_oauth.ensure_client(
                 self._secret_store,

@@ -432,7 +432,8 @@ async def test_revoke_waits_for_inflight_refresh_then_deletes_refreshed_token(
     assert row is not None
     ref = hosted_oauth.token_secret_ref(row.secret_ref or "", SERVER)
     await app.state.secret_store.put(
-        ref, hosted_oauth.HostedToken("expired", "refresh", 0).to_json()
+        ref,
+        hosted_oauth.HostedToken("expired", "refresh", 0, resource=FS_MCP.resource).to_json(),
     )
     entered, release = asyncio.Event(), asyncio.Event()
     original = hosted_oauth.refresh_token

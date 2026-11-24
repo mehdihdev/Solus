@@ -120,6 +120,9 @@ class HostedToken:
     access_token: str
     refresh_token: str | None
     expires_at: float
+    #: The RFC 8707 resource the grant was issued for. A server that changes its
+    #: identifier refuses grants for the old one, so a mismatch means reconnect.
+    resource: str = ""
 
     def expired(self, *, now: float) -> bool:
         return now >= self.expires_at - _EXPIRY_SKEW_SECONDS
@@ -130,6 +133,7 @@ class HostedToken:
                 "access_token": self.access_token,
                 "refresh_token": self.refresh_token,
                 "expires_at": self.expires_at,
+                "resource": self.resource,
             }
         )
 
@@ -140,7 +144,31 @@ class HostedToken:
             access_token=str(data["access_token"]),
             refresh_token=data.get("refresh_token"),
             expires_at=float(data.get("expires_at", 0.0)),
+            resource=str(data.get("resource") or ""),
         )
+
+
+_RECONNECT_MESSAGE = (
+    "Your FeatureScript sign-in expired. Reconnect FeatureScript on the "
+    "Onshape source to keep using it."
+)
+
+
+def load_token(raw: str, spec: RemoteMCPSpec) -> HostedToken:
+    """A stored grant, only if it is still usable against `spec`'s resource.
+
+    SOLUSDEV-330: Onshape retired fs-mcp's bare-origin resource identifier, and
+    grants issued for it (or stored before grants recorded one) are refused. That
+    is a reconnect, not a transient 401 for SOL to retry.
+    """
+    try:
+        token = HostedToken.from_json(raw)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _fail("reconnect_required", _RECONNECT_MESSAGE) from exc
+    if spec.resource and token.resource != spec.resource:
+        logger.info("stored grant for %r predates its current resource; reconnect", spec.name)
+        raise _fail("reconnect_required", _RECONNECT_MESSAGE)
+    return token
 
 
 def _fail(code: str, message: str, *, retryable: bool = False) -> RemoteAuthError:
@@ -333,6 +361,7 @@ def _token_from(data: dict[str, Any], spec: RemoteMCPSpec, *, now: float) -> Hos
         access_token=access,
         refresh_token=refresh if isinstance(refresh, str) and refresh else None,
         expires_at=now + lifetime,
+        resource=spec.resource,
     )
 
 
@@ -386,11 +415,7 @@ async def refresh_token(
     now: float | None = None,
 ) -> HostedToken:
     if not token.refresh_token:
-        raise _fail(
-            "reconnect_required",
-            "Your FeatureScript sign-in expired. Reconnect FeatureScript on the "
-            "Onshape source to keep using it.",
-        )
+        raise _fail("reconnect_required", _RECONNECT_MESSAGE)
     response = await _post(
         spec.token_url,
         data={
@@ -403,11 +428,7 @@ async def refresh_token(
         code="token_unreachable",
     )
     if response.status_code >= 400:
-        raise _fail(
-            "reconnect_required",
-            "Your FeatureScript sign-in expired. Reconnect FeatureScript on the "
-            "Onshape source to keep using it.",
-        )
+        raise _fail("reconnect_required", _RECONNECT_MESSAGE)
     fresh = _token_from(_body(response, code="reconnect_required"), spec, now=now or time.time())
     # A server that rotates its refresh token has already killed the old one; a
     # server that does not returns nothing here and the existing one stays valid.
@@ -416,6 +437,7 @@ async def refresh_token(
             access_token=fresh.access_token,
             refresh_token=token.refresh_token,
             expires_at=fresh.expires_at,
+            resource=fresh.resource,
         )
     return fresh
 
@@ -428,6 +450,7 @@ __all__ = [
     "ensure_client",
     "exchange_code",
     "hosted_refs",
+    "load_token",
     "new_pkce",
     "refresh_token",
     "token_secret_ref",

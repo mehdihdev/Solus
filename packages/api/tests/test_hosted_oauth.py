@@ -21,6 +21,7 @@ from solus_api.connectors.hosted_oauth import (
     ensure_client,
     exchange_code,
     hosted_refs,
+    load_token,
     new_pkce,
     refresh_token,
     token_secret_ref,
@@ -174,7 +175,7 @@ def test_authorize_url_pins_scope_and_carries_pkce() -> None:
     assert url.startswith("https://mcp-auth.labs.onshape.app/authorize?")
     assert "code_challenge_method=S256" in url
     assert "scope=OAuth2Read+OAuth2Write" in url
-    assert "resource=https%3A%2F%2Ffs-mcp.labs.onshape.app" in url
+    assert "resource=https%3A%2F%2Ffs-mcp.labs.onshape.app%2Fmcp" in url
     assert "OAuth2Delete" not in url and "OAuth2ReadPII" not in url
 
 
@@ -204,7 +205,9 @@ async def test_exchange_sends_the_verifier_and_stores_an_expiry(
     assert seen["code_verifier"] == "v"
     assert seen["client_secret"] == "csecret"
     assert seen["resource"] == FS_MCP.resource
-    assert token == HostedToken(access_token="at", refresh_token="rt", expires_at=4599.0)
+    assert token == HostedToken(
+        access_token="at", refresh_token="rt", expires_at=4599.0, resource=FS_MCP.resource
+    )
 
 
 async def test_exchange_refuses_a_token_granting_delete(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -338,6 +341,41 @@ def test_token_round_trips_as_one_atomic_value() -> None:
     careful write ORDER; one value cannot half-land."""
     token = HostedToken("at", "rt", 4599.0)
     assert HostedToken.from_json(token.to_json()) == token
+
+
+def test_a_grant_remembers_the_resource_it_was_issued_for() -> None:
+    token = HostedToken("at", "rt", 4599.0, resource=FS_MCP.resource)
+    assert load_token(token.to_json(), FS_MCP) == token
+
+
+async def test_a_refreshed_grant_is_bound_to_the_pinned_resource(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(_url: str, _kwargs: dict[str, Any]) -> httpx.Response:
+        return _json_response(200, {"access_token": "at2", "expires_in": 60})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
+    fresh = await refresh_token(FS_MCP, CLIENT, HostedToken("at1", "rt1", 0.0), now=0.0)
+    assert fresh.resource == FS_MCP.resource
+
+
+@pytest.mark.parametrize("stored_resource", ["", "https://fs-mcp.labs.onshape.app"])
+def test_a_grant_for_a_retired_resource_asks_for_a_reconnect(stored_resource: str) -> None:
+    """SOLUSDEV-330. Onshape retired fs-mcp's bare-origin resource identifier.
+    A grant issued for it (or stored before grants recorded one) is refused by
+    the server, so it must say "reconnect" instead of failing as a 401."""
+    raw = HostedToken("at", "rt", time.time() + 3600, resource=stored_resource).to_json()
+    with pytest.raises(RemoteAuthError) as caught:
+        load_token(raw, FS_MCP)
+    assert caught.value.code == "reconnect_required"
+    assert caught.value.retryable is False
+    assert "Reconnect FeatureScript" in caught.value.message
+
+
+def test_an_unreadable_grant_asks_for_a_reconnect() -> None:
+    with pytest.raises(RemoteAuthError) as caught:
+        load_token("not json", FS_MCP)
+    assert caught.value.code == "reconnect_required"
 
 
 def test_expiry_uses_a_skew_so_a_token_cannot_die_in_flight() -> None:

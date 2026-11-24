@@ -51,8 +51,12 @@ def test_fs_mcp_oauth_endpoints_are_pinned_to_onshapes_auth_host() -> None:
     assert FS_MCP.token_url == "https://mcp-auth.labs.onshape.app/token"  # noqa: S105
     assert FS_MCP.register_url == "https://mcp-auth.labs.onshape.app/register"
     # RFC 8707: the auth host refuses an authorize request without it. This is
-    # the `resource` fs-mcp's protected-resource metadata advertises.
-    assert FS_MCP.resource == "https://fs-mcp.labs.onshape.app"
+    # the `resource` fs-mcp's protected-resource metadata advertises
+    # (`/.well-known/oauth-protected-resource/mcp`). SOLUSDEV-330: Onshape moved
+    # it from the bare origin to the `/mcp` endpoint, and the auth host answers
+    # the old one with "This resource identifier has been retired".
+    assert FS_MCP.resource == "https://fs-mcp.labs.onshape.app/mcp"
+    assert FS_MCP.resource == FS_MCP.url
 
 
 def test_fs_mcp_never_requests_delete_or_pii() -> None:

@@ -45,7 +45,6 @@ from solus_api.agent.tools.mcp_tool import MCPServerSpec, discover_mcp_tools
 from solus_api.agent.tools.remote_mcp import HOSTED_SERVERS, RemoteAuthError, RemoteMCPSpec
 from solus_api.agent.tools.tool import ToolException
 from solus_api.connectors import hosted_oauth
-from solus_api.connectors.hosted_oauth import HostedToken
 from solus_api.core.errors import APIError
 from solus_api.core.responses import envelope
 from solus_api.deps import (
@@ -176,10 +175,11 @@ async def _probe(
     """
     ref = hosted_oauth.token_secret_ref(source.secret_ref or "", spec.name)
     try:
-        token = HostedToken.from_json(await secret_store.get(ref))
+        raw = await secret_store.get(ref)
     except Exception:
         return STATE_NOT_ENABLED, [], None
     try:
+        token = hosted_oauth.load_token(raw, spec)
         if token.expired(now=time.time()):
             client = await hosted_oauth.ensure_client(
                 secret_store, spec, redirect_uri=hosted_oauth.registered_redirect_uri(spec)

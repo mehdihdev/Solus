@@ -184,7 +184,10 @@ FS_MCP = RemoteMCPSpec(
     # server's own discovery document. No secret appears in this file.
     token_url="https://mcp-auth.labs.onshape.app/token",  # noqa: S106
     register_url="https://mcp-auth.labs.onshape.app/register",
-    resource="https://fs-mcp.labs.onshape.app",
+    # Exactly what `/.well-known/oauth-protected-resource/mcp` names. SOLUSDEV-330:
+    # Onshape moved it from the bare origin to the `/mcp` endpoint; the auth host
+    # answers the old value with "This resource identifier has been retired".
+    resource="https://fs-mcp.labs.onshape.app/mcp",
     # Read + Write only. `OAuth2Delete` and `OAuth2ReadPII` are forbidden on the
     # record; the live spike confirmed the server issues a token without them.
     scopes=("OAuth2Read", "OAuth2Write"),
