@@ -976,6 +976,14 @@ not posture:
    `OAuth2Delete` and `OAuth2ReadPII`, both forbidden on the record: Delete would let a confused
    agent wipe a customer's document). Scopes requested are the spec's own, minimised and
    recorded; a grant returned WIDER than requested is refused and never stored.
+   **Amended 2026-11-24 (SOLUSDEV-330; approved in-chat):** Onshape's mcp-auth host ignores
+   the requested scope for a subscribed account and grants OAuth2Read OAuth2Write OAuth2Delete
+   OAuth2ReadPII. For a spec that names such a vendor (`accepts_wider_grant`, fs-mcp only), a
+   wider grant is ACCEPTED and stored, with the granted scopes recorded and logged. Delete and
+   ReadPII remain unreachable by construction: the token is resource-bound to fs-mcp and sent
+   nowhere else, SOL can call only the Solus-authored tool allowlist (no delete, no account
+   tools), and every mutating tool still needs the human confirmation card. Every other hosted
+   spec keeps the original rule: a wider grant is refused and never stored.
 5. **Tokens are per customer, held on their connection, and never Solus's.** The grant identifies the
    CUSTOMER: the server acts as them, under their own vendor sign-in, spending their own API
    allocation. The token is stored in the SecretStore under a ref derived from the connected
