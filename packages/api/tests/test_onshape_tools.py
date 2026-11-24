@@ -972,7 +972,8 @@ async def test_variable_replacement_requires_complete_preview(maker: Any) -> Non
 @respx.mock
 @pytest.mark.parametrize("status", list(SourceStatus))
 @pytest.mark.parametrize(
-    "error_code", [None, "revision_changed", "oauth_invalid_grant", "quota_exhausted"]
+    "error_code",
+    [None, "revision_changed", "rate_limited", "oauth_invalid_grant", "quota_exhausted"],
 )
 async def test_graph_sync_preserves_live_onshape_read_authority(
     maker: Any, status: Any, error_code: Any
@@ -993,8 +994,9 @@ async def test_graph_sync_preserves_live_onshape_read_authority(
             args={"document_id": "d1", "workspace_id": "w1", "element_id": "e1"},
         )
     )
+    # SOLUSDEV-330: a rate limit is transient; the tools stay and report it.
     usable = status in {SourceStatus.CONNECTED, SourceStatus.SYNCING} or (
-        status is SourceStatus.ERROR and error_code == "revision_changed"
+        status is SourceStatus.ERROR and error_code in {"revision_changed", "rate_limited"}
     )
     assert result.ok is usable
     assert read.call_count == int(usable)
@@ -1002,7 +1004,8 @@ async def test_graph_sync_preserves_live_onshape_read_authority(
 
 @pytest.mark.parametrize("status", list(SourceStatus))
 @pytest.mark.parametrize(
-    "error_code", [None, "revision_changed", "oauth_invalid_grant", "quota_exhausted"]
+    "error_code",
+    [None, "revision_changed", "rate_limited", "oauth_invalid_grant", "quota_exhausted"],
 )
 async def test_refresh_admission_keeps_syncing_source_but_rejects_unusable_states(
     maker: Any, status: Any, error_code: Any
@@ -1033,7 +1036,7 @@ async def test_refresh_admission_keeps_syncing_source_but_rejects_unusable_state
             db, InMemorySecretStore(), source, {"document_id": "d1"}, is_write=True
         )
         if status in {SourceStatus.CONNECTED, SourceStatus.SYNCING} or (
-            status is SourceStatus.ERROR and error_code == "revision_changed"
+            status is SourceStatus.ERROR and error_code in {"revision_changed", "rate_limited"}
         ):
             await guard._admit()
         else:

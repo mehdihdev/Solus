@@ -95,13 +95,18 @@ _RETRYABLE = frozenset({"api_unreachable", "api_error"})
 _USABLE_SOURCE_STATES = (SourceStatus.CONNECTED, SourceStatus.SYNCING)
 
 
+#: Sync errors that leave the account's authority intact: a raced graph snapshot,
+#: and (SOLUSDEV-330) a transient rate limit — the tools stay and report the 429
+#: themselves rather than telling SOL the source does not exist.
+_TRANSIENT_SYNC_ERRORS = ("revision_changed", "rate_limited")
+
+
 def _usable_source() -> ColumnElement[bool]:
-    # A raced graph snapshot does not revoke live account authority.
     return or_(
         Source.status.in_(_USABLE_SOURCE_STATES),
         and_(
             Source.status == SourceStatus.ERROR,
-            Source.last_error["code"].as_string() == "revision_changed",
+            Source.last_error["code"].as_string().in_(_TRANSIENT_SYNC_ERRORS),
         ),
     )
 
