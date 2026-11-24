@@ -104,9 +104,11 @@ def _hosted_source_available() -> ColumnElement[bool]:
     """A REST quota or rate-limit failure does not revoke the separate hosted grant.
 
     Only the trusted runtime's exact Onshape quota and rate-limit errors are
-    exempted (SOLUSDEV-330 added `rate_limited`: the hosted server runs under its
-    own app and limits). All other source failures remain blocked; account/grant
-    checks still run separately.
+    exempted (SOLUSDEV-330 added `rate_limited`: the hosted server calls Onshape
+    through its own OAuth app, so the connector's throttle is not its throttle —
+    though Onshape says its calls still count toward the account's yearly
+    allocation). All other source failures remain blocked; account/grant checks
+    still run separately.
     """
     return or_(
         Source.status == SourceStatus.CONNECTED,

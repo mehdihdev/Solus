@@ -134,6 +134,10 @@ class RemoteMCPSpec:
     #: Tools the server lists to an account WITHOUT a subscription. Discovery that
     #: finds only these means "subscribe first", never "ready".
     unentitled_tools: frozenset[str] = frozenset()
+    #: ADR-035 §4 amendment (SOLUSDEV-330): keep a grant WIDER than `scopes`
+    #: instead of refusing it. Only for a vendor verified to over-grant regardless
+    #: of the request; every other spec refuses and stores nothing.
+    accepts_wider_grant: bool = False
     #: Where a customer goes to subscribe. Programmatic subscription is verified
     #: impossible (the Onshape Billing guide's only path is a browser redirect
     #: scoped to the *calling app's own* products, and Solus is not the
@@ -197,6 +201,10 @@ FS_MCP = RemoteMCPSpec(
     # SOLUSDEV-330, verified live: an unsubscribed account gets exactly these two,
     # and `whoami` carries a warning to subscribe in the Onshape App Store.
     unentitled_tools=frozenset({"whoami", "logout"}),
+    # Verified live 2026-11-24: mcp-auth grants Read, Write, Delete and ReadPII to a
+    # subscribed account whatever is requested. Accepted per the ADR-035 §4
+    # amendment; Delete/ReadPII stay unreachable through the allowlist below.
+    accepts_wider_grant=True,
     subscribe_url=("https://cad.onshape.com/appstore/apps/Onshape%20Labs/6a29aea7c03f8bf659841734"),
     tools={
         # ---- reads -------------------------------------------------------

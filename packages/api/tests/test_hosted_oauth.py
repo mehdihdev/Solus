@@ -4,6 +4,7 @@ Keyless by construction: every test drives a fake transport, so the suite never
 needs a credential and never touches the network.
 """
 
+import dataclasses
 import json
 import time
 from collections.abc import Callable
@@ -29,6 +30,9 @@ from solus_api.connectors.hosted_oauth import (
 from solus_api.connectors.secrets import InMemorySecretStore, SecretNotFoundError
 
 REDIRECT = "http://localhost:53682/auth/callback"
+#: A hosted spec that keeps ADR-035 §4's original rule: a wider grant is refused.
+STRICT = dataclasses.replace(FS_MCP, name="strict", accepts_wider_grant=False)
+ALL_FOUR = "OAuth2Read OAuth2Write OAuth2Delete OAuth2ReadPII"
 CLIENT = HostedClient(client_id="cid", client_secret="csecret")
 
 
@@ -158,11 +162,11 @@ async def test_registration_refuses_a_wider_grant_than_we_pinned(
     monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
     store = InMemorySecretStore()
     with pytest.raises(RemoteAuthError) as caught:
-        await ensure_client(store, FS_MCP, redirect_uri=REDIRECT)
+        await ensure_client(store, STRICT, redirect_uri=REDIRECT)
     assert caught.value.code == "scope_escalation"
     assert "OAuth2Delete" not in caught.value.message, "scope names are for the log, not the user"
     with pytest.raises(SecretNotFoundError):
-        await store.get(client_secret_ref(FS_MCP.name))  # nothing was stored
+        await store.get(client_secret_ref(STRICT.name))  # nothing was stored
 
 
 # ------------------------------------------------------------------- authorize
@@ -206,7 +210,11 @@ async def test_exchange_sends_the_verifier_and_stores_an_expiry(
     assert seen["client_secret"] == "csecret"
     assert seen["resource"] == FS_MCP.resource
     assert token == HostedToken(
-        access_token="at", refresh_token="rt", expires_at=4599.0, resource=FS_MCP.resource
+        access_token="at",
+        refresh_token="rt",
+        expires_at=4599.0,
+        resource=FS_MCP.resource,
+        scopes=FS_MCP.scopes,
     )
 
 
@@ -218,7 +226,7 @@ async def test_exchange_refuses_a_token_granting_delete(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
     with pytest.raises(RemoteAuthError) as caught:
-        await exchange_code(FS_MCP, CLIENT, code="c", code_verifier="v", redirect_uri=REDIRECT)
+        await exchange_code(STRICT, CLIENT, code="c", code_verifier="v", redirect_uri=REDIRECT)
     assert caught.value.code == "scope_escalation"
 
 
@@ -264,8 +272,41 @@ async def test_refresh_still_refuses_broader_returned_scopes(
 
     monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
     with pytest.raises(RemoteAuthError) as caught:
-        await refresh_token(FS_MCP, CLIENT, HostedToken("at1", "rt1", 0.0), now=1.0)
+        await refresh_token(STRICT, CLIENT, HostedToken("at1", "rt1", 0.0), now=1.0)
     assert caught.value.code == "scope_escalation"
+
+
+async def test_fs_mcp_accepts_its_vendors_wider_grant_and_records_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR-035 §4 amendment (SOLUSDEV-330): a subscribed account always gets all
+    four scopes from mcp-auth. fs-mcp accepts and records them; Delete/ReadPII stay
+    unreachable because SOL only ever sees the allowlisted tools."""
+
+    def handler(_url: str, _kwargs: dict[str, Any]) -> httpx.Response:
+        return _json_response(
+            200, {"access_token": "at", "refresh_token": "rt", "expires_in": 60, "scope": ALL_FOUR}
+        )
+
+    monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
+    exchanged = await exchange_code(
+        FS_MCP, CLIENT, code="c", code_verifier="v", redirect_uri=REDIRECT, now=0.0
+    )
+    refreshed = await refresh_token(FS_MCP, CLIENT, exchanged, now=0.0)
+    for token in (exchanged, refreshed):
+        assert token.scopes == tuple(sorted(ALL_FOUR.split()))
+    assert HostedToken.from_json(refreshed.to_json()) == refreshed
+
+
+async def test_fs_mcp_registration_accepts_the_wider_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(_url: str, _kwargs: dict[str, Any]) -> httpx.Response:
+        return _json_response(201, {"client_id": "cid", "scope": ALL_FOUR})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
+    client = await ensure_client(InMemorySecretStore(), FS_MCP, redirect_uri=REDIRECT)
+    assert client.client_id == "cid"
 
 
 async def test_refresh_takes_a_rotated_refresh_token(monkeypatch: pytest.MonkeyPatch) -> None:

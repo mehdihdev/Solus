@@ -67,6 +67,16 @@ def test_fs_mcp_never_requests_delete_or_pii() -> None:
     assert FS_MCP.scopes == ("OAuth2Read", "OAuth2Write")
 
 
+def test_only_fs_mcp_accepts_a_wider_grant() -> None:
+    """ADR-035 §4 amendment (SOLUSDEV-330): the exemption is per spec, opt-in."""
+    for spec in HOSTED_SERVERS.values():
+        assert spec.accepts_wider_grant is (spec is FS_MCP)
+    assert (
+        RemoteMCPSpec(name="x", url="https://x", source_type=FS_MCP.source_type).accepts_wider_grant
+        is False
+    )
+
+
 def test_session_ending_and_billing_tools_are_not_exposed_at_all() -> None:
     """`logout` ends the customer's session and `set_api_allocation` re-points
     which account is billed. Neither is something SOL should be able to propose,
