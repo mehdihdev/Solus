@@ -158,6 +158,24 @@ absent before the write). A write that verifies but shows no new part is
 `mutation_unverified`. The intended chain for adding a part to an assembly is
 `create_circle_sketch` → `extrude_new` → `insert_part` → a mate.
 
+## Planar faces of one part — SOLUSDEV-330 (tier-1 amendment)
+
+`onshape.find_planar_faces` is a read (no confirmation) that returns a part's
+largest flat faces from ONE `GET /api/v6/partstudios/d/{d}/w/{w}/e/{e}/bodydetails`
+with includeGeometricData=true. It exists because SOL had no direct way to pick a
+face for `create_circle_sketch` and spent whole turns paging
+`inspect_assembly_geometry` circles. Arguments: document_id, element_id,
+optional workspace_id, exactly one of part_id or part_name (a case-insensitive
+name fragment, 1..120 characters), min_area_mm2 (>=0, default 0) and limit
+(1..25, default 8). Unknown fields are rejected before any read.
+
+Each matching part returns part_id, its printable name (bounded), the count of
+planar faces, and up to `limit` planar faces sorted by area, largest first:
+face_id, area_mm2, origin_mm, unit normal and box_mm. Units are converted from
+Onshape's metres. Coordinates are Part Studio coordinates, not assembly ones.
+Faces with a non-finite or malformed area, origin or normal are skipped, never
+trusted. No match is an empty list, not an error.
+
 ## Circle sketch on an observed planar face
 
 `onshape.create_circle_sketch` adds one `newSketch` to the chosen Part Studio.
