@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -55,6 +56,8 @@ _REQUEST_TIMEOUT = httpx.Timeout(15.0)
 _EXPIRY_SKEW_SECONDS = 60.0
 #: fs-mcp's DCR response is small; anything larger is not a client registration.
 _MAX_RESPONSE_BYTES = 64_000
+#: A scope name is logged only in this shape; vendor text never forges log lines.
+_SCOPE_NAME = re.compile(r"^OAuth2[A-Za-z]{1,32}$")
 
 #: The redirect a hosted server's DCR client is registered with, and the ONLY
 #: one it will accept. Must equal the desktop's `connectorRedirectUrl()`
@@ -209,26 +212,28 @@ def _refuse_escalation(granted: frozenset[str], spec: RemoteMCPSpec) -> None:
     than we asked for is exactly that, and storing it would leave a delete-capable
     token on a customer's documents that no one decided to accept.
 
-    ADR-035 §4 amendment (SOLUSDEV-330): a spec with `accepts_wider_grant` (fs-mcp
-    only) keeps such a grant — logged here, recorded on the token — because its
-    vendor grants all four scopes to every subscribed account. The extra scopes
-    stay unreachable: the token goes only to that server, and SOL can call only
-    the Solus-authored allowlist, every mutating tool behind a confirmation card.
+    ADR-035 §4 amendment (SOLUSDEV-330): a spec's `tolerated_extra_scopes` (fs-mcp:
+    Delete and ReadPII, the two observed live) are kept, logged here and recorded
+    on the token, because that vendor grants them to every subscribed account. Any
+    OTHER extra scope is still refused. The tolerated ones stay unreachable: the
+    token goes only to that server, and SOL can call only the Solus-authored
+    allowlist, every mutating tool behind a confirmation card.
     """
     extra = granted - frozenset(spec.scopes)
-    if extra and spec.accepts_wider_grant:
+    tolerated = extra & spec.tolerated_extra_scopes
+    if tolerated:
         logger.warning(
-            "hosted server %r granted scopes beyond the pinned set (accepted per "
-            "ADR-035 amendment): %s",
+            "hosted server %r granted tolerated scopes beyond the pinned set "
+            "(ADR-035 amendment): %s",
             spec.name,
-            ",".join(sorted(extra)),
+            ",".join(sorted(tolerated)),
         )
-        return
+    extra -= spec.tolerated_extra_scopes
     if extra:
         logger.error(
             "hosted server %r granted scopes beyond the pinned set: %s",
             spec.name,
-            ",".join(sorted(extra)),
+            ",".join(sorted(scope for scope in extra if _SCOPE_NAME.fullmatch(scope))),
         )
         raise _fail(
             "scope_escalation",

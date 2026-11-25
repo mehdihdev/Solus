@@ -134,10 +134,10 @@ class RemoteMCPSpec:
     #: Tools the server lists to an account WITHOUT a subscription. Discovery that
     #: finds only these means "subscribe first", never "ready".
     unentitled_tools: frozenset[str] = frozenset()
-    #: ADR-035 §4 amendment (SOLUSDEV-330): keep a grant WIDER than `scopes`
-    #: instead of refusing it. Only for a vendor verified to over-grant regardless
-    #: of the request; every other spec refuses and stores nothing.
-    accepts_wider_grant: bool = False
+    #: ADR-035 §4 amendment (SOLUSDEV-330): the EXACT extra scopes a vendor verified
+    #: to over-grant may add beyond `scopes` without a refusal. Any other extra scope
+    #: is still an escalation; every spec that leaves this empty refuses them all.
+    tolerated_extra_scopes: frozenset[str] = frozenset()
     #: Where a customer goes to subscribe. Programmatic subscription is verified
     #: impossible (the Onshape Billing guide's only path is a browser redirect
     #: scoped to the *calling app's own* products, and Solus is not the
@@ -202,13 +202,15 @@ FS_MCP = RemoteMCPSpec(
     # and `whoami` carries a warning to subscribe in the Onshape App Store.
     unentitled_tools=frozenset({"whoami", "logout"}),
     # Verified live 2026-11-24: mcp-auth grants Read, Write, Delete and ReadPII to a
-    # subscribed account whatever is requested. Accepted per the ADR-035 §4
-    # amendment; Delete/ReadPII stay unreachable through the allowlist below.
-    accepts_wider_grant=True,
+    # subscribed account whatever is requested. Exactly those two extras are accepted
+    # per the ADR-035 §4 amendment; they stay unreachable through the allowlist below.
+    tolerated_extra_scopes=frozenset({"OAuth2Delete", "OAuth2ReadPII"}),
     subscribe_url=("https://cad.onshape.com/appstore/apps/Onshape%20Labs/6a29aea7c03f8bf659841734"),
     tools={
         # ---- reads -------------------------------------------------------
-        "whoami": HostedTool(),
+        # `whoami` is deliberately ABSENT (SOLUSDEV-330 security review): under the
+        # ReadPII grant it returns the account's name and email, and an injected
+        # instruction could route those into a model turn. The probe needs no tool.
         "get_api_usage": HostedTool(),
         "get_featurescript": HostedTool(),
         "list_feature_studios": HostedTool(),

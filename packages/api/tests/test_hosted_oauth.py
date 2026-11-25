@@ -31,7 +31,7 @@ from solus_api.connectors.secrets import InMemorySecretStore, SecretNotFoundErro
 
 REDIRECT = "http://localhost:53682/auth/callback"
 #: A hosted spec that keeps ADR-035 §4's original rule: a wider grant is refused.
-STRICT = dataclasses.replace(FS_MCP, name="strict", accepts_wider_grant=False)
+STRICT = dataclasses.replace(FS_MCP, name="strict", tolerated_extra_scopes=frozenset())
 ALL_FOUR = "OAuth2Read OAuth2Write OAuth2Delete OAuth2ReadPII"
 CLIENT = HostedClient(client_id="cid", client_secret="csecret")
 
@@ -296,6 +296,24 @@ async def test_fs_mcp_accepts_its_vendors_wider_grant_and_records_it(
     for token in (exchanged, refreshed):
         assert token.scopes == tuple(sorted(ALL_FOUR.split()))
     assert HostedToken.from_json(refreshed.to_json()) == refreshed
+
+
+async def test_fs_mcp_refuses_a_scope_beyond_the_approved_two(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Security review M1: the amendment accepts Delete and ReadPII, the two scopes
+    observed live. Anything else Onshape adds later (purchase, share) is a new
+    decision, so it is refused and nothing is stored."""
+
+    def handler(_url: str, _kwargs: dict[str, Any]) -> httpx.Response:
+        return _json_response(
+            200, {"access_token": "at", "expires_in": 60, "scope": ALL_FOUR + " OAuth2Purchase"}
+        )
+
+    monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
+    with pytest.raises(RemoteAuthError) as caught:
+        await exchange_code(FS_MCP, CLIENT, code="c", code_verifier="v", redirect_uri=REDIRECT)
+    assert caught.value.code == "scope_escalation"
 
 
 async def test_fs_mcp_registration_accepts_the_wider_grant(

@@ -67,14 +67,21 @@ def test_fs_mcp_never_requests_delete_or_pii() -> None:
     assert FS_MCP.scopes == ("OAuth2Read", "OAuth2Write")
 
 
-def test_only_fs_mcp_accepts_a_wider_grant() -> None:
-    """ADR-035 §4 amendment (SOLUSDEV-330): the exemption is per spec, opt-in."""
+def test_only_fs_mcp_tolerates_extra_scopes_and_only_the_approved_two() -> None:
+    """ADR-035 §4 amendment (SOLUSDEV-330): per spec, opt-in, and exactly the two
+    scopes observed live — never "anything wider"."""
     for spec in HOSTED_SERVERS.values():
-        assert spec.accepts_wider_grant is (spec is FS_MCP)
-    assert (
-        RemoteMCPSpec(name="x", url="https://x", source_type=FS_MCP.source_type).accepts_wider_grant
-        is False
-    )
+        expected = {"OAuth2Delete", "OAuth2ReadPII"} if spec is FS_MCP else set()
+        assert spec.tolerated_extra_scopes == expected
+    default = RemoteMCPSpec(name="x", url="https://x", source_type=FS_MCP.source_type)
+    assert default.tolerated_extra_scopes == frozenset()
+
+
+def test_whoami_is_not_exposed_under_a_readpii_grant() -> None:
+    """Security review M2: with ReadPII granted, whoami returns the account's name and
+    email; an injected instruction could route that into a model turn. The probe
+    does not need it registered."""
+    assert not FS_MCP.exposes("whoami")
 
 
 def test_session_ending_and_billing_tools_are_not_exposed_at_all() -> None:

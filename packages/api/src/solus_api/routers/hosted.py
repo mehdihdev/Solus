@@ -209,20 +209,15 @@ async def _probe(
         # the honest answer is both remedies plus what the server actually said.
         logger.info("hosted probe for %r failed: %s", spec.name, exc.code)
         return STATE_SUBSCRIPTION_REQUIRED, [], exc.message
-    if tools and all(tool.remote_name in spec.unentitled_tools for tool in tools):
-        # SOLUSDEV-330: an unsubscribed account still lists its identity tools.
+    if all(tool.remote_name in spec.unentitled_tools for tool in tools):
+        # SOLUSDEV-330: an unsubscribed account still lists identity tools, and an
+        # account offering nothing Solus exposes reads the same way to the person.
         return (
             STATE_SUBSCRIPTION_REQUIRED,
             [],
             "Your Onshape account is signed in but not subscribed to the FeatureScript "
             "app, so it offers no editing tools. Subscribe in the Onshape App Store, "
             "then check again.",
-        )
-    if not tools:
-        return (
-            STATE_SUBSCRIPTION_REQUIRED,
-            [],
-            "The FeatureScript service accepted the sign-in but offered no tools.",
         )
     rows = [
         {
