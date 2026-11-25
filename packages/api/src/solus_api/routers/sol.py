@@ -1431,7 +1431,9 @@ async def post_message(
         registry,
         body.action_mode,
         force_confirmation=force_confirmation,
-        enter_only_exempt=wake is not None,
+        # Only the force the wake itself added is lifted for a bare Enter: a surface that asked
+        # for every card (the Hardware page always does) keeps Enter on a card too.
+        enter_only_exempt=wake is not None and not body.force_confirmation,
     )
     turn_sync = create_turn_sync(request, settings, ctx, sessionmaker)
 

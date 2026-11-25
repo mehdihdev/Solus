@@ -131,7 +131,8 @@ class BuildExecutionPolicy:
         self.mode = mode
         self._force_confirmation = force_confirmation
         #: A wake turn (§11.2, Phase 4 M1) forces every card except a bare Enter, which still
-        #: passes `auto_judge` and the two-preview waiting check below.
+        #: passes `auto_judge` and the two-preview waiting check below. The caller sets it only
+        #: when the wake alone forced the turn, never over a surface's own review-only flag.
         self._enter_only_exempt = enter_only_exempt
         self._consumed: set[str] = set()
         self._consumed_ids: set[str] = set()

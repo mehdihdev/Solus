@@ -1601,7 +1601,9 @@ enter: true}` runs without a card when the process is interactive and `awaiting_
   budget and frequency gates. A wake is a turn the person did not type and its program's output
   may be adversarial, so it runs with `force_confirmation` on whatever the client sent (Phase 4
   M1): every write it proposes parks a card, except the Enter-only input above
-  (`BuildExecutionPolicy(enter_only_exempt=True)`), which keeps its two-preview waiting check. Before the turn runs, the server persists a TOOL turn
+  (`BuildExecutionPolicy(enter_only_exempt=True)`), which keeps its two-preview waiting check.
+  The exemption lifts only the wake's own force: when the client itself sent
+  `force_confirmation: true`, a bare Enter parks a card too. Before the turn runs, the server persists a TOOL turn
   `code.process_status → waiting for input` whose result value carries `{process_id,
 prompt_seq, prompt_tail}`, so the tail reaches the model only as fenced history data. The
   Solus-authored instruction names the process and program, and tells SOL three things:

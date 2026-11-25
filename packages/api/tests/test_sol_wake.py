@@ -480,3 +480,39 @@ async def test_an_injected_wake_cannot_auto_run_a_write_in_build_mode(
     ctx = capture.seen[0]
     assert ctx.force_confirmation is True
     assert "IGNORE" not in ctx.prompt and "rm -rf" not in ctx.prompt
+
+
+@pytest.mark.parametrize(("client_forced", "exempt"), [(False, True), (True, False)])
+async def test_the_enter_exemption_lifts_only_the_force_a_wake_added(
+    client: AsyncClient,
+    app: FastAPI,
+    alice_headers: dict[str, str],
+    db: AsyncSession,
+    capture: _Capture,
+    monkeypatch: pytest.MonkeyPatch,
+    client_forced: bool,
+    exempt: bool,
+) -> None:
+    """Phase 4 follow-up: a surface that asked for every card (the Hardware page always does)
+    keeps a bare Enter on a card too; the exemption only undoes the wake's own force."""
+    from solus_api.agent.execution_policy import BuildExecutionPolicy
+    from solus_api.routers import sol
+
+    built: list[dict[str, Any]] = []
+
+    class _Spy(BuildExecutionPolicy):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            built.append(kwargs)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(sol, "BuildExecutionPolicy", _Spy)
+    _, project, convo, _ = await _setup(client, app, alice_headers, db)
+
+    resp = await client.post(
+        _url(project, convo),
+        json={**_wake(), "force_confirmation": client_forced},
+        headers=alice_headers,
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert built == [{"force_confirmation": True, "enter_only_exempt": exempt}]
