@@ -1,5 +1,6 @@
 """Only account-scoped immutable default-configuration reads may be reused."""
 
+from collections.abc import Iterator
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
@@ -7,6 +8,16 @@ import httpx
 import pytest
 from solus_api.connectors.httpcache import InMemoryCacheStore
 from solus_api.connectors.integration_cache import IntegrationCache
+
+
+@pytest.fixture(autouse=True)
+def _fresh_oversized_memo() -> Iterator[None]:
+    """The oversized-spec memo is process-wide; no test may see another's table."""
+    from solus_api.connectors import onshape_read_cache
+
+    onshape_read_cache._OVERSIZED.clear()
+    yield
+    onshape_read_cache._OVERSIZED.clear()
 
 
 def reader(account: str = "account-a", cache: IntegrationCache | None = None) -> Any:

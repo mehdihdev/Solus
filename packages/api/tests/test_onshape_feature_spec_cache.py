@@ -1,5 +1,6 @@
 """Feature specs are reusable only at a freshly observed immutable revision."""
 
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -10,6 +11,17 @@ from solus_api.connectors.httpcache import InMemoryCacheStore
 from solus_api.connectors.integration_cache import IntegrationCache
 from solus_api.connectors.onshape import OnshapeConnector
 from solus_api.connectors.onshape_ops import _get_feature_specs, _preview_add_feature
+
+
+@pytest.fixture(autouse=True)
+def _fresh_oversized_memo() -> Iterator[None]:
+    """The oversized-spec memo is process-wide; no test may see another's table."""
+    from solus_api.connectors import onshape_read_cache
+
+    onshape_read_cache._OVERSIZED.clear()
+    yield
+    onshape_read_cache._OVERSIZED.clear()
+
 
 SPECS = {"featureSpecs": [{"featureType": "extrude", "parameters": []}]}
 ARGS = {
@@ -101,8 +113,8 @@ def _big_specs(size: int) -> dict[str, Any]:
 async def test_a_large_valid_spec_table_is_used_without_caching() -> None:
     """SOLUSDEV-330: a real imported-STEP Part Studio returned a 9.57 MB spec table.
     The 8 MiB acquisition bound refused it as 'invalid values', which broke every
-    spec-verified write on that document. Like donor geometry, a valid table above
-    the cache's 8 MiB storage ceiling is returned, just not cached."""
+    spec-verified write on that document. A valid table above the shared cache's
+    8 MiB storage ceiling is returned and kept in a bounded in-process memo."""
     big = _big_specs(10 * 1024 * 1024)
     subject = connector()
     read = AsyncMock(return_value=big)
@@ -110,7 +122,9 @@ async def test_a_large_valid_spec_table_is_used_without_caching() -> None:
     async with httpx.AsyncClient() as client:
         assert await fetch(subject, client) == big
         assert await fetch(subject, client) == big
-    assert read.await_count == 2, "above the storage ceiling, so refetched rather than cached"
+    # Above the shared cache's 8 MiB ceiling, a small in-process memo keeps the
+    # immutable table, so decide's locked preview reuses park time's download.
+    assert read.await_count == 1
 
 
 async def test_an_oversized_spec_table_fails_with_a_size_diagnostic(

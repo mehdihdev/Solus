@@ -11,6 +11,7 @@ accepted here.
 import asyncio
 import json
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -20,7 +21,7 @@ from typing import Any, Final, Literal, cast
 import httpx
 
 from solus_api.connectors.contracts import ConnectorError
-from solus_api.connectors.integration_cache import IntegrationCache
+from solus_api.connectors.integration_cache import DEFAULT_MAX_PAYLOAD_BYTES, IntegrationCache
 from solus_api.connectors.onshape import ONSHAPE_ID_RE
 
 #: SOLUSDEV-330: a real imported-STEP Part Studio returned a 9.57 MB spec table, so
@@ -28,6 +29,26 @@ from solus_api.connectors.onshape import ONSHAPE_ID_RE
 #: returned uncached, exactly as large donors are.
 _MAX_SPEC_BYTES = 32 * 1024 * 1024
 _MAX_DONOR_BYTES = 32 * 1024 * 1024
+
+
+#: Immutable spec tables too big for the shared cache's per-entry ceiling, kept
+#: in-process as encoded JSON so decide's locked preview reuses park time's
+#: download (SOLUSDEV-330). Keyed by the same account-isolated cache key; bounded.
+_OVERSIZED_MAX_ENTRIES: Final = 2
+_OVERSIZED_MAX_BYTES: Final = 40 * 1024 * 1024
+_OVERSIZED: "OrderedDict[str, str]" = OrderedDict()
+
+
+def _remember_oversized(key: str, value: Any) -> None:
+    encoded = json.dumps(value, allow_nan=False, separators=(",", ":"))
+    if len(encoded) <= DEFAULT_MAX_PAYLOAD_BYTES or len(encoded) > _OVERSIZED_MAX_BYTES:
+        return  # the shared cache holds it, or it is too big to hold at all
+    _OVERSIZED[key] = encoded
+    _OVERSIZED.move_to_end(key)
+    while len(_OVERSIZED) > _OVERSIZED_MAX_ENTRIES or (
+        sum(len(v) for v in _OVERSIZED.values()) > _OVERSIZED_MAX_BYTES
+    ):
+        _OVERSIZED.popitem(last=False)
 
 
 class PayloadTooLargeError(ValueError):
@@ -103,10 +124,16 @@ class OnshapeReadCache:
         async def acquire() -> Any:
             return _snapshot(await fetch(), max_bytes=max_bytes)
 
+        if kind == "feature_spec" and key in _OVERSIZED:
+            _OVERSIZED.move_to_end(key)
+            return json.loads(_OVERSIZED[key])
         result = await self._cache.fetch(
             key, ttl_seconds=self._cache.payload_ttl_seconds, fetch=acquire
         )
-        return _snapshot(result.value, max_bytes=max_bytes)
+        value = _snapshot(result.value, max_bytes=max_bytes)
+        if kind == "feature_spec":
+            _remember_oversized(key, value)
+        return value
 
 
 def validated_feature_specs(body: Any) -> dict[str, Any]:
