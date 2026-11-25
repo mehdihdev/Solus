@@ -250,7 +250,10 @@ def test_runs_the_pinned_binary_with_a_fixed_argv_in_a_private_cwd(tmp_path: Pat
     ]
     cwd = Path(record["cwd"])
     assert cwd.name.startswith("solus-spice-") and not cwd.exists()
-    assert record["env"] == {"HOME": str(cwd), "SPICE_ASCIIRAWFILE": "1", "LC_ALL": "C"}
+    # macOS's loader adds `__CF_USER_TEXT_ENCODING` to every process and `/var` is `/private/var`
+    env = {k: v for k, v in record["env"].items() if k != "__CF_USER_TEXT_ENCODING"}
+    assert Path(env.pop("HOME")).resolve() == cwd.resolve()
+    assert env == {"SPICE_ASCIIRAWFILE": "1", "LC_ALL": "C"}
     # Solus wrote the deck into the private directory, and no init file is beside it
     assert record["listing"] == ["deck.cir", "stderr.txt", "stdout.txt"]
     deck = record["deck"].splitlines()
@@ -309,7 +312,8 @@ def test_the_child_runs_under_limits_and_a_wall_timeout(
     _run(fake)
     limits = _record(fake)["limits"]
     assert limits["RLIMIT_CPU"][1] <= 20
-    assert limits["RLIMIT_AS"][1] <= 2 * 1024**3
+    if sys.platform != "darwin":  # macOS accepts no lower address-space cap; Linux workers do
+        assert limits["RLIMIT_AS"][1] <= 2 * 1024**3
     assert limits["RLIMIT_FSIZE"] == [MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES]
     # review Minor 3: a child killed at a cap (SIGXCPU, SIGXFSZ) dumps no core, file or piped
     assert limits["RLIMIT_CORE"] == [0, 0]

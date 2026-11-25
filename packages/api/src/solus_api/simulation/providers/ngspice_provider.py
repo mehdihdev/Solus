@@ -290,7 +290,7 @@ def pinned_simulator(path: Path | None) -> Path | None:
     return resolved if stat.S_ISREG(mode) and os.access(resolved, os.X_OK) else None
 
 
-#: The PATH an engine child gets: MuJoCo shells out to `sysctl` on macOS when imported (its
+#: The PATH an engine child gets: the physics engine shells out to `sysctl` on macOS on import (its
 #: Rosetta check, SOLUSDEV-330), so a child with none fails every build. Fixed system
 #: directories only, never the caller's PATH.
 CHILD_PATH: Final = "/usr/sbin:/usr/bin:/bin"
