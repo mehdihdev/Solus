@@ -9,7 +9,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -71,10 +71,10 @@ def _invalid(message: str) -> ConnectorError:
     return ConnectorError("api_error", message)
 
 
-def _unverified() -> ConnectorError:
+def _unverified(what: str = "cut") -> ConnectorError:
     return ConnectorError(
         "mutation_unverified",
-        "The cut may have been applied, but its result could not be verified. "
+        f"The {what} may have been applied, but its result could not be verified. "
         "Inspect the Onshape feature tree before retrying.",
     )
 
@@ -165,7 +165,12 @@ class _Cut:
             # caller schema validation. No other unknown field is accepted.
             args = model.model_validate({k: v for k, v in raw.items() if k != "_documents"})
         except ValidationError:
-            raise ConnectorError("config_invalid", "Invalid scoped extrusion arguments") from None
+            raise ConnectorError(
+                "config_invalid",
+                "Invalid scoped cut arguments"
+                if operation == REMOVE
+                else "Invalid new-part arguments",
+            ) from None
         if not args.name.strip() or not args.name.isprintable():
             raise ConnectorError("config_invalid", "The cut name must be printable and nonempty")
         workspace = await workspace_for(connector, client, args.model_dump(exclude_none=True))
@@ -353,30 +358,40 @@ async def preview_cut(
 
 
 def preview_rows(cut: _Cut) -> list[dict[str, Any]]:
-    scope = (
-        [
-            ("Only target part", f"{(cut.part or {}).get('name', '')} / {cut.args.part_id}"),
-            ("Operation and scope", "REMOVE; defaultScope=false; one explicit target part"),
-        ]
-        if isinstance(cut.args, CutArgs)
-        else [("Operation and scope", "NEW; creates a new part, merged into no existing part")]
+    """The approval card. A cut keeps its original row order exactly."""
+    args = cut.args
+    is_cut = isinstance(args, CutArgs)
+    target = (
+        [("Only target part", f"{(cut.part or {}).get('name', '')} / {args.part_id}")]
+        if isinstance(args, CutArgs)
+        else []
+    )
+    operation = (
+        "REMOVE; defaultScope=false; one explicit target part"
+        if is_cut
+        else "NEW; creates a new part, merged into no existing part"
     )
     values = [
-        ("Cut" if isinstance(cut.args, CutArgs) else "New part", cut.args.name),
-        ("Part Studio", f"{cut.args.document_id} / {cut.workspace} / {cut.args.element_id}"),
+        ("Cut" if is_cut else "New part", args.name),
+        ("Part Studio", f"{args.document_id} / {cut.workspace} / {args.element_id}"),
         ("Source microversion", cut.tree["sourceMicroversion"]),
         ("Built-in specification fingerprint", cut.spec_fingerprint),
         (
             "Sketch regions",
-            f"All sketch regions: {cut.sketch.get('name', '')} / {cut.args.sketch_feature_id}",
+            f"All sketch regions: {cut.sketch.get('name', '')} / {args.sketch_feature_id}",
         ),
-        ("Blind depth", f"{cut.args.depth_mm} mm"),
-        ("Opposite direction", str(cut.args.opposite_direction).lower()),
-        *scope,
+        *target,
+        ("Blind depth", f"{args.depth_mm} mm"),
+        ("Opposite direction", str(args.opposite_direction).lower()),
+        ("Operation and scope", operation),
     ]
     if any(len(value) > 400 or not value.isprintable() for _, value in values):
         raise _invalid("The cut preview cannot be represented completely")
     return [{"label": label, "before": None, "after": value} for label, value in values]
+
+
+def _what(cut: _Cut) -> str:
+    return "cut" if cut.operation == REMOVE else "new part"
 
 
 async def _write(connector: OnshapeConnector, client: httpx.AsyncClient, cut: _Cut) -> str:
@@ -405,7 +420,7 @@ async def _write(connector: OnshapeConnector, client: httpx.AsyncClient, cut: _C
         after = await connector.get_json(client, f"{cut.base}/features", what="cut verification")
         cut.verify(after, identity)
     except (ConnectorError, httpx.HTTPError, ValueError, TypeError) as error:
-        raise _unverified() from error
+        raise _unverified(_what(cut)) from error
     return identity
 
 
@@ -414,12 +429,12 @@ async def extrude_cut(
 ) -> dict[str, Any]:
     cut = await _Cut.observe(connector, client, args)
     identity = await _write(connector, client, cut)
-    assert isinstance(cut.args, CutArgs)
+    observed = cast(CutArgs, cut.args)  # observe() validated CutArgs for REMOVE
     return {
         "feature_id": identity,
-        "name": cut.args.name,
+        "name": observed.name,
         "feature_type": "extrude",
-        "part_id": cut.args.part_id,
+        "part_id": observed.part_id,
     }
 
 
@@ -465,9 +480,9 @@ async def extrude_new(
             and part["partId"] not in body.parts_before
         )
     except (ConnectorError, httpx.HTTPError, TypeError):
-        raise _unverified() from None
+        raise _unverified("new part") from None
     if not created:
-        raise _unverified()
+        raise _unverified("new part")
     return {
         "feature_id": identity,
         "name": body.args.name,

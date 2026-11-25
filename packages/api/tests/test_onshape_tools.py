@@ -20,6 +20,7 @@ from fixtures.onshape_sample import DOCUMENT_LIST, VARIABLES, WORKSPACE_INFO
 from solus_api.agent.tools.onshape_tools import build_onshape_tools
 from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolCall, ToolErrorCode
+from solus_api.agent.tools.tool import ToolException
 from solus_api.connectors.contracts import Credentials
 from solus_api.connectors.onshape import ONSHAPE_API_BASE, OnshapeConnector
 from solus_api.connectors.onshape_confirmation import ConfirmedOnshapeTool
@@ -603,10 +604,82 @@ async def test_the_guard_covers_reads_not_only_writes(
         ("onshape.get_body_details", {"document_id": "untracked", "element_id": "e1"}),
         ("onshape.get_variables", {"document_id": "untracked", "element_id": "e1"}),
         ("onshape.get_feature_tree", {"document_id": "untracked", "element_id": "e1"}),
+        # SOLUSDEV-330 security review H1: the new face read is guarded the same way.
+        (
+            "onshape.find_planar_faces",
+            {"document_id": "untracked", "element_id": "e1", "part_name": "finger"},
+        ),
     ):
         result = await registry.invoke(ToolCall(tool=tool, args=args))
         assert result.error is not None, tool
         assert result.error.code is ToolErrorCode.NOT_FOUND, tool
+
+
+_NEW_BODY_ARGS = {
+    "workspace_id": "w1",
+    "element_id": "e1",
+    "sketch_feature_id": "sketch1",
+    "name": "FSR pad",
+    "depth_mm": 0.5,
+    "opposite_direction": False,
+}
+
+
+@respx.mock
+async def test_extrude_new_refuses_an_untracked_document_before_vendor_io(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """SOLUSDEV-330 security review H1: the new write's preview (what parks the card)
+    is scoped to the project's tracked documents like every other operation."""
+    project_id, ref = await _seed_access(maker, "write")
+    store = InMemorySecretStore()
+    await store.put(ref, "token")
+    tools = {
+        tool.descriptor.name: tool
+        for tool in build_onshape_tools(
+            maker, project_id, secret_store=store, connectors=_connectors()
+        )
+    }
+    with pytest.raises(ToolException) as caught:
+        await tools["onshape.extrude_new"].preview(  # type: ignore[attr-defined]
+            {**_NEW_BODY_ARGS, "document_id": "untracked"}
+        )
+    assert caught.value.code is ToolErrorCode.NOT_FOUND
+    assert len(respx.calls) == 0
+
+
+@respx.mock
+async def test_new_tools_never_reach_another_projects_document(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The cross-tenant invariant for both new tools: project B's registry cannot
+    read or preview a write against the document project A tracks."""
+    _project_a, ref_a = await _seed(maker, documents=["docA"])
+    # B may edit its own models, so a refusal can only come from the scoping.
+    project_b, ref_b = await _seed_access(maker, "write")
+    store = InMemorySecretStore()
+    await store.put(ref_a, "token-a")
+    await store.put(ref_b, "token-b")
+    registry = _registry(maker, project_b, store)
+    read = await registry.invoke(
+        ToolCall(
+            tool="onshape.find_planar_faces",
+            args={"document_id": "docA", "element_id": "e1", "part_name": "finger"},
+        )
+    )
+    assert read.error is not None and read.error.code is ToolErrorCode.NOT_FOUND
+    tools = {
+        tool.descriptor.name: tool
+        for tool in build_onshape_tools(
+            maker, project_b, secret_store=store, connectors=_connectors()
+        )
+    }
+    with pytest.raises(ToolException) as caught:
+        await tools["onshape.extrude_new"].preview(  # type: ignore[attr-defined]
+            {**_NEW_BODY_ARGS, "document_id": "docA"}
+        )
+    assert caught.value.code is ToolErrorCode.NOT_FOUND
+    assert len(respx.calls) == 0
 
 
 @respx.mock

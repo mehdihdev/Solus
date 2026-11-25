@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from solus_api.connectors.contracts import ConnectorError
 from solus_api.connectors.onshape import ONSHAPE_ID_RE, OnshapeConnector
+from solus_api.connectors.onshape_cut import FEATURE_ID_RE
 from solus_api.connectors.onshape_ops import OnshapeOperation, _element_read
 
 Identity = Annotated[str, Field(pattern=ONSHAPE_ID_RE.pattern, min_length=1)]
@@ -40,29 +41,37 @@ class FaceArgs(BaseModel):
         return self
 
 
-def _finite(value: Any) -> float | None:
-    """A finite JSON number (never a bool), else None."""
+def _finite(value: Any, scale: float = 1.0) -> float | None:
+    """A JSON number (never a bool) that stays finite after scaling, else None.
+    A vendor int too large for a float, or one that overflows once converted to
+    mm, is malformed geometry and is skipped (code review M1)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) else None
+    try:
+        scaled = float(value) * scale
+    except OverflowError:
+        return None
+    return scaled if math.isfinite(scaled) else None
 
 
 def _vector(value: Any, scale: float = 1.0) -> list[float] | None:
     if not isinstance(value, dict):
         return None
-    out = [_finite(value.get(axis)) for axis in "xyz"]
+    out = [_finite(value.get(axis), scale) for axis in "xyz"]
     if any(v is None for v in out):
         return None
-    return [round(v * scale, 4) for v in out if v is not None]
+    return [round(v, 4) for v in out if v is not None]
 
 
 def _planar(face: Any) -> dict[str, Any] | None:
-    if not isinstance(face, dict) or not isinstance(face.get("id"), str):
+    # Only deterministic Onshape ids pass: they go straight into create_circle_sketch,
+    # and anything else is vendor text, not an id (security review L1).
+    if not isinstance(face, dict) or not _deterministic(face.get("id")):
         return None
     surface = face.get("surface")
     if not isinstance(surface, dict) or str(surface.get("type", "")).upper() != "PLANE":
         return None
-    area = _finite(face.get("area"))
+    area = _finite(face.get("area"), _MM_PER_M**2)
     origin = _vector(surface.get("origin"), _MM_PER_M)
     normal = _vector(surface.get("normal"))
     if area is None or area <= 0 or origin is None or normal is None:
@@ -72,12 +81,16 @@ def _planar(face: Any) -> dict[str, Any] | None:
     low = _vector(box.get("minCorner"), _MM_PER_M)
     high = _vector(box.get("maxCorner"), _MM_PER_M)
     return {
-        "face_id": face["id"][:64],
-        "area_mm2": round(area * _MM_PER_M**2, 3),
+        "face_id": face["id"],
+        "area_mm2": round(area, 3),
         "origin_mm": origin,
         "normal": normal,
         **({"box_mm": {"min": low, "max": high}} if low and high else {}),
     }
+
+
+def _deterministic(value: Any) -> bool:
+    return isinstance(value, str) and FEATURE_ID_RE.fullmatch(value) is not None
 
 
 def _name(body: dict[str, Any]) -> str:
@@ -109,14 +122,16 @@ async def find_planar_faces(
     needle = (args.part_name or "").casefold()
     parts = []
     for item in bodies:
-        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+        if not isinstance(item, dict) or not _deterministic(item.get("id")):
             continue
         name = _name(item)
         if args.part_id is not None and item["id"] != args.part_id:
             continue
         if args.part_id is None and needle not in name.casefold():
             continue
-        faces = [f for f in map(_planar, item.get("faces") or []) if f is not None]
+        raw_faces = item.get("faces")
+        listed = raw_faces if isinstance(raw_faces, list) else []
+        faces = [f for f in map(_planar, listed) if f is not None]
         kept = sorted(
             (f for f in faces if f["area_mm2"] >= args.min_area_mm2),
             key=lambda f: f["area_mm2"],
@@ -124,7 +139,7 @@ async def find_planar_faces(
         )
         parts.append(
             {
-                "part_id": item["id"][:64],
+                "part_id": item["id"],
                 "name": name,
                 "planar_faces_total": len(faces),
                 "faces": kept[: args.limit],

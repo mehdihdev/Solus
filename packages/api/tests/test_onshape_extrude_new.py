@@ -141,8 +141,63 @@ async def test_a_spec_without_new_is_refused_before_any_write() -> None:
     reads(["ADD", "REMOVE"])
     post = respx.post(f"{BASE}/features")
     with pytest.raises(ConnectorError):
-        await run(preview=True)
+        await run()
     assert post.call_count == 0
+
+
+async def _approved_then_run(execute_args: dict[str, Any]) -> None:
+    """Approve a preview of ARGS, then execute with `execute_args`."""
+    connector = OnshapeConnector(client_id="fixture", client_secret="fixture")
+    async with connector.http(Credentials(token="fixture")) as client:
+        assert OPERATION.preview is not None
+        rows = await OPERATION.preview(connector, client, ARGS)
+        binding = PreviewBinding()
+        binding.remember(ARGS, rows)
+        with binding.execution(execute_args):
+            await OPERATION.run(connector, client, execute_args)
+
+
+@respx.mock
+async def test_changed_arguments_after_approval_refuse_without_writing() -> None:
+    """Security review H2: what runs must be exactly what the person approved."""
+    reads()
+    post = respx.post(f"{BASE}/features")
+    with pytest.raises(ConnectorError):
+        await _approved_then_run({**ARGS, "depth_mm": 50.0})
+    assert post.call_count == 0
+
+
+@respx.mock
+async def test_a_model_changed_after_approval_refuses_without_writing() -> None:
+    reads()
+    post = respx.post(f"{BASE}/features")
+    connector = OnshapeConnector(client_id="fixture", client_secret="fixture")
+    async with connector.http(Credentials(token="fixture")) as client:
+        assert OPERATION.preview is not None
+        rows = await OPERATION.preview(connector, client, ARGS)
+        binding = PreviewBinding()
+        binding.remember(ARGS, rows)
+        respx.get(f"{BASE}/features").respond(200, json=tree(micro="edited"))
+        with pytest.raises(ConnectorError), binding.execution(ARGS):
+            await OPERATION.run(connector, client, ARGS)
+    assert post.call_count == 0
+
+
+@respx.mock
+async def test_a_verified_write_with_no_new_part_is_unverified_in_new_body_words() -> None:
+    reads()
+
+    def posted(request: httpx.Request) -> httpx.Response:
+        feature = {**json.loads(request.content)["feature"], "featureId": "pad1"}
+        respx.get(f"{BASE}/features").respond(200, json=tree([SKETCH, feature], "after"))
+        return httpx.Response(200, json={"feature": feature})
+
+    post = respx.post(f"{BASE}/features").mock(side_effect=posted)
+    with pytest.raises(ConnectorError) as caught:
+        await run()
+    assert caught.value.code == "mutation_unverified"
+    assert "cut" not in caught.value.message.lower()
+    assert post.call_count == 1
 
 
 @respx.mock
