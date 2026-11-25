@@ -132,6 +132,32 @@ with instructions to inspect before retrying, never a retryable credential error
 that could repeat the mutation. Graph synchronization uses the existing successful
 native-write hook. The tool retains requires_confirmation and write tags.
 
+## Blind extrusion to a new body — SOLUSDEV-330 (tier-1 amendment)
+
+`onshape.extrude_new` adds one built-in `extrude` feature that creates a NEW solid
+part from all regions of an existing sketch. It exists because `extrude_cut`
+could only remove material, so SOL had no native way to add geometry (a sensor
+pad) to a tracked Part Studio. Required: document_id, element_id,
+sketch_feature_id, name (1..120 characters), depth_mm (finite >0 and <=10000),
+opposite_direction. workspace_id is optional. There is no part_id: a new body
+merges into nothing. Unknown fields are rejected.
+
+It shares `extrude_cut`'s implementation and every safeguard: tracked-document
+scoping, the fresh feature-tree read, the verified built-in specification and
+its fingerprint, the bound preview (stale previews refuse), sourceMicroversion
+with rejectMicroversionSkew, one POST, readback verification of the exact
+feature and parameters, and `mutation_unverified` with no replay on any
+uncertainty. Payload differences from the cut: operationType
+NewBodyOperationType=NEW, and no booleanScope or defaultScope (both stay at their
+verified vendor defaults). Verified live on 2026-11-24 against a real Part
+Studio: NewBodyOperationType options NEW, ADD, REMOVE, INTERSECT (default NEW).
+
+The preview states "NEW; creates a new part, merged into no existing part". On
+success the tool re-reads the parts list and returns `new_part_ids` (parts
+absent before the write). A write that verifies but shows no new part is
+`mutation_unverified`. The intended chain for adding a part to an assembly is
+`create_circle_sketch` → `extrude_new` → `insert_part` → a mate.
+
 ## Circle sketch on an observed planar face
 
 `onshape.create_circle_sketch` adds one `newSketch` to the chosen Part Studio.

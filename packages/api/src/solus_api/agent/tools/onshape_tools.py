@@ -490,6 +490,7 @@ def _build_tool(
             "onshape.insert_part",
             "onshape.update_feature",
             "onshape.extrude_cut",
+            "onshape.extrude_new",
             "onshape.create_circle_sketch",
             "onshape.create_face_mate_connector",
             "onshape.create_circle_mate_connector",

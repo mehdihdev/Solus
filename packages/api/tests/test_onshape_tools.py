@@ -130,6 +130,8 @@ async def test_read_tools_are_not_confirmation_gated(
         "onshape.update_feature",
         "onshape.insert_part",
         "onshape.extrude_cut",
+        # SOLUSDEV-330: a new solid part from a sketch.
+        "onshape.extrude_new",
         "onshape.create_circle_sketch",
         "onshape.create_face_mate_connector",
         "onshape.create_circle_mate_connector",
