@@ -37,9 +37,8 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import httpx
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.sql.elements import ColumnElement
 
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import InProcessTool, Tool, ToolException
@@ -66,6 +65,7 @@ from solus_api.models import (
     SourceType,
 )
 from solus_api.services.connections import onshape_application_for
+from solus_api.services.onshape_write_sync import usable_onshape_source
 
 if TYPE_CHECKING:
     from solus_api.connectors.onshape import OnshapeConnector
@@ -95,20 +95,8 @@ _RETRYABLE = frozenset({"api_unreachable", "api_error"})
 _USABLE_SOURCE_STATES = (SourceStatus.CONNECTED, SourceStatus.SYNCING)
 
 
-#: Sync errors that leave the account's authority intact: a raced graph snapshot,
-#: and (SOLUSDEV-330) a transient rate limit — the tools stay and report the 429
-#: themselves rather than telling SOL the source does not exist.
-_TRANSIENT_SYNC_ERRORS = ("revision_changed", "rate_limited")
-
-
-def _usable_source() -> ColumnElement[bool]:
-    return or_(
-        Source.status.in_(_USABLE_SOURCE_STATES),
-        and_(
-            Source.status == SourceStatus.ERROR,
-            Source.last_error["code"].as_string().in_(_TRANSIENT_SYNC_ERRORS),
-        ),
-    )
+# One shared rule with the write-hold bookkeeping (SOLUSDEV-330).
+_usable_source = usable_onshape_source
 
 
 async def _connected_source(

@@ -1391,6 +1391,8 @@ def build_dispatch(
                 if routine_start is not None:
                     await routine_start(call)
             except Exception:
+                # Logged, not swallowed (SOLUSDEV-330): this refusal was invisible.
+                logger.warning("build bookkeeping failed for %s", call.tool, exc_info=True)
                 return routine_policy.finish(
                     ToolResult.failure(
                         call.call_id,

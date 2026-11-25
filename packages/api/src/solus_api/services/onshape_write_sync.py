@@ -35,14 +35,25 @@ Enqueue = Callable[[AsyncSession, Source], Awaitable[uuid.UUID]]
 SCHEDULING_TIMEOUT_SECONDS = 5
 
 
-def _usable_source() -> Any:
+#: Sync errors that leave the account's authority intact: a raced graph snapshot,
+#: and (SOLUSDEV-330) a transient rate limit.
+TRANSIENT_SYNC_ERRORS = ("revision_changed", "rate_limited")
+
+
+def usable_onshape_source() -> Any:
+    """THE rule for an Onshape source SOL may read or write through. One copy:
+    the write-hold bookkeeping and every onshape.* tool share it (SOLUSDEV-330: a
+    drifted copy here refused rate-limited sources the tools had accepted)."""
     return or_(
         Source.status.in_((SourceStatus.CONNECTED, SourceStatus.SYNCING)),
         and_(
             Source.status == SourceStatus.ERROR,
-            Source.last_error["code"].as_string() == "revision_changed",
+            Source.last_error["code"].as_string().in_(TRANSIENT_SYNC_ERRORS),
         ),
     )
+
+
+_usable_source = usable_onshape_source
 
 
 async def hold_onshape_write_sync(

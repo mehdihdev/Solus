@@ -172,7 +172,7 @@ async def test_circle_payload_uses_metres_face_query_and_verified_new_feature() 
         {"btType": "BTMIndividualQuery-138", "deterministicIds": ["face1"]}
     ]
     circle = feature["entities"][0]["geometry"]
-    assert circle["xCenter"] == ARGS["center_x_mm"] / 1000
+    assert circle["xCenter"] == float(ARGS["center_x_mm"]) / 1000  # type: ignore[arg-type]
     assert circle["yCenter"] == -0.005 and circle["radius"] == 0.00635
     assert circle["xDir"] == 1 and circle["yDir"] == 0 and circle["clockwise"] is False
     assert result["geometry"] == circle

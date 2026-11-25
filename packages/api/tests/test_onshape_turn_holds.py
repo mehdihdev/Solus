@@ -382,3 +382,39 @@ async def test_concurrent_hold_updates_do_not_lose_an_owner_or_generation(scope)
 def test_hold_rejects_expired_or_unbounded_deadline(seconds):
     with pytest.raises(ConnectorError):
         state.add_write_hold({}, uuid.uuid4(), utcnow() + timedelta(seconds=seconds))
+
+
+async def test_a_rate_limited_source_can_hold_a_write(scope):  # type: ignore[no-untyped-def]
+    """SOLUSDEV-330 live run: a source left in ERROR/rate_limited kept every SOL tool
+    but this bookkeeping refused it, so each Build write failed with 'Build
+    bookkeeping failed' and nothing ran. A rate limit leaves the grant intact."""
+    from solus_api.models import SourceStatus
+
+    maker, source, _ = scope
+    async with maker() as db:
+        row = await db.get(Source, source.id)
+        row.status = SourceStatus.ERROR
+        row.last_error = {"code": "rate_limited"}
+        await db.commit()
+    held = await service.hold_onshape_write_sync(
+        maker,
+        project_id=source.project_id,
+        team_id=source.team_id,
+        tool_name="onshape.update_feature",
+        args={"document_id": "doc1"},
+        store=None,
+        turn_id=uuid.uuid4(),
+        turn_deadline=utcnow() + timedelta(seconds=300),
+    )
+    assert held == source.id
+
+
+def test_the_write_hold_and_the_tools_agree_on_a_usable_source() -> None:
+    """The same rule lives in two modules; a third copy drifting is how the
+    rate-limit bug above happened, so they are held equal."""
+    from solus_api.agent.tools import onshape_tools
+
+    def sql(clause: object) -> str:
+        return str(clause.compile(compile_kwargs={"literal_binds": True}))  # type: ignore[attr-defined]
+
+    assert sql(service._usable_source()) == sql(onshape_tools._usable_source())
