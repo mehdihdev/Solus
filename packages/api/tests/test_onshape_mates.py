@@ -14,7 +14,15 @@ from solus_api.connectors.onshape_confirmation import PreviewBinding
 from solus_api.connectors.onshape_mates import MATE_OPERATIONS
 
 BASE = f"{ONSHAPE_API_BASE}/api/v6/assemblies/d/document/w/workspace/e/assembly"
-DONOR = f"{ONSHAPE_API_BASE}/api/v6/partstudios/d/donor/m/pinned/e/studio/bodydetails"
+# SOLUSDEV-330: the donor face is read from its one part, not the whole studio.
+DONOR = f"{ONSHAPE_API_BASE}/api/v6/parts/d/donor/m/pinned/e/studio/partid/part1/bodydetails"
+#: Either donor route: the one-part read, or the whole studio for an id that is not
+#: URL-safe (opaque Onshape ids may hold '+' and '/').
+DONOR_ANY = (
+    re.escape(ONSHAPE_API_BASE)
+    + r"/api/v6/(parts/d/donor/m/pinned/e/studio/partid/[^/]+"
+    + r"|partstudios/d/donor/m/pinned/e/studio)/bodydetails"
+)
 COMMON = {
     "document_id": "document",
     "workspace_id": "workspace",
@@ -208,7 +216,7 @@ def reads() -> None:
     respx.get(re.compile(BASE.replace("/w/workspace/", "/m/[^/]+/") + "/featurespecs")).respond(
         200, json=specs()
     )
-    respx.get(DONOR).respond(
+    respx.get(url__regex=DONOR_ANY).respond(
         200,
         json={
             "microversionId": {"btType": "BTMicroversionId-366", "theId": "pinned"},
@@ -310,7 +318,7 @@ async def test_donor_scope_checked_before_read() -> None:
     with pytest.raises(ConnectorError) as error:
         await call(0, args={**ARGS[0], "_documents": ["document"]}, preview=True)
     assert error.value.code == "not_found"
-    assert not any(str(c.request.url).startswith(DONOR) for c in respx.calls)
+    assert not any(re.match(DONOR_ANY, str(c.request.url)) for c in respx.calls)
 
 
 @pytest.mark.parametrize(
@@ -332,7 +340,7 @@ async def test_ambiguous_or_changed_geometry_refused(change: str) -> None:
     if change == "duplicate":
         root["rootAssembly"]["instances"].append(copy.deepcopy(part))
     if change == "face":
-        respx.get(DONOR).respond(200, json={"bodies": []})
+        respx.get(url__regex=DONOR_ANY).respond(200, json={"bodies": []})
     respx.get(BASE).respond(200, json=root)
     with pytest.raises(ConnectorError):
         await call(0, preview=True)
@@ -412,7 +420,7 @@ async def test_native_planar_vectors_require_unit_normal(
     normal: list[int], plane_type: str
 ) -> None:
     reads()
-    respx.get(DONOR).respond(
+    respx.get(url__regex=DONOR_ANY).respond(
         200,
         json={
             "errorEnum": "NO_ERROR",
@@ -445,7 +453,7 @@ async def test_native_planar_vectors_require_unit_normal(
 @respx.mock
 async def test_vendor_geometry_error_refused() -> None:
     reads()
-    respx.get(DONOR).respond(
+    respx.get(url__regex=DONOR_ANY).respond(
         200,
         json={
             "errorEnum": "ERROR",
@@ -511,7 +519,7 @@ async def test_opaque_topology_ids_stay_in_payload_not_url() -> None:
     root = assembly()
     root["rootAssembly"]["instances"][0]["partId"] = "JF/"
     respx.get(BASE).respond(200, json=root)
-    respx.get(DONOR).respond(
+    respx.get(url__regex=DONOR_ANY).respond(
         200,
         json={
             "microversionId": "pinned",

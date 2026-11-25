@@ -11,7 +11,7 @@ from solus_api.connectors.contracts import ConnectorError, Credentials
 from solus_api.connectors.onshape import OnshapeConnector
 from solus_api.connectors.onshape_mates import MATE_OPERATIONS, CircleConnectorArgs, _Mate
 from test_onshape_circle_connector import TRANSFORM, part, roots
-from test_onshape_mates import BASE, COMMON, DONOR, assembly, call, reads, tree
+from test_onshape_mates import BASE, COMMON, DONOR_ANY, assembly, call, reads, tree
 
 PATH = ["sub+/", "part+1"]
 ARGS = {**COMMON, "occurrence_path": PATH, "edge_id": "circle+/"}
@@ -53,7 +53,9 @@ def nested():
 async def observe(payload, args=None):
     reads()
     respx.get(BASE).respond(200, json=payload)
-    respx.get(DONOR).respond(200, json={"microversionId": "pinned", "bodies": [part()]})
+    respx.get(url__regex=DONOR_ANY).respond(
+        200, json={"microversionId": "pinned", "bodies": [part()]}
+    )
     connector = OnshapeConnector(client_id="fixture", client_secret="fixture")
     async with connector.http(Credentials(token="fixture")) as client:
         return await _Mate.observe(connector, client, args or ARGS, "mateConnector", circle=True)

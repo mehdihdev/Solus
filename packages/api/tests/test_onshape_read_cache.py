@@ -208,3 +208,37 @@ async def test_kind_specific_snapshot_validation_also_applies_to_cache_hits(
     with pytest.raises(ValueError):
         await reader(cache=cache).fetch(**{**args(), "kind": kind}, fetch=fetch)
     fetch.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "part_id,expected",
+    [
+        ("KFPB", "/api/v6/parts/d/doc/m/revision/e/studio/partid/KFPB/bodydetails"),
+        # An id that is not URL-safe never reaches a path: the studio read is used.
+        ("Mg0/iWh9", "/api/v6/partstudios/d/doc/m/revision/e/studio/bodydetails"),
+    ],
+)
+async def test_a_known_part_reads_only_its_own_geometry(part_id: str, expected: str) -> None:
+    """SOLUSDEV-330 live run: the mate-connector preview read the whole imported-STEP
+    Part Studio (55.86 MB, 8.28 s) to find one part's face and hit its 10 s bound.
+    The one-part read is a fraction of that; caching keeps parts apart."""
+    from solus_api.connectors.onshape import OnshapeConnector
+
+    connector = OnshapeConnector(
+        client_id="id",
+        client_secret="secret",
+        cache=IntegrationCache(InMemoryCacheStore()),
+        account_ref="account-a",
+    )
+    fetch = AsyncMock(return_value={"microversionId": "revision", "bodies": []})
+    connector.get_json = fetch  # type: ignore[method-assign]
+    for part in (part_id, part_id, "OTHER"):
+        await connector.immutable_body_details(
+            cast(httpx.AsyncClient, None),
+            document_id="doc",
+            element_id="studio",
+            microversion_id="revision",
+            part_id=part,
+        )
+    assert fetch.await_args_list[0].args[1] == expected
+    assert fetch.await_count == 2, "the repeat is cached; a different part is not"

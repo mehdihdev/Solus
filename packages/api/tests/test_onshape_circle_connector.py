@@ -199,7 +199,7 @@ async def test_native_circle_creation_requires_actual_coordinate_readback(readba
     import httpx
     import respx
     from solus_api.connectors.onshape_mates import MATE_OPERATIONS
-    from test_onshape_mates import ARGS, BASE, DONOR, assembly, call, reads, tree
+    from test_onshape_mates import ARGS, BASE, DONOR_ANY, assembly, call, reads, tree
 
     with respx.mock:
         reads()
@@ -207,7 +207,9 @@ async def test_native_circle_creation_requires_actual_coordinate_readback(readba
         root["rootAssembly"]["instances"][0]["partId"] = "body+/"
         root["rootAssembly"]["occurrences"][0]["transform"] = TRANSFORM.copy()
         respx.get(BASE).respond(200, json=root)
-        respx.get(DONOR).respond(200, json={"microversionId": "pinned", "bodies": [part()]})
+        respx.get(url__regex=DONOR_ANY).respond(
+            200, json={"microversionId": "pinned", "bodies": [part()]}
+        )
         index = next(
             i
             for i, op in enumerate(MATE_OPERATIONS)

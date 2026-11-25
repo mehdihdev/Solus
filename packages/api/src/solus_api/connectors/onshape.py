@@ -1786,11 +1786,17 @@ class OnshapeConnector(OAuthConnector):
         document_id: str,
         element_id: str,
         microversion_id: str,
+        part_id: str | None = None,
     ) -> Any:
         """Default-configuration donor geometry at an immutable verified revision.
 
         Callers still authorize the tracked donor and refresh mutable target state.
         Both the route and returned revision are pinned before a cache entry exists.
+
+        `part_id` (SOLUSDEV-330): when the caller needs one part, read only that part
+        — on a real imported-STEP studio the whole read was 55.86 MB / 8.28 s and
+        broke the 10 s preview bound. An id that is not URL-safe (Onshape ids may
+        hold '/' and '+') never reaches a path: the whole studio is read instead.
         """
         from solus_api.connectors.onshape_read_cache import OnshapeReadCache
 
@@ -1800,10 +1806,18 @@ class OnshapeConnector(OAuthConnector):
         ):
             raise ConnectorError("invalid_config", "Invalid immutable donor identity")
 
+        one_part = part_id if part_id and _UPSTREAM_ID_RE.fullmatch(part_id) else None
+        revision = f"d/{document_id}/m/{microversion_id}/e/{element_id}"
+        route = (
+            f"/api/v6/parts/{revision}/partid/{one_part}/bodydetails"
+            if one_part
+            else f"/api/v6/partstudios/{revision}/bodydetails"
+        )
+
         async def fetch() -> Any:
             body = await self.get_json(
                 client,
-                f"/api/v6/partstudios/d/{document_id}/m/{microversion_id}/e/{element_id}/bodydetails",
+                route,
                 what="mate connector face",
                 params={"includeGeometricData": "true"},
             )
@@ -1832,6 +1846,7 @@ class OnshapeConnector(OAuthConnector):
             revision_id=microversion_id,
             kind="donor_geometry",
             fetch=fetch,
+            part_id=one_part,
         )
 
     async def post_json(

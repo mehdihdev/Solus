@@ -261,6 +261,7 @@ async def _part(
         document_id=instance["documentId"],
         element_id=instance["elementId"],
         microversion_id=instance["documentMicroversion"],
+        part_id=part_id,
     )
     if (
         not isinstance(body, dict)
@@ -330,6 +331,7 @@ async def _circle(
             document_id=instance.document,
             element_id=instance.element,
             microversion_id=instance.revision,
+            part_id=instance.body,
         )
     )
     if _microversion(body) != instance.revision:

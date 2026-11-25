@@ -100,6 +100,7 @@ class OnshapeReadCache:
         kind: Literal["donor_geometry", "feature_spec"],
         fetch: Callable[[], Awaitable[Any]],
         collection: Literal["partstudios", "assemblies"] | None = None,
+        part_id: str | None = None,
     ) -> Any:
         if revision_kind not in ("m", "v") or kind not in ("donor_geometry", "feature_spec"):
             raise ValueError("only immutable donor revisions and specifications may be reused")
@@ -121,6 +122,8 @@ class OnshapeReadCache:
             kind,
             "default-configuration",
             *([collection] if collection else []),
+            # A one-part read is its own entry (SOLUSDEV-330); the whole studio is not.
+            *([f"part:{part_id}"] if part_id else []),
         )
 
         # Acquisition is bounded independently of cache admission. Large donor
