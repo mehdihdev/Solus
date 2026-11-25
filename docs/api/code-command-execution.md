@@ -915,7 +915,7 @@ The companion also never replays either tool after a transport failure (they are
 `NEVER_REPLAYED_CODE_TOOLS`, §2.3): a board that may already have restarted is not restarted
 again by a retry.
 
-### 5.5 Continuing the turn after a command
+### 5.5 Continuing the turn after a command (or any approved action, SOLUSDEV-330)
 
 `POST /api/v1/projects/{project_id}/sol/conversations/{conversation_id}/messages`
 (`MessageCreate`) gains `resume_confirmation_id: UUID | null`. When set:
@@ -945,6 +945,31 @@ it stays in the fenced tool history and never enters that line. A message the pe
 answer to a question card — still resets the chain. A device notice does not: Solus writes it
 (`attrs.authored_by = "solus"`) and the desktop sends it on its own when a board is plugged in, so
 a board that keeps reconnecting cannot clear the 6-in-a-row cap that bounds wakes (§11.2).
+
+**Every approved action (SOLUSDEV-330 amendment, 2026-11-24).** Before this, an approved call of
+any other tool — a hosted `onshape_fs.*` FeatureScript, `machine.read_file` — ran and stored its
+outcome turn, but SOL only went on when the person typed again; a four-step CAD chain stalled
+after every card. Now a confirmation of any tool continues the turn once the person approved it
+and the decide route stored its outcome turn, ok or not (`APPROVED`, or `STALE` — approved but
+refused by the gate because the world moved). The exceptions are `NO_RESUME_TOOLS`
+(`agent/command_gate.py`): `code.process_input` wakes SOL from its output instead (§11.2) and
+`ask_user` is answered as the person's turn, never decided. Admission is otherwise the command
+rule: owner/conversation scoped, once per confirmation, the cap of **6** over the same chain,
+budget pre-flight and frequency cap. Two extra refusals: a rejected or expired card does not
+continue (`422`, unless its stored card says `resumes: true`, as above), and if the person has
+written a message since the call was parked (a Solus-written turn does not count), the resume is
+refused with `409 superseded`, because their message is the turn that continues. The
+Solus-authored prompt names the tool, the confirmation id and a structured outcome
+("finished" / "was not run") and asks SOL to continue without asking for the same approval
+again. It never carries the call's args, which are model-proposed.
+
+The server stays the authority on every resume. The desktop starts one after any approval
+except those tools, holding its `NO_RESUME_TOOLS` copy to
+`shared-types/fixtures/action-gate/_no_resume_tools.json` (written by the contract test), which
+replaces the old command-only `_resume_tools.json` mirror. After a decision, the chat message
+shows the line the server stores for SOL ("`<tool>` → approved by you and applied ok" /
+"… rejected by you; nothing was applied") instead of a client-only "Approval update" note. A
+command keeps that note, because its exit-status strip shows the outcome.
 
 ### 5.6 Events (`emit_event`, consent-gated)
 

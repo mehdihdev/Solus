@@ -178,11 +178,13 @@ async def test_body_validation(
     ("tool", "status", "decided_turn"),
     [
         ("code.exec", ConfirmationStatus.PENDING, True),
-        ("onshape.set_variable", ConfirmationStatus.APPROVED, True),
+        ("onshape.set_variable", ConfirmationStatus.APPROVED, False),
         ("code.exec", ConfirmationStatus.APPROVED, False),
+        # §11.3: input to a running process wakes SOL from its output, never resumes it.
+        ("code.process_input", ConfirmationStatus.APPROVED, True),
     ],
 )
-async def test_only_decided_command_actions_resume(
+async def test_only_decided_actions_with_a_recorded_outcome_resume(
     client: AsyncClient,
     alice_headers: dict[str, str],
     db: AsyncSession,
@@ -586,10 +588,13 @@ async def test_only_a_stored_card_that_says_it_resumes_continues(
     card: dict[str, Any],
 ) -> None:
     project, convo = await _setup(client, alice_headers)
+    # Declined: since SOLUSDEV-330 any APPROVED action continues, so only the card's own flag can
+    # make a "Not now" continue the turn.
     confirmation = await _seed_card(
         db,
         project_id=project,
         conversation_id=convo,
+        status=ConfirmationStatus.REJECTED,
         card={**_stored_card(), **card} if "resumes" in card else card,
     )
     resp = await client.post(
@@ -612,7 +617,11 @@ async def test_a_pending_card_never_resumes_and_the_flag_is_never_the_clients(
     # The stored flag governs, and a body that carries one is refused as an unknown field: a
     # DECIDED card that says it does not resume is the row a forged flag would have to flip.
     decided = await _seed_card(
-        db, project_id=project, conversation_id=convo, card=_stored_card(resumes=False)
+        db,
+        project_id=project,
+        conversation_id=convo,
+        status=ConfirmationStatus.REJECTED,
+        card=_stored_card(resumes=False),
     )
     plain = await client.post(_url(project, convo), json=_resume(decided), headers=alice_headers)
     assert plain.status_code == 422, plain.text
@@ -747,3 +756,171 @@ async def test_a_message_the_person_sends_still_resets_the_chain(
     assert (
         await client.post(_url(project, convo), json=resume, headers=alice_headers)
     ).status_code == 200
+
+
+# --- SOLUSDEV-330 (§5.5 amendment): every approved action continues the turn ---
+
+
+async def _seed_action(
+    db: AsyncSession,
+    *,
+    project_id: str,
+    conversation_id: str,
+    tool: str = "onshape_fs.test_feature",
+    status: ConfirmationStatus = ConfirmationStatus.APPROVED,
+    result: dict[str, Any] | None = None,
+) -> uuid.UUID:
+    confirmation = await _seed(
+        db, project_id=project_id, conversation_id=conversation_id, tool=tool, status=status
+    )
+    if result is not None:
+        turn = await db.scalar(
+            select(ConversationTurn).where(
+                ConversationTurn.attrs["confirmation_id"].astext == str(confirmation)
+            )
+        )
+        assert turn is not None
+        turn.attrs = {**turn.attrs, "result": result}
+        await db.commit()
+    return confirmation
+
+
+@pytest.mark.parametrize(
+    "tool", ["onshape_fs.test_feature", "onshape_fs.create_geometry", "machine.read_file"]
+)
+async def test_an_approved_action_of_any_tool_continues_the_turn(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    db: AsyncSession,
+    capture: _Capture,
+    tool: str,
+) -> None:
+    project, convo = await _setup(client, alice_headers)
+    confirmation = await _seed_action(
+        db, project_id=project, conversation_id=convo, tool=tool, result={"ok": True}
+    )
+
+    resp = await client.post(
+        _url(project, convo), json=_resume(confirmation), headers=alice_headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    prompt = capture.seen[0].prompt
+    assert prompt == resume_prompt(
+        ResumeTicket(confirmation, tool, 1, outcome="finished", action=True)
+    )
+    assert f"The person approved {tool} (confirmation {confirmation})" in prompt
+    assert "Continue the task" in prompt and "`" not in prompt
+    claimed = await client.post(
+        _url(project, convo), json=_resume(confirmation), headers=alice_headers
+    )
+    assert claimed.status_code == 409 and claimed.json()["error"]["code"] == "already_resumed"
+
+
+async def test_an_approval_the_gate_refused_continues_with_what_happened(
+    client: AsyncClient, alice_headers: dict[str, str], db: AsyncSession, capture: _Capture
+) -> None:
+    project, convo = await _setup(client, alice_headers)
+    confirmation = await _seed_action(
+        db,
+        project_id=project,
+        conversation_id=convo,
+        status=ConfirmationStatus.STALE,
+        result={"ok": False, "error": {"code": "unauthorized", "message": "stale"}},
+    )
+
+    resp = await client.post(
+        _url(project, convo), json=_resume(confirmation), headers=alice_headers
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert "and it was not run" in capture.seen[0].prompt
+
+
+@pytest.mark.parametrize("status", [ConfirmationStatus.REJECTED, ConfirmationStatus.EXPIRED])
+async def test_a_rejected_or_expired_action_never_continues(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    db: AsyncSession,
+    capture: _Capture,
+    status: ConfirmationStatus,
+) -> None:
+    project, convo = await _setup(client, alice_headers)
+    confirmation = await _seed_action(db, project_id=project, conversation_id=convo, status=status)
+
+    resp = await client.post(
+        _url(project, convo), json=_resume(confirmation), headers=alice_headers
+    )
+
+    assert resp.status_code == 422, resp.text
+    assert capture.seen == []
+
+
+async def test_an_action_the_person_has_written_past_never_continues(
+    client: AsyncClient, alice_headers: dict[str, str], db: AsyncSession, capture: _Capture
+) -> None:
+    project, convo = await _setup(client, alice_headers)
+    confirmation = await _seed_action(db, project_id=project, conversation_id=convo)
+    db.add(
+        ConversationTurn(
+            conversation_id=uuid.UUID(convo),
+            project_id=uuid.UUID(project),
+            role=TurnRole.USER,
+            content="actually, do something else",
+            attrs={},
+        )
+    )
+    await db.commit()
+
+    resp = await client.post(
+        _url(project, convo), json=_resume(confirmation), headers=alice_headers
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error"]["code"] == "superseded"
+    assert capture.seen == []
+
+
+async def test_a_turn_solus_wrote_does_not_supersede_an_action(
+    client: AsyncClient, alice_headers: dict[str, str], db: AsyncSession, capture: _Capture
+) -> None:
+    project, convo = await _setup(client, alice_headers)
+    confirmation = await _seed_action(db, project_id=project, conversation_id=convo)
+    db.add(
+        ConversationTurn(
+            conversation_id=uuid.UUID(convo),
+            project_id=uuid.UUID(project),
+            role=TurnRole.USER,
+            content="A board was plugged in.",
+            attrs={"authored_by": "solus"},
+        )
+    )
+    await db.commit()
+
+    resp = await client.post(
+        _url(project, convo), json=_resume(confirmation), headers=alice_headers
+    )
+
+    assert resp.status_code == 200, resp.text
+
+
+async def test_action_chains_keep_the_command_cap_of_six(
+    client: AsyncClient, alice_headers: dict[str, str], db: AsyncSession, capture: _Capture
+) -> None:
+    project, convo = await _setup(client, alice_headers)
+    await _continued(db, project, convo, 5)
+    sixth = await _seed_action(db, project_id=project, conversation_id=convo)
+    assert (
+        await client.post(_url(project, convo), json=_resume(sixth), headers=alice_headers)
+    ).status_code == 200
+    seventh = await _seed_action(db, project_id=project, conversation_id=convo)
+
+    limited = await client.post(_url(project, convo), json=_resume(seventh), headers=alice_headers)
+
+    assert limited.status_code == 409 and limited.json()["error"]["code"] == "resume_limit"
+
+
+def test_the_action_prompt_carries_no_args() -> None:
+    ticket = ResumeTicket(uuid.uuid4(), "machine.read_file", 1, program="make", action=True)
+    prompt = resume_prompt(ticket)
+    assert "make" not in prompt and "Do not ask for the same approval again" in prompt

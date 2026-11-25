@@ -200,14 +200,21 @@ describe('automatic resume', () => {
     expect(stream.mock.calls[0][0]).toMatchObject({ forceConfirmation: true })
   })
 
-  it('never resumes after a rejection or for a non-command card', async () => {
+  it('never resumes after a rejection', async () => {
     decide.mockResolvedValue({ ok: false })
     seed(EXEC, ONSHAPE)
     await decideConfirmation('p', 'cx', 'reject', { actionMode: 'do' })
-    decide.mockResolvedValue({ ok: true })
-    await decideConfirmation('p', 'co', 'approve', { actionMode: 'do' })
+    await decideConfirmation('p', 'co', 'reject', { actionMode: 'do' })
     await flush()
     expect(stream).not.toHaveBeenCalled()
+  })
+
+  it('resumes after an approved non-command action too (SOLUSDEV-330)', async () => {
+    decide.mockResolvedValue({ ok: true })
+    seed(ONSHAPE)
+    await decideConfirmation('p', 'co', 'approve', { actionMode: 'do' })
+    await flush()
+    expect(stream).toHaveBeenCalledTimes(1)
   })
 
   it('never resumes after a refused approval', async () => {

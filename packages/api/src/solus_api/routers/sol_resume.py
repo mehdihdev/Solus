@@ -9,6 +9,9 @@ on without the person retyping "continue". Admission is strict:
 * it is decided and is one of the command tools, or (SOLUSDEV-326) its STORED
   card says it resumes — after an approval, a rejection or "Not now", or a
   refusal (stale, expired); the flag is the server's, never the client's;
+* or (SOLUSDEV-330) it is any other tool the person APPROVED (ran, or refused by
+  the gate as stale), except `NO_RESUME_TOOLS`, and they have written nothing
+  since it was parked — a newer message of theirs is the turn that continues;
 * each confirmation resumes once — claimed ATOMICALLY on the decision's TOOL
   turn (`attrs.resumed`), so two concurrent requests cannot both start a turn;
   the assistant turn then records `{resume_of: <id>}`;
@@ -30,7 +33,7 @@ from sqlalchemy import ColumnElement, func, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from solus_api.agent.command_gate import COMMAND_TOOLS, event_program
+from solus_api.agent.command_gate import COMMAND_TOOLS, NO_RESUME_TOOLS, event_program
 from solus_api.agent.tools.hardware_bus_names import GUIDED_STEP, ROUTINE_RUNNING, STOP_LABEL
 from solus_api.core.errors import APIError
 from solus_api.hardware.routines import END_REASONS
@@ -68,6 +71,13 @@ class ResumeTicket:
     #: SOLUSDEV-326: the row resumes as a card, not a command. The card's title is built from
     #: model-proposed args, so it never rides the ticket.
     card: bool = False
+    #: SOLUSDEV-330: an approved action of any other tool. Its args are model-proposed, so like a
+    #: card's title they stay in the fenced history.
+    action: bool = False
+
+
+#: The statuses a person's approval leaves: run, or refused by the gate because the world moved.
+_APPROVALS: Final = frozenset({ConfirmationStatus.APPROVED, ConfirmationStatus.STALE})
 
 
 def resume_prompt(ticket: ResumeTicket) -> str:
@@ -90,6 +100,13 @@ def resume_prompt(ticket: ResumeTicket) -> str:
             f"card (confirmation {ticket.confirmation_id}). What happened is the newest tool turn "
             "in the history, the one marked with that confirmation. Continue the task from there: "
             "take the next step it needs, or say briefly that it is done."
+        )
+    if ticket.action:
+        return (
+            f"[Solus] The person approved {ticket.tool} (confirmation {ticket.confirmation_id}) "
+            f"and it {ticket.outcome}. Its result is the newest tool turn in the history, the one "
+            "marked with that confirmation. Continue the task from there: take the next step it "
+            "needs, or say briefly that it is done. Do not ask for the same approval again."
         )
     if ticket.card:
         return (
@@ -219,9 +236,15 @@ async def check_resume(
     if row is None:
         raise APIError(404, "not_found", "No such action.")
     card = _resumes_as_card(row)
-    if row.status is ConfirmationStatus.PENDING or (not card and row.tool not in COMMAND_TOOLS):
+    command = row.tool in COMMAND_TOOLS
+    action = not card and not command and row.tool not in NO_RESUME_TOOLS
+    if (
+        row.status is ConfirmationStatus.PENDING
+        or (not card and not command and not action)
+        or (action and row.status not in _APPROVALS)
+    ):
         raise APIError(
-            422, "validation_error", "Only a decided command or card can continue the turn."
+            422, "validation_error", "Only a decided command, card or approval can continue."
         )
     decision = await session.scalar(
         select(ConversationTurn).where(
@@ -242,6 +265,8 @@ async def check_resume(
     )
     if row.tool == ROUTINE_RUNNING and routine_end is None:
         raise APIError(422, "validation_error", "This routine has not ended yet.")
+    if action and await _written_since(session, conversation_id, project_id, row.created_at):
+        raise APIError(409, "superseded", "A newer message already continued the conversation.")
     chain = await _chain_length(session, conversation_id, project_id)
     if chain >= (MAX_CARD_RESUMES if card else MAX_CONSECUTIVE_RESUMES):
         raise APIError(
@@ -251,7 +276,11 @@ async def check_resume(
         confirmation_id=confirmation_id,
         tool=row.tool,
         chain=chain + 1,
-        program=event_program(row.args.get("argv") if isinstance(row.args, dict) else None)
+        program=(
+            event_program(row.args.get("argv") if isinstance(row.args, dict) else None)
+            if command
+            else None
+        )
         or "other",
         outcome=(
             routine_end
@@ -263,7 +292,27 @@ async def check_resume(
             else decision_outcome(decision.attrs.get("result"), row.status)
         ),
         card=card,
+        action=action,
     )
+
+
+async def _written_since(
+    session: AsyncSession, conversation_id: uuid.UUID, project_id: uuid.UUID, parked_at: Any
+) -> bool:
+    """Whether the person wrote a message after the action was parked. A turn Solus wrote (a
+    device notice) is no message of theirs, the same rule `_chain_length` applies."""
+    found = await session.scalar(
+        select(ConversationTurn.id)
+        .where(
+            ConversationTurn.conversation_id == conversation_id,
+            ConversationTurn.project_id == project_id,
+            ConversationTurn.role == TurnRole.USER,
+            ConversationTurn.attrs["authored_by"].astext.is_distinct_from("solus"),
+            ConversationTurn.created_at > parked_at,
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _routine_end(

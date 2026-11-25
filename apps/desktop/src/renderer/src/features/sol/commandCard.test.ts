@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { PendingConfirmation } from '../../lib/api/solStream'
 // The server's own list, written by pytest (packages/api tests/contracts/test_field_manifest.py).
-import resumeToolsText from '../../../../../../../packages/shared-types/fixtures/action-gate/_resume_tools.json?raw'
+import noResumeToolsText from '../../../../../../../packages/shared-types/fixtures/action-gate/_no_resume_tools.json?raw'
 import {
-  COMMAND_TOOLS,
-  RESUME_TOOLS,
+  NO_RESUME_TOOLS,
   commandExitStatus,
   commandHeader,
   commandLine,
@@ -23,17 +22,25 @@ function card(tool: string, rows: PendingConfirmation['preview']): PendingConfir
   return { confirmationId: 'c1', tool, summary: 's', preview: rows }
 }
 
-describe('the tools SOL resumes after', () => {
-  it('are exactly the server’s list (drift guard — regenerate the fixture with pytest)', () => {
-    expect([...RESUME_TOOLS].sort()).toEqual(JSON.parse(resumeToolsText))
+describe('the tools SOL resumes after (SOLUSDEV-330: every approval but a few)', () => {
+  it('leave out exactly the server’s list (drift guard — regenerate the fixture with pytest)', () => {
+    expect([...NO_RESUME_TOOLS].sort()).toEqual(JSON.parse(noResumeToolsText))
   })
 
-  it('leave out process input, which is still drawn as a command card', () => {
+  it.each([
+    'code.exec',
+    'code.run',
+    'onshape_fs.test_feature',
+    'machine.read_file',
+    'hw.add_parts'
+  ])('resumes after an approved %s', (tool) => {
+    expect(resumesAfterApproval(tool)).toBe(true)
+  })
+
+  it('leaves out process input, which wakes SOL instead, and questions, which are answered', () => {
     expect(resumesAfterApproval('code.process_input')).toBe(false)
+    expect(resumesAfterApproval('ask_user')).toBe(false)
     expect(isCommandTool('code.process_input')).toBe(true)
-    expect([...COMMAND_TOOLS].filter((tool) => !RESUME_TOOLS.has(tool))).toEqual([
-      'code.process_input'
-    ])
   })
 })
 
