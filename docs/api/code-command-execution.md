@@ -1600,8 +1600,10 @@ enter: true}` runs without a card when the process is interactive and `awaiting_
   It counts toward the 6-in-a-row continuation cap (`409 resume_limit`) and passes the same
   budget and frequency gates. A wake is a turn the person did not type and its program's output
   may be adversarial, so it runs with `force_confirmation` on whatever the client sent (Phase 4
-  M1): every write it proposes parks a card, except the Enter-only input above
-  (`BuildExecutionPolicy(enter_only_exempt=True)`), which keeps its two-preview waiting check.
+  M1): every write it proposes parks a card, except the Enter-only input above sent to the
+  process that woke the turn (`BuildExecutionPolicy(enter_only_process=<wake process_id>)`),
+  which keeps its two-preview waiting check. An Enter the model aims at any other process parks
+  a card, since the woken program's output could name one.
   The exemption lifts only the wake's own force: when the client itself sent
   `force_confirmation: true`, a bare Enter parks a card too. Before the turn runs, the server persists a TOOL turn
   `code.process_status → waiting for input` whose result value carries `{process_id,

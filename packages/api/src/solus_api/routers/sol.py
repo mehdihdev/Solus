@@ -1299,7 +1299,7 @@ async def post_message(
     # A device notice is started by a plug-in and carries a device-chosen serial, a wake carries
     # an interactive program's own output, and any resume (a card, a command, an approved action)
     # continues one; none may auto-run an owned write because a client left `force_confirmation`
-    # off. A wake keeps only the code-owned Enter-only `code.process_input` (`enter_only_exempt`).
+    # off. A wake keeps only the code-owned bare Enter to its own process (`enter_only_process`).
     # Every typed turn — an answer to a question included — keeps the flag its surface sent.
     force_confirmation = (
         body.force_confirmation or body.notice is not None or ticket is not None or wake is not None
@@ -1431,9 +1431,12 @@ async def post_message(
         registry,
         body.action_mode,
         force_confirmation=force_confirmation,
-        # Only the force the wake itself added is lifted for a bare Enter: a surface that asked
-        # for every card (the Hardware page always does) keeps Enter on a card too.
-        enter_only_exempt=wake is not None and not body.force_confirmation,
+        # Only the force the wake itself added is lifted, for a bare Enter to the process that
+        # woke the turn: a surface that asked for every card (the Hardware page always does)
+        # keeps Enter on a card too, and so does an Enter the model aims at another process.
+        enter_only_process=(
+            wake.process_id if wake is not None and not body.force_confirmation else None
+        ),
     )
     turn_sync = create_turn_sync(request, settings, ctx, sessionmaker)
 

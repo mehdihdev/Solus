@@ -272,14 +272,14 @@ def _dispatch(
     *,
     force: bool = False,
     trusted: bool = True,
-    wake: bool = False,
+    wake: str | None = None,
 ) -> tuple[BuildExecutionPolicy, _Park, Callable[[ToolCall], Awaitable[ToolResult]]]:
     tool = _wrapped(machine)
     if trusted:
         register_owned_routine(tool, family="command")
     registry = ToolRegistry()
     registry.register(tool)
-    policy = BuildExecutionPolicy(registry, mode, force_confirmation=force, enter_only_exempt=wake)
+    policy = BuildExecutionPolicy(registry, mode, force_confirmation=force, enter_only_process=wake)
     park = _Park()
     gated = build_dispatch(registry, park, routine_policy=policy)
     return policy, park, build_mode_dispatch(mode, registry.list(), gated)
@@ -352,7 +352,7 @@ async def test_force_confirmation_parks_enter() -> None:
 async def test_a_forced_wake_turn_still_sends_a_bare_enter_without_a_card() -> None:
     """Phase 4 M1: a wake forces every card, except the code-owned Enter-only input (§11.2)."""
     machine = _Machine()
-    _, park, dispatch = _dispatch(machine, force=True, wake=True)
+    _, park, dispatch = _dispatch(machine, force=True, wake="p1")
     result = await dispatch(_input(text=""))
     assert result.ok, result
     assert park.calls == [] and len(machine.sent) == 1
@@ -361,14 +361,23 @@ async def test_a_forced_wake_turn_still_sends_a_bare_enter_without_a_card() -> N
 @pytest.mark.parametrize("args", [{"text": "y"}, {"text": "", "enter": False}])
 async def test_a_forced_wake_turn_parks_any_other_input(args: dict[str, Any]) -> None:
     machine = _Machine()
-    _, park, dispatch = _dispatch(machine, force=True, wake=True)
+    _, park, dispatch = _dispatch(machine, force=True, wake="p1")
     await dispatch(_input(**args))
+    assert len(park.calls) == 1 and machine.sent == []
+
+
+async def test_a_wake_on_one_process_parks_an_enter_sent_to_another() -> None:
+    """Phase 4: the exemption is bound to the waking process; the model picks `process_id`, so
+    an output that says "press Enter in B" never reaches B without a card."""
+    machine = _Machine()
+    _, park, dispatch = _dispatch(machine, force=True, wake="p2")
+    await dispatch(_input(text=""))  # process p1
     assert len(park.calls) == 1 and machine.sent == []
 
 
 async def test_the_enter_exemption_never_lifts_guide_mode() -> None:
     machine = _Machine()
-    _, park, dispatch = _dispatch(machine, ActionMode.GUIDE, force=True, wake=True)
+    _, park, dispatch = _dispatch(machine, ActionMode.GUIDE, force=True, wake="p1")
     result = await dispatch(_input(text=""))
     assert not result.ok and machine.sent == []
 

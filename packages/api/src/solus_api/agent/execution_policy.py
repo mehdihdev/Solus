@@ -125,15 +125,16 @@ class BuildExecutionPolicy:
         mode: ActionMode,
         *,
         force_confirmation: bool = False,
-        enter_only_exempt: bool = False,
+        enter_only_process: str | None = None,
     ) -> None:
         self.registry = registry
         self.mode = mode
         self._force_confirmation = force_confirmation
-        #: A wake turn (§11.2, Phase 4 M1) forces every card except a bare Enter, which still
-        #: passes `auto_judge` and the two-preview waiting check below. The caller sets it only
-        #: when the wake alone forced the turn, never over a surface's own review-only flag.
-        self._enter_only_exempt = enter_only_exempt
+        #: A wake turn (§11.2, Phase 4 M1) forces every card except a bare Enter to the process
+        #: that woke it, which still passes `auto_judge` and the two-preview waiting check below.
+        #: The caller sets it only when the wake alone forced the turn, never over a surface's
+        #: own review-only flag; an Enter to any other process parks a card.
+        self._enter_only_process = enter_only_process
         self._consumed: set[str] = set()
         self._consumed_ids: set[str] = set()
         #: Command keys whose plan kept the card (§10.1): later identical calls
@@ -144,8 +145,9 @@ class BuildExecutionPolicy:
 
     def _enter_exempt(self, call: ToolCall) -> bool:
         return (
-            self._enter_only_exempt
+            self._enter_only_process is not None
             and call.tool == AUTO_INPUT_TOOL
+            and call.args.get("process_id") == self._enter_only_process
             and auto_judge(call.tool, call.args)
         )
 
