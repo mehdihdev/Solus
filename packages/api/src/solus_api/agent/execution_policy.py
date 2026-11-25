@@ -10,6 +10,7 @@ from typing import Any
 
 from solus_api.agent.command_auto import (
     AUTO_COMMAND_TOOL,
+    AUTO_INPUT_TOOL,
     AUTO_TOOLS,
     SYSTEM_SCOPE,
     auto_judge,
@@ -119,11 +120,19 @@ class BuildExecutionPolicy:
     """One turn's authorizations; consuming before await prevents parallel replay."""
 
     def __init__(
-        self, registry: ToolRegistry, mode: ActionMode, *, force_confirmation: bool = False
+        self,
+        registry: ToolRegistry,
+        mode: ActionMode,
+        *,
+        force_confirmation: bool = False,
+        enter_only_exempt: bool = False,
     ) -> None:
         self.registry = registry
         self.mode = mode
         self._force_confirmation = force_confirmation
+        #: A wake turn (§11.2, Phase 4 M1) forces every card except a bare Enter, which still
+        #: passes `auto_judge` and the two-preview waiting check below.
+        self._enter_only_exempt = enter_only_exempt
         self._consumed: set[str] = set()
         self._consumed_ids: set[str] = set()
         #: Command keys whose plan kept the card (§10.1): later identical calls
@@ -131,6 +140,13 @@ class BuildExecutionPolicy:
         self._deferred: set[str] = set()
         self.executed_calls: set[str] = set()
         self._keys: dict[str, str] = {}  # call_id -> consumed key, for `finish`
+
+    def _enter_exempt(self, call: ToolCall) -> bool:
+        return (
+            self._enter_only_exempt
+            and call.tool == AUTO_INPUT_TOOL
+            and auto_judge(call.tool, call.args)
+        )
 
     async def prepare(self, call: ToolCall) -> bool | ToolResult:
         from solus_api.agent.firmware_recipe import routed_by_firmware
@@ -143,7 +159,7 @@ class BuildExecutionPolicy:
         # write a firmware recipe routed this turn to (P6, R134): the person
         # asked for firmware, not for a write.
         forced = (
-            self._force_confirmation
+            (self._force_confirmation and not self._enter_exempt(call))
             or routed_by_simulation(call.tool)
             or routed_by_firmware(call.tool)
         )

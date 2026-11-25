@@ -1579,7 +1579,8 @@ Live output (§5.4): the server packs complete lines into each progress frame, u
   The call is refused, not parked, when redaction would change the `input` row, or when the
   process is not awaiting input.
 
-- **Enter-only exception** (code-owned, Build mode, not force_confirmation). `{text: "",
+- **Enter-only exception** (code-owned, Build mode, not force_confirmation — except on a wake
+  turn, below). `{text: "",
 enter: true}` runs without a card when the process is interactive and `awaiting_input` is true.
   It follows the same two-preview, single-use routine path as auto-run. Guide mode refuses.
 - **User input route.** `POST /api/v1/projects/{project_id}/code/processes/{process_id}/input?machine_id=…`
@@ -1597,7 +1598,10 @@ enter: true}` runs without a card when the process is interactive and `awaiting_
   - this `(process_id, prompt_seq)` has not woken a turn before (`409 already_woken`).
 
   It counts toward the 6-in-a-row continuation cap (`409 resume_limit`) and passes the same
-  budget and frequency gates. Before the turn runs, the server persists a TOOL turn
+  budget and frequency gates. A wake is a turn the person did not type and its program's output
+  may be adversarial, so it runs with `force_confirmation` on whatever the client sent (Phase 4
+  M1): every write it proposes parks a card, except the Enter-only input above
+  (`BuildExecutionPolicy(enter_only_exempt=True)`), which keeps its two-preview waiting check. Before the turn runs, the server persists a TOOL turn
   `code.process_status → waiting for input` whose result value carries `{process_id,
 prompt_seq, prompt_tail}`, so the tail reaches the model only as fenced history data. The
   Solus-authored instruction names the process and program, and tells SOL three things:

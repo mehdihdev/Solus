@@ -930,6 +930,56 @@ async def test_a_message_stored_between_check_and_claim_supersedes_the_action(
     assert caught.value.code == "superseded"
 
 
+async def test_a_claim_waits_for_an_uncommitted_message_then_yields_to_it(
+    client: AsyncClient, alice_headers: dict[str, str], db: AsyncSession, engine: Any
+) -> None:
+    """Phase 4: a real two-session race. A message being stored holds the conversation row
+    (explicitly, and through its foreign key); the claim blocks on it, then its re-check sees
+    the message and yields."""
+    import asyncio
+
+    from solus_api.core.errors import APIError
+    from solus_api.routers.sol_resume import check_resume, claim_resume, lock_conversation
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    project, convo = await _setup(client, alice_headers)
+    confirmation = await _seed_action(
+        db, project_id=project, conversation_id=convo, result={"ok": True}
+    )
+    owner = await db.get(Conversation, uuid.UUID(convo))
+    assert owner is not None and owner.team_id is not None and owner.created_by is not None
+    scope = {"conversation_id": owner.id, "project_id": uuid.UUID(project)}
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as a, maker() as b:
+        ticket = await check_resume(
+            a,
+            confirmation_id=confirmation,
+            team_id=owner.team_id,
+            user_id=owner.created_by,
+            **scope,
+        )
+        await a.commit()
+        await lock_conversation(b, owner.id, uuid.UUID(project))  # as `_record_user_message`
+        b.add(
+            ConversationTurn(
+                conversation_id=owner.id,
+                project_id=uuid.UUID(project),
+                role=TurnRole.USER,
+                content="do something else",
+                attrs={},
+            )
+        )
+        await b.flush()
+        claiming = asyncio.create_task(claim_resume(a, ticket, **scope))
+        await asyncio.sleep(0.5)
+        assert not claiming.done()  # blocked on the conversation row lock
+        await b.commit()
+        with pytest.raises(APIError) as caught:
+            await claiming
+    assert caught.value.status_code == 409
+    assert caught.value.code == "superseded"
+
+
 async def test_a_turn_solus_wrote_does_not_supersede_an_action(
     client: AsyncClient, alice_headers: dict[str, str], db: AsyncSession, capture: _Capture
 ) -> None:

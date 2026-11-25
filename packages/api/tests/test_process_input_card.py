@@ -272,13 +272,14 @@ def _dispatch(
     *,
     force: bool = False,
     trusted: bool = True,
+    wake: bool = False,
 ) -> tuple[BuildExecutionPolicy, _Park, Callable[[ToolCall], Awaitable[ToolResult]]]:
     tool = _wrapped(machine)
     if trusted:
         register_owned_routine(tool, family="command")
     registry = ToolRegistry()
     registry.register(tool)
-    policy = BuildExecutionPolicy(registry, mode, force_confirmation=force)
+    policy = BuildExecutionPolicy(registry, mode, force_confirmation=force, enter_only_exempt=wake)
     park = _Park()
     gated = build_dispatch(registry, park, routine_policy=policy)
     return policy, park, build_mode_dispatch(mode, registry.list(), gated)
@@ -346,6 +347,30 @@ async def test_force_confirmation_parks_enter() -> None:
     result = await dispatch(_input(text=""))
     assert not result.ok
     assert len(park.calls) == 1 and machine.sent == []
+
+
+async def test_a_forced_wake_turn_still_sends_a_bare_enter_without_a_card() -> None:
+    """Phase 4 M1: a wake forces every card, except the code-owned Enter-only input (§11.2)."""
+    machine = _Machine()
+    _, park, dispatch = _dispatch(machine, force=True, wake=True)
+    result = await dispatch(_input(text=""))
+    assert result.ok, result
+    assert park.calls == [] and len(machine.sent) == 1
+
+
+@pytest.mark.parametrize("args", [{"text": "y"}, {"text": "", "enter": False}])
+async def test_a_forced_wake_turn_parks_any_other_input(args: dict[str, Any]) -> None:
+    machine = _Machine()
+    _, park, dispatch = _dispatch(machine, force=True, wake=True)
+    await dispatch(_input(**args))
+    assert len(park.calls) == 1 and machine.sent == []
+
+
+async def test_the_enter_exemption_never_lifts_guide_mode() -> None:
+    machine = _Machine()
+    _, park, dispatch = _dispatch(machine, ActionMode.GUIDE, force=True, wake=True)
+    result = await dispatch(_input(text=""))
+    assert not result.ok and machine.sent == []
 
 
 async def test_an_untrusted_tool_never_auto_runs() -> None:

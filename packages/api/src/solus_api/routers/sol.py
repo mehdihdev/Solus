@@ -1296,11 +1296,14 @@ async def post_message(
         session, ctx, conversation_id, body, bridge, settings.bridge_tool_call_max_bytes
     )
     # SOLUSDEV-326/330: the server forces confirmation on every turn the person did not type.
-    # A device notice is started by a plug-in and carries a device-chosen serial, and any resume
-    # (a card, a command, an approved action) continues one; none may auto-run an owned write
-    # because a client left `force_confirmation` off. Every typed turn — an answer to a question
-    # included — keeps the flag its surface sent.
-    force_confirmation = body.force_confirmation or body.notice is not None or ticket is not None
+    # A device notice is started by a plug-in and carries a device-chosen serial, a wake carries
+    # an interactive program's own output, and any resume (a card, a command, an approved action)
+    # continues one; none may auto-run an owned write because a client left `force_confirmation`
+    # off. A wake keeps only the code-owned Enter-only `code.process_input` (`enter_only_exempt`).
+    # Every typed turn — an answer to a question included — keeps the flag its surface sent.
+    force_confirmation = (
+        body.force_confirmation or body.notice is not None or ticket is not None or wake is not None
+    )
     # S3: decode + sniff BEFORE admission — a bad attachment is a 422, not a spent turn.
     screenshot = body.screenshot.decode() if body.screenshot is not None else None
 
@@ -1425,7 +1428,10 @@ async def post_message(
     # tool's description as a fenced note (global table, never project data).
     descriptors = with_knowledge_notes(tuple(registry.list()), await load_knowledge_notes(session))
     routine_policy = BuildExecutionPolicy(
-        registry, body.action_mode, force_confirmation=force_confirmation
+        registry,
+        body.action_mode,
+        force_confirmation=force_confirmation,
+        enter_only_exempt=wake is not None,
     )
     turn_sync = create_turn_sync(request, settings, ctx, sessionmaker)
 
