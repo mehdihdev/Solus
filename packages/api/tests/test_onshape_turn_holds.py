@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import timedelta
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,15 +12,17 @@ from solus_api.connectors.secrets import InMemorySecretStore
 from solus_api.models import Source, utcnow
 from solus_api.services import onshape_webhooks as state
 from solus_api.services import onshape_write_sync as service
+from sqlalchemy.ext.asyncio import AsyncEngine
+from test_onshape_write_sync import Scope
 from test_onshape_write_sync import scope as scope_fixture
 
 
 @pytest.fixture
-async def scope(engine):
-    return await scope_fixture.__wrapped__(engine)
+async def scope(engine: AsyncEngine) -> Scope:
+    return await scope_fixture.__wrapped__(engine)  # type: ignore[attr-defined,no-any-return]
 
 
-def test_independent_holds_keep_generation_and_expire(monkeypatch):
+def test_independent_holds_keep_generation_and_expire(monkeypatch: pytest.MonkeyPatch) -> None:
     now = utcnow()
     monkeypatch.setattr(state, "utcnow", lambda: now)
     first, second = uuid.uuid4(), uuid.uuid4()
@@ -36,7 +39,7 @@ def test_independent_holds_keep_generation_and_expire(monkeypatch):
     assert state.claim_schedule(released)[1]
 
 
-def test_hold_deadline_is_fixed_and_capacity_never_evicts():
+def test_hold_deadline_is_fixed_and_capacity_never_evicts() -> None:
     now = utcnow()
     owner = uuid.uuid4()
     value = state.add_write_hold({}, owner, now + timedelta(seconds=200))
@@ -50,7 +53,7 @@ def test_hold_deadline_is_fixed_and_capacity_never_evicts():
     assert len(state.active_write_holds(value)) == 32
 
 
-async def test_two_turns_only_final_release_enqueues_and_preserves_dirty(scope):
+async def test_two_turns_only_final_release_enqueues_and_preserves_dirty(scope: Scope) -> None:
     maker, source, _ = scope
     owners = [uuid.uuid4(), uuid.uuid4()]
     for owner in owners:
@@ -80,18 +83,20 @@ async def test_two_turns_only_final_release_enqueues_and_preserves_dirty(scope):
         assert result["status"] == ("deferred" if i == 0 else "queued")
     enqueue.assert_awaited_once()
     async with maker() as db:
-        current = state.state_for(await db.get(Source, source.id))
+        current = state.state_for(await db.get_one(Source, source.id))
         assert current["generation"] == 2
         assert state.dirty(current)
         assert not state.active_write_holds(current)
 
 
-async def test_held_worker_defers_before_connector_or_provider_even_without_cache(scope):
+async def test_held_worker_defers_before_connector_or_provider_even_without_cache(
+    scope: Scope,
+) -> None:
     from solus_api.connectors.worker import execute_source_sync
 
     maker, source, _ = scope
     async with maker() as db:
-        row = await db.get(Source, source.id)
+        row = await db.get_one(Source, source.id)
         state.save_state(
             row,
             {
@@ -116,7 +121,7 @@ async def test_held_worker_defers_before_connector_or_provider_even_without_cach
 
 
 @pytest.mark.parametrize("change", ["project", "team", "document", "revoked", "error"])
-async def test_hold_refuses_invalid_scope_without_dirty_state(scope, change):
+async def test_hold_refuses_invalid_scope_without_dirty_state(scope: Scope, change: str) -> None:
     from solus_api.models import AccountConnection, ConnectionStatus, SourceStatus
 
     maker, source, connection = scope
@@ -130,10 +135,10 @@ async def test_hold_refuses_invalid_scope_without_dirty_state(scope, change):
     else:
         async with maker() as db:
             if change == "revoked":
-                row = await db.get(AccountConnection, connection.id)
-                row.status = ConnectionStatus.REVOKED
+                grant = await db.get_one(AccountConnection, connection.id)
+                grant.status = ConnectionStatus.REVOKED
             else:
-                row = await db.get(Source, source.id)
+                row = await db.get_one(Source, source.id)
                 row.status = SourceStatus.ERROR
                 row.last_error = {"code": "quota_exhausted"}
             await db.commit()
@@ -149,16 +154,18 @@ async def test_hold_refuses_invalid_scope_without_dirty_state(scope, change):
             turn_deadline=utcnow() + timedelta(seconds=300),
         )
     async with maker() as db:
-        assert not state.dirty(state.state_for(await db.get(Source, source.id)))
+        assert not state.dirty(state.state_for(await db.get_one(Source, source.id)))
 
 
-async def test_revision_changed_source_can_hold_but_enqueue_failure_retains_recovery(scope):
+async def test_revision_changed_source_can_hold_but_enqueue_failure_retains_recovery(
+    scope: Scope,
+) -> None:
     from solus_api.models import SourceStatus
 
     maker, source, _ = scope
     owner = uuid.uuid4()
     async with maker() as db:
-        row = await db.get(Source, source.id)
+        row = await db.get_one(Source, source.id)
         row.status = SourceStatus.ERROR
         row.last_error = {"code": "revision_changed"}
         await db.commit()
@@ -182,12 +189,12 @@ async def test_revision_changed_source_can_hold_but_enqueue_failure_retains_reco
     )
     assert result == {"status": "failed"}
     async with maker() as db:
-        current = state.state_for(await db.get(Source, source.id))
+        current = state.state_for(await db.get_one(Source, source.id))
         assert state.recovery_due(current)
         assert not state.active_write_holds(current)
 
 
-async def test_foreign_release_cannot_remove_owner(scope):
+async def test_foreign_release_cannot_remove_owner(scope: Scope) -> None:
     maker, source, _ = scope
     owner = uuid.uuid4()
     await service.hold_onshape_write_sync(
@@ -221,14 +228,14 @@ async def test_foreign_release_cannot_remove_owner(scope):
     enqueue.assert_not_awaited()
     async with maker() as db:
         assert str(owner) in state.active_write_holds(
-            state.state_for(await db.get(Source, source.id))
+            state.state_for(await db.get_one(Source, source.id))
         )
 
 
-async def test_cache_invalidation_failure_prevents_hold_admission(scope):
+async def test_cache_invalidation_failure_prevents_hold_admission(scope: Scope) -> None:
     maker, source, _ = scope
     store = InMemoryCacheStore()
-    store.delete = AsyncMock(side_effect=RuntimeError("private"))
+    store.delete = AsyncMock(side_effect=RuntimeError("private"))  # type: ignore[method-assign]
     with pytest.raises(ConnectorError, match="not started"):
         await service.hold_onshape_write_sync(
             maker,
@@ -241,10 +248,12 @@ async def test_cache_invalidation_failure_prevents_hold_admission(scope):
             turn_deadline=utcnow() + timedelta(seconds=300),
         )
     async with maker() as db:
-        assert not state.dirty(state.state_for(await db.get(Source, source.id)))
+        assert not state.dirty(state.state_for(await db.get_one(Source, source.id)))
 
 
-async def test_queued_worker_rechecks_hold_after_acquiring_source_flight(scope, monkeypatch):
+async def test_queued_worker_rechecks_hold_after_acquiring_source_flight(
+    scope: Scope, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from unittest.mock import MagicMock
 
     from solus_api.connectors import worker
@@ -261,9 +270,9 @@ async def test_queued_worker_rechecks_hold_after_acquiring_source_flight(scope, 
         db.add(job)
         await db.commit()
 
-    async def acquire(*args, **kwargs):
+    async def acquire(*args: Any, **kwargs: Any) -> str:
         async with maker() as db:
-            row = await db.get(Source, source.id)
+            row = await db.get_one(Source, source.id)
             state.save_state(
                 row,
                 state.add_write_hold(
@@ -273,7 +282,7 @@ async def test_queued_worker_rechecks_hold_after_acquiring_source_flight(scope, 
             await db.commit()
         return "owner"
 
-    async def run_in_flight(*args, run, **kwargs):
+    async def run_in_flight(*args: Any, run: Any, **kwargs: Any) -> Any:
         return await run()
 
     monkeypatch.setattr(worker, "single_flight", acquire)
@@ -296,15 +305,15 @@ async def test_queued_worker_rechecks_hold_after_acquiring_source_flight(scope, 
     run.assert_not_awaited()
     release.assert_awaited_once()
     async with maker() as db:
-        assert (await db.get(Job, job.id)).status == JobStatus.QUEUED
+        assert (await db.get_one(Job, job.id)).status == JobStatus.QUEUED
 
 
-async def test_recovery_does_not_enqueue_held_generation(scope):
+async def test_recovery_does_not_enqueue_held_generation(scope: Scope) -> None:
     from solus_api.connectors.worker import recover_onshape_hints
 
     maker, source, _ = scope
     async with maker() as db:
-        row = await db.get(Source, source.id)
+        row = await db.get_one(Source, source.id)
         state.save_state(
             row,
             state.add_write_hold(
@@ -317,16 +326,18 @@ async def test_recovery_does_not_enqueue_held_generation(scope):
     redis.enqueue_job.assert_not_awaited()
 
 
-async def test_no_cache_worker_rechecks_hold_after_subscription_setup(scope, monkeypatch):
+async def test_no_cache_worker_rechecks_hold_after_subscription_setup(
+    scope: Scope, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from unittest.mock import MagicMock
 
     from solus_api.connectors import worker
 
     maker, source, _ = scope
 
-    async def subscribe(*args):
+    async def subscribe(*args: Any) -> None:
         async with maker() as db:
-            row = await db.get(Source, source.id)
+            row = await db.get_one(Source, source.id)
             state.save_state(
                 row,
                 state.add_write_hold(
@@ -350,7 +361,7 @@ async def test_no_cache_worker_rechecks_hold_after_subscription_setup(scope, mon
     run.assert_not_awaited()
 
 
-async def test_concurrent_hold_updates_do_not_lose_an_owner_or_generation(scope):
+async def test_concurrent_hold_updates_do_not_lose_an_owner_or_generation(scope: Scope) -> None:
     import asyncio
 
     maker, source, _ = scope
@@ -373,18 +384,18 @@ async def test_concurrent_hold_updates_do_not_lose_an_owner_or_generation(scope)
     )
     assert results == [source.id, source.id]
     async with maker() as db:
-        current = state.state_for(await db.get(Source, source.id))
+        current = state.state_for(await db.get_one(Source, source.id))
         assert current["generation"] == 2
         assert set(state.active_write_holds(current)) == {str(owner) for owner in owners}
 
 
 @pytest.mark.parametrize("seconds", [-31, 301])
-def test_hold_rejects_expired_or_unbounded_deadline(seconds):
+def test_hold_rejects_expired_or_unbounded_deadline(seconds: int) -> None:
     with pytest.raises(ConnectorError):
         state.add_write_hold({}, uuid.uuid4(), utcnow() + timedelta(seconds=seconds))
 
 
-async def test_a_rate_limited_source_can_hold_a_write(scope):  # type: ignore[no-untyped-def]
+async def test_a_rate_limited_source_can_hold_a_write(scope: Scope) -> None:
     """SOLUSDEV-330 live run: a source left in ERROR/rate_limited kept every SOL tool
     but this bookkeeping refused it, so each Build write failed with 'Build
     bookkeeping failed' and nothing ran. A rate limit leaves the grant intact."""
@@ -392,7 +403,7 @@ async def test_a_rate_limited_source_can_hold_a_write(scope):  # type: ignore[no
 
     maker, source, _ = scope
     async with maker() as db:
-        row = await db.get(Source, source.id)
+        row = await db.get_one(Source, source.id)
         row.status = SourceStatus.ERROR
         row.last_error = {"code": "rate_limited"}
         await db.commit()
