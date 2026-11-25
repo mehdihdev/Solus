@@ -1721,8 +1721,17 @@ class OnshapeConnector(OAuthConnector):
         *,
         what: str,
         params: dict[str, Any] | None = None,
+        max_bytes: int | None = None,
     ) -> Any:
         response = await self.request(client, "GET", path, what=what, params=params)
+        # Checked on the raw body before parsing, so an oversized payload never
+        # costs a JSON parse and its copies (SOLUSDEV-330 security review M3).
+        if max_bytes is not None and len(response.content) > max_bytes:
+            raise ConnectorError(
+                "api_error",
+                f"Onshape's {what} is too large to read "
+                f"({len(response.content) / 1_000_000:.1f} MB).",
+            )
         return self._json(response, what)
 
     async def immutable_feature_specs(
@@ -1746,10 +1755,13 @@ class OnshapeConnector(OAuthConnector):
             self._validate_revision(identity)
 
         async def acquire() -> dict[str, Any]:
+            from solus_api.connectors import onshape_read_cache
+
             body = await self.get_json(
                 client,
                 f"/api/v6/{collection}/d/{document_id}/m/{microversion_id}/e/{element_id}/featurespecs",
-                what="immutable feature specifications",
+                what="feature specification table",
+                max_bytes=onshape_read_cache._MAX_SPEC_BYTES,
             )
             return validated_feature_specs(body)
 

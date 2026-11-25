@@ -283,3 +283,23 @@ async def test_vendor_variants_cache_without_weakening_selected_write() -> None:
     reader.assert_awaited_once()
     with pytest.raises(ConnectorError, match="parameter identities"):
         _feature_parameters(second["featureSpecs"][-1], {})
+
+
+async def test_an_oversized_spec_body_is_refused_before_it_is_parsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Security review M3 (partial): the byte size is checked on the raw body, so an
+    oversized table never costs a JSON parse and its copies."""
+    import solus_api.connectors.onshape_read_cache as read_cache
+
+    monkeypatch.setattr(read_cache, "_MAX_SPEC_BYTES", 1_000)
+    big = httpx.Response(200, content=b'{"featureSpecs": []}' + b" " * 5_000)
+    parsed = AsyncMock()
+    monkeypatch.setattr(httpx.Response, "json", parsed)
+    subject = OnshapeConnector(client_id="id", client_secret="secret")
+    subject.request = AsyncMock(return_value=big)  # type: ignore[method-assign]
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ConnectorError) as caught:
+            await fetch(subject, client)
+    assert "too large" in caught.value.message
+    parsed.assert_not_called()
