@@ -55,6 +55,7 @@ import {
   decidedTrace,
   markParked,
   turnFailureText,
+  withOpenCards,
   withRestored,
   type Patch
 } from './solChatItems'
@@ -465,6 +466,7 @@ export async function runTurn(
         if (handleTurnEvent(projectId, patch, batcher, event)) failed = true
       }
     })
+    if (!failed) void adoptOpenCards(projectId, activeId, assistantId, input.answer?.question_id)
   } catch (error: unknown) {
     failed = !resumeRefusal(projectId, assistantId, patch, error, input.notice !== undefined)
     if (failed) failTurn(projectId, patch, batcher, error)
@@ -478,6 +480,35 @@ export async function runTurn(
     if (turnTokens.get(projectId) === turnToken) settleTurn(projectId, prompt, failed)
   }
   return !failed
+}
+
+/** SOLUSDEV-330: at turn end, the open rows the turn streamed no card for (a question SOL asked)
+ *  join its reply. Best effort: a failed read leaves the transcript as it is, and the next load
+ *  restores the rows anyway. */
+async function adoptOpenCards(
+  projectId: string,
+  conversationId: string,
+  itemId: string,
+  /** The question this turn answered: taken out of the thread, and settled by the server. */
+  answered?: string
+): Promise<void> {
+  let open: readonly PendingConfirmation[]
+  try {
+    open = await listSolConfirmations(projectId, conversationId)
+  } catch {
+    return
+  }
+  if (!Array.isArray(open)) return
+  patchSession(projectId, (s) => {
+    if (s.conversationId !== conversationId) return s
+    const items = withOpenCards(
+      s.items,
+      itemId,
+      open,
+      (id) => id === answered || decidedApprovals.has(`${projectId}:${id}`)
+    )
+    return items === s.items ? s : { ...s, items: [...items] }
+  })
 }
 
 /** Someone else's continuation, or (SOLUSDEV-326) a device announced twice inside two seconds. */

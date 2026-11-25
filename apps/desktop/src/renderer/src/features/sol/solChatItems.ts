@@ -3,6 +3,7 @@
 // into immutable ChatItem updates. No store access, no side effects.
 import { ApiError } from '../../lib/api/envelope.types'
 import type { AutoRun, PendingConfirmation } from '../../lib/api/solStream'
+import { isCommandTool } from './commandCard'
 import { toResearchSources } from './researchSources'
 import { toThinkingInfo } from './thinking'
 import type { SolTurn } from './solApi'
@@ -246,8 +247,10 @@ export function decidedTrace(
   )
 }
 
-/** The message text after a decision: a restored approvals item says what
- *  happened; a chat message gains an "Approval update" line. */
+/** The message text after a decision: a restored approvals item says what happened; a chat
+ *  message gains the line the server stored for it (SOLUSDEV-330), the one SOL reads on its
+ *  resumed turn. A refused approval never gets here (it throws), so an approval applied ok. A
+ *  command's outcome is its exit-status strip, so its line only notes the approval. */
 export function decidedContent(
   m: ChatItem,
   confirmationId: string,
@@ -256,7 +259,13 @@ export function decidedContent(
   const approved = decision === 'approve'
   if (!m.id.startsWith('approvals-')) {
     const tool = m.confirmations.find((c) => c.confirmationId === confirmationId)?.tool ?? 'Action'
-    return `${m.content}\n\nApproval update: ${tool} ${approved ? 'approval recorded' : 'was rejected'}.`
+    if (approved && isCommandTool(tool)) {
+      return `${m.content}\n\nApproval update: ${tool} approval recorded.`
+    }
+    const outcome = approved
+      ? 'approved by you and applied ok'
+      : 'rejected by you; nothing was applied'
+    return `${m.content}\n\n${tool} → ${outcome}`
   }
   if (m.confirmations.length !== 1) return m.content
   return approved ? 'Approval recorded.' : 'Action rejected.'
@@ -310,6 +319,24 @@ export function applyReasoningFrame(patch: Patch, event: SolStreamEvent): void {
       patch((item) => hangOnCard(item, event.pending.confirmationId))
       return
   }
+}
+
+/** SOLUSDEV-330: the conversation's open rows the transcript does not show yet, hung on the item
+ *  `itemId` — a question SOL asked parks outside the gate, so its turn streamed no card for it.
+ *  Each row shows once (deduped by confirmation id), a row decided here never returns, and with
+ *  nothing new the items come back unchanged. */
+export function withOpenCards(
+  items: readonly ChatItem[],
+  itemId: string,
+  open: readonly PendingConfirmation[],
+  decided: (confirmationId: string) => boolean
+): readonly ChatItem[] {
+  const shown = new Set(items.flatMap((m) => m.confirmations.map((c) => c.confirmationId)))
+  const fresh = open.filter((c) => !shown.has(c.confirmationId) && !decided(c.confirmationId))
+  if (fresh.length === 0 || !items.some((m) => m.id === itemId)) return items
+  return items.map((m) =>
+    m.id === itemId ? { ...m, confirmations: [...m.confirmations, ...fresh] } : m
+  )
 }
 
 /** A history load merged with what is live: the loaded turns, then the conversation's still-open

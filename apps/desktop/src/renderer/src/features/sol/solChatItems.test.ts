@@ -10,8 +10,10 @@ import {
   applyEvent,
   applyReasoningFrame,
   blankItem,
+  decidedContent,
   turnFailureText,
   turnToReasonedItem,
+  withOpenCards,
   type Patch
 } from './solChatItems'
 import type { SolStreamEvent } from './solStream'
@@ -257,5 +259,56 @@ describe('turnToReasonedItem', () => {
     const item = turnToReasonedItem(turn('user', {}))
     expect(item).not.toHaveProperty('answerSource')
     expect(item).not.toHaveProperty('budgetReached')
+  })
+})
+
+describe('decidedContent — SOLUSDEV-330', () => {
+  const withCard = (tool: string): ChatItem => ({
+    ...blankItem('a', 'assistant', 'Waiting for your approval.'),
+    confirmations: [{ confirmationId: 'c1', tool, summary: 's', preview: [] }]
+  })
+
+  it('shows the stored outcome line for an approved action, not a client-only note', () => {
+    const content = decidedContent(withCard('onshape_fs.test_feature'), 'c1', 'approve')
+    expect(content).toBe(
+      'Waiting for your approval.\n\nonshape_fs.test_feature → approved by you and applied ok'
+    )
+    expect(content).not.toMatch(/Approval update/)
+  })
+
+  it('shows the stored line for a rejection', () => {
+    expect(decidedContent(withCard('machine.read_file'), 'c1', 'reject')).toBe(
+      'Waiting for your approval.\n\nmachine.read_file → rejected by you; nothing was applied'
+    )
+  })
+
+  it('leaves a command approval to its exit-status strip', () => {
+    expect(decidedContent(withCard('code.exec'), 'c1', 'approve')).toMatch(
+      /code\.exec approval recorded/
+    )
+  })
+
+  it('keeps a restored approvals item to its one line', () => {
+    const restored = { ...withCard('onshape_fs.test_feature'), id: 'approvals-1' }
+    expect(decidedContent(restored, 'c1', 'approve')).toBe('Approval recorded.')
+  })
+})
+
+describe('withOpenCards — SOLUSDEV-330', () => {
+  const asked = { confirmationId: 'q1', tool: 'ask_user', summary: 'Which?', preview: [] }
+  const reply = blankItem('a', 'assistant', 'One question first.')
+  const never = (): boolean => false
+
+  it('hangs a row the transcript does not show on the reply', () => {
+    const [item] = withOpenCards([reply], 'a', [asked], never)
+    expect(item.confirmations).toEqual([asked])
+  })
+
+  it('returns the same items when every row is shown, decided, or the reply is gone', () => {
+    const shown = [{ ...reply, confirmations: [asked] }]
+    expect(withOpenCards(shown, 'a', [asked], never)).toBe(shown)
+    const items = [reply]
+    expect(withOpenCards(items, 'a', [asked], () => true)).toBe(items)
+    expect(withOpenCards(items, 'gone', [asked], never)).toBe(items)
   })
 })
