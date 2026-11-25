@@ -32,8 +32,11 @@ def connector(account: str = "account", cache: IntegrationCache | None = None) -
 
 
 async def fetch(
-    subject: OnshapeConnector, client: httpx.AsyncClient, revision="rev1", collection="partstudios"
-):
+    subject: OnshapeConnector,
+    client: httpx.AsyncClient,
+    revision: str = "rev1",
+    collection: str = "partstudios",
+) -> Any:
     return await subject.immutable_feature_specs(
         client,
         document_id="doc",
@@ -47,7 +50,7 @@ async def test_spec_cache_isolates_account_revision_collection_and_mutable_resul
     cache = IntegrationCache(InMemoryCacheStore())
     first, other = connector(cache=cache), connector("other", cache)
     read = AsyncMock(return_value=SPECS)
-    first.get_json = other.get_json = read
+    first.get_json = other.get_json = read  # type: ignore[method-assign]
     async with httpx.AsyncClient() as client:
         result = await fetch(first, client)
         result["featureSpecs"].clear()
@@ -76,7 +79,7 @@ async def test_spec_cache_isolates_account_revision_collection_and_mutable_resul
 async def test_malformed_specs_never_become_a_sticky_cache_entry(body: Any) -> None:
     subject = connector()
     read = AsyncMock(side_effect=[body, SPECS])
-    subject.get_json = read
+    subject.get_json = read  # type: ignore[method-assign]
     async with httpx.AsyncClient() as client:
         with pytest.raises(ConnectorError):
             await fetch(subject, client)
@@ -103,7 +106,7 @@ async def test_a_large_valid_spec_table_is_used_without_caching() -> None:
     big = _big_specs(10 * 1024 * 1024)
     subject = connector()
     read = AsyncMock(return_value=big)
-    subject.get_json = read
+    subject.get_json = read  # type: ignore[method-assign]
     async with httpx.AsyncClient() as client:
         assert await fetch(subject, client) == big
         assert await fetch(subject, client) == big
@@ -119,7 +122,7 @@ async def test_an_oversized_spec_table_fails_with_a_size_diagnostic(
 
     monkeypatch.setattr(read_cache, "_MAX_SPEC_BYTES", 50_000)
     subject = connector()
-    subject.get_json = AsyncMock(return_value=_big_specs(200_000))
+    subject.get_json = AsyncMock(return_value=_big_specs(200_000))  # type: ignore[method-assign]
     async with httpx.AsyncClient() as client:
         with pytest.raises(ConnectorError) as caught:
             await fetch(subject, client)
@@ -128,7 +131,7 @@ async def test_an_oversized_spec_table_fails_with_a_size_diagnostic(
 
 
 @pytest.mark.parametrize("operation", [_get_feature_specs, _preview_add_feature])
-async def test_standalone_operations_refresh_tree_but_reuse_revision_specs(operation) -> None:
+async def test_standalone_operations_refresh_tree_but_reuse_revision_specs(operation: Any) -> None:
     subject = connector()
     paths: list[str] = []
     revision = "rev1"
@@ -139,7 +142,7 @@ async def test_standalone_operations_refresh_tree_but_reuse_revision_specs(opera
             return {"features": [], "sourceMicroversion": revision}
         return SPECS
 
-    subject.get_json = read
+    subject.get_json = read  # type: ignore[method-assign]
     async with httpx.AsyncClient() as client:
         await operation(subject, client, ARGS)
         await operation(subject, client, ARGS)
@@ -156,14 +159,14 @@ async def test_standalone_operations_refresh_tree_but_reuse_revision_specs(opera
     "module_name", ["test_onshape_sketch", "test_onshape_cut", "test_onshape_mates"]
 )
 async def test_geometry_preview_calls_shared_revision_spec_reader(
-    module_name: str, monkeypatch
+    module_name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import importlib
 
     fixture = importlib.import_module(module_name)
     subject = connector()
     reader = AsyncMock(return_value=fixture.specs())
-    subject.immutable_feature_specs = reader
+    subject.immutable_feature_specs = reader  # type: ignore[method-assign]
 
     async def read(client: httpx.AsyncClient, path: str, **kwargs: Any) -> Any:
         if path.endswith("/features"):
@@ -176,7 +179,7 @@ async def test_geometry_preview_calls_shared_revision_spec_reader(
             return fixture.fastened_frames()
         return fixture.assembly()
 
-    subject.get_json = read
+    subject.get_json = read  # type: ignore[method-assign]
     if module_name == "test_onshape_mates":
         operation, args = fixture.MATE_OPERATIONS[1], fixture.ARGS[1]
     elif module_name == "test_onshape_cut":
@@ -186,6 +189,7 @@ async def test_geometry_preview_calls_shared_revision_spec_reader(
     async with httpx.AsyncClient() as client:
         await operation.preview(subject, client, args)
     reader.assert_awaited_once()
+    assert reader.await_args is not None
     assert reader.await_args.kwargs["microversion_id"] == "before"
     assert reader.await_args.kwargs["collection"] == (
         "assemblies" if module_name == "test_onshape_mates" else "partstudios"
@@ -203,7 +207,7 @@ async def test_geometry_preview_calls_shared_revision_spec_reader(
 async def test_partial_or_ambiguous_parameter_table_is_refused_before_cache(body: Any) -> None:
     subject = connector()
     read = AsyncMock(side_effect=[body, SPECS])
-    subject.get_json = read
+    subject.get_json = read  # type: ignore[method-assign]
     async with httpx.AsyncClient() as client:
         with pytest.raises(ConnectorError):
             await fetch(subject, client)
@@ -231,18 +235,18 @@ async def test_generic_add_reads_fresh_tree_before_shared_specs_and_verifies_wri
     order: list[str] = []
     trees = iter([before, after])
 
-    async def tree_read(*args, **kwargs):
+    async def tree_read(*args: Any, **kwargs: Any) -> Any:
         order.append("tree")
         return next(trees)
 
-    async def spec_read(*args, **kwargs):
+    async def spec_read(*args: Any, **kwargs: Any) -> Any:
         order.append("specs")
         assert kwargs["microversion_id"] == "before"
         return SPECS
 
-    subject.get_json = tree_read
-    subject.immutable_feature_specs = spec_read
-    subject.post_json = AsyncMock(return_value={"feature": feature})
+    subject.get_json = tree_read  # type: ignore[method-assign]
+    subject.immutable_feature_specs = spec_read  # type: ignore[method-assign]
+    subject.post_json = AsyncMock(return_value={"feature": feature})  # type: ignore[method-assign]
     async with httpx.AsyncClient() as client:
         result = await _add_feature(subject, client, ARGS)
     assert result["verified"] is True
@@ -273,7 +277,7 @@ async def test_vendor_variants_cache_without_weakening_selected_write() -> None:
     library["featureSpecs"].append(unrelated)
     subject = connector()
     reader = AsyncMock(return_value=library)
-    subject.get_json = reader
+    subject.get_json = reader  # type: ignore[method-assign]
     async with httpx.AsyncClient() as client:
         first = await fetch(subject, client, collection="assemblies")
         second = await fetch(subject, client, collection="assemblies")
