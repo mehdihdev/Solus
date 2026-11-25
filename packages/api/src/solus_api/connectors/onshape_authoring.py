@@ -70,6 +70,9 @@ class _Insertion:
     element: str
     part: str
     microversion: str
+    #: The assembly's own document. A donor from THIS document is not pinned by
+    #: Onshape: its instance follows the document's current microversion.
+    target_document: str = ""
 
     @classmethod
     async def from_args(
@@ -94,6 +97,7 @@ class _Insertion:
             ids["source_element_id"],
             ids["part_id"],
             ids["source_microversion_id"],
+            ids["document_id"],
         )
 
     async def donor(self, connector: OnshapeConnector, client: httpx.AsyncClient) -> dict[str, Any]:
@@ -152,19 +156,18 @@ class _Insertion:
         }
 
     def matches(self, instance: Any) -> bool:
+        expected = {"documentId": self.document, "elementId": self.element, "partId": self.part}
+        # SOLUSDEV-330 live run: Onshape pins a CROSS-document donor's microversion,
+        # but a same-document instance follows the document's current one.
+        if self.document != self.target_document:
+            expected["documentMicroversion"] = self.microversion
         return (
             isinstance(instance, dict)
-            and all(
-                instance.get(key) == value
-                for key, value in {
-                    "documentId": self.document,
-                    "elementId": self.element,
-                    "partId": self.part,
-                    "documentMicroversion": self.microversion,
-                }.items()
-            )
-            and instance.get("isHidden", False) is False
-            and instance.get("isSuppressed", False) is False
+            and all(instance.get(key) == value for key, value in expected.items())
+            # Onshape reports these as null on a fresh instance; only True refuses.
+            and instance.get("isHidden") is not True
+            and instance.get("isSuppressed") is not True
+            and instance.get("suppressed") is not True
             and not instance.get("errorStatus")
             and not instance.get("status")
         )

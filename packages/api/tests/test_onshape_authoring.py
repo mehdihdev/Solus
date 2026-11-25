@@ -304,3 +304,51 @@ async def test_real_onshape_instance_ids_with_slash_and_plus_are_accepted() -> N
     )
     respx.post(f"{TARGET}/instances").respond(200, json={})
     assert await bound_insert(ARGS) == {"instance_ids": ["instance1"]}
+
+
+@respx.mock
+async def test_a_same_document_insert_is_verified_from_onshapes_real_readback() -> None:
+    """SOLUSDEV-330 live run: inserting a pad from the SO101 Part Studio into the
+    gripper assembly of the SAME document worked, but the readback was refused:
+    Onshape reports isHidden/isSuppressed as null, and a same-document instance
+    follows the document's current microversion rather than the pinned one."""
+    args = {**ARGS, "source_document_id": "target"}
+    donor = f"{ONSHAPE_API_BASE}/api/v6/parts/d/target/m/micro1/e/studio"
+    real = {
+        "id": "MsIKJYs4RAE4nEnPx",
+        "documentId": "target",
+        "elementId": "studio",
+        "partId": "part1",
+        "documentMicroversion": "laterMicro",
+        "isHidden": None,
+        "isSuppressed": None,
+        "suppressed": False,
+        "type": "Part",
+    }
+    respx.get(donor).respond(200, json=[PART])
+    respx.get(TARGET).mock(
+        side_effect=[
+            httpx.Response(200, json=assembly([])),
+            httpx.Response(200, json=assembly([])),
+            httpx.Response(200, json=assembly([real], "targetAfter")),
+        ]
+    )
+    respx.post(f"{TARGET}/instances").respond(200, json={})
+    assert await bound_insert(args) == {"instance_ids": ["MsIKJYs4RAE4nEnPx"]}
+
+
+@respx.mock
+async def test_a_cross_document_insert_still_requires_the_pinned_microversion() -> None:
+    drifted = {**INSTANCE, "documentMicroversion": "otherMicro"}
+    respx.get(DONOR).respond(200, json=[PART])
+    respx.get(TARGET).mock(
+        side_effect=[
+            httpx.Response(200, json=assembly([])),
+            httpx.Response(200, json=assembly([])),
+            httpx.Response(200, json=assembly([drifted], "targetAfter")),
+        ]
+    )
+    respx.post(f"{TARGET}/instances").respond(200, json={})
+    with pytest.raises(ConnectorError) as caught:
+        await bound_insert(ARGS)
+    assert caught.value.code == "mutation_unverified"
