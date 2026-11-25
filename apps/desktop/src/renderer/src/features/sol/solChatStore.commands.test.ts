@@ -217,10 +217,29 @@ describe('automatic resume', () => {
     expect(stream).toHaveBeenCalledTimes(1)
   })
 
-  it('never resumes after a refused approval', async () => {
+  it('asks the server to resume after a refused approval, which it may count as approved (SOLUSDEV-330)', async () => {
+    decide.mockRejectedValue(new ConfirmationRefused('stale'))
+    seed(ONSHAPE)
+    await expect(decideConfirmation('p', 'co', 'approve', { actionMode: 'do' })).rejects.toThrow()
+    await flush()
+    expect(stream).toHaveBeenCalledTimes(1)
+    expect(stream.mock.calls[0][0]).toMatchObject({ resumeConfirmationId: 'co' })
+  })
+
+  it('drops a resume the server declines with 422 without an error bubble', async () => {
     decide.mockRejectedValue(new ConfirmationRefused('expired'))
+    stream.mockRejectedValue(new ApiError(422, 'validation_error', 'no'))
     seed(EXEC)
     await expect(decideConfirmation('p', 'cx', 'approve', { actionMode: 'do' })).rejects.toThrow()
+    await flush()
+    expect(items()).toHaveLength(1)
+    expect(selectSession(useSolChatStore.getState(), 'p').streaming).toBe(false)
+  })
+
+  it('never resumes after a rejection that failed', async () => {
+    decide.mockRejectedValue(new ConfirmationRefused('already decided'))
+    seed(ONSHAPE)
+    await expect(decideConfirmation('p', 'co', 'reject', { actionMode: 'do' })).rejects.toThrow()
     await flush()
     expect(stream).not.toHaveBeenCalled()
   })
@@ -241,6 +260,16 @@ describe('automatic resume', () => {
     stream.mockRejectedValue(new ApiError(409, 'already_resumed', 'dup'))
     seed(EXEC)
     await decideConfirmation('p', 'cx', 'approve', { actionMode: 'do' })
+    await flush()
+    expect(items()).toHaveLength(1)
+    expect(selectSession(useSolChatStore.getState(), 'p').streaming).toBe(false)
+  })
+
+  it('silently drops a superseded answer: the person wrote since the card parked', async () => {
+    decide.mockResolvedValue({ ok: true })
+    stream.mockRejectedValue(new ApiError(409, 'superseded', 'newer message'))
+    seed(ONSHAPE)
+    await decideConfirmation('p', 'co', 'approve', { actionMode: 'do' })
     await flush()
     expect(items()).toHaveLength(1)
     expect(selectSession(useSolChatStore.getState(), 'p').streaming).toBe(false)

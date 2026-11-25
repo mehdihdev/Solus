@@ -102,4 +102,25 @@ describe('a question SOL asks in the live turn', () => {
 
     expect(screen.getAllByRole('region', { name: 'Which force sensor?' })).toHaveLength(1)
   })
+
+  it('hangs only questions: an approval card the turn did not stream waits for the next load', async () => {
+    const write: PendingConfirmation = {
+      confirmationId: 'w1',
+      tool: 'machine.write_file',
+      summary: 'Write a file',
+      preview: []
+    }
+    streamSolMessage.mockImplementationOnce(async ({ onEvent }) => {
+      listSolConfirmations.mockResolvedValue([write])
+      onEvent({ type: 'message', role: 'assistant', content: 'Done.', citations: [] })
+      onEvent({ type: 'done', conversationId: 'c1', turnId: 't1' })
+    })
+    render(<SolChat projectId="p1" layout="sidebar" />)
+    await waitFor(() => expect(listSolConfirmations).toHaveBeenCalled())
+    await send('go')
+    await screen.findByText('Done.')
+    await waitFor(() => expect(listSolConfirmations).toHaveBeenCalledTimes(2))
+
+    expect(screen.queryByLabelText('Action needs your approval')).toBeNull()
+  })
 })

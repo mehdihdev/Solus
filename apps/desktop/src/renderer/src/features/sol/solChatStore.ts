@@ -36,6 +36,9 @@ import {
 import { selectConversationId, useSolSessionStore } from './solSessionStore'
 import { createTokenBatcher, type TokenBatcher } from './tokenBatcher'
 import { commandExitStatus, hasCommandOutput, resumesAfterApproval } from './commandCard'
+
+/** The tool of a question card (agent/confirmations.py ASK_USER_TOOL). */
+const ASK_USER_TOOL = 'ask_user'
 import { finalOutputOf } from './commandRuns'
 import { createRunTracker, refusalStatus } from './commandRunTracker'
 import { processIdOf, rememberProcessOwner, resetProcessOwners } from './processOwners'
@@ -468,7 +471,10 @@ export async function runTurn(
     })
     if (!failed) void adoptOpenCards(projectId, activeId, assistantId, input.answer?.question_id)
   } catch (error: unknown) {
-    failed = !resumeRefusal(projectId, assistantId, patch, error, input.notice !== undefined)
+    // A notice whose device is gone, and (SOLUSDEV-330) a resume the server will not continue,
+    // answer 422 on purpose: the server is the authority on each resume, not this client.
+    const quiet = input.notice !== undefined || input.resumeConfirmationId !== undefined
+    failed = !resumeRefusal(projectId, assistantId, patch, error, quiet)
     if (failed) failTurn(projectId, patch, batcher, error)
   } finally {
     // Text still buffered when the stream ends lands before the turn settles
@@ -499,12 +505,15 @@ async function adoptOpenCards(
     return
   }
   if (!Array.isArray(open)) return
+  // Only questions park outside the gate; every other card streamed its own frame. A row decided
+  // or still being decided elsewhere never flickers back this way.
+  const questions = open.filter((c) => c.tool === ASK_USER_TOOL)
   patchSession(projectId, (s) => {
     if (s.conversationId !== conversationId) return s
     const items = withOpenCards(
       s.items,
       itemId,
-      open,
+      questions,
       (id) => id === answered || decidedApprovals.has(`${projectId}:${id}`)
     )
     return items === s.items ? s : { ...s, items: [...items] }
@@ -514,6 +523,8 @@ async function adoptOpenCards(
 /** Someone else's continuation, or (SOLUSDEV-326) a device announced twice inside two seconds. */
 const SILENT_REFUSALS: ReadonlySet<string> = new Set([
   'already_resumed',
+  // SOLUSDEV-330: the person wrote after the card parked; their message is the turn that continues.
+  'superseded',
   'already_woken',
   'notice_debounced'
 ])
@@ -525,10 +536,10 @@ function resumeRefusal(
   assistantId: string,
   patch: Patch,
   error: unknown,
-  notice = false
+  quiet422 = false
 ): boolean {
   if (!(error instanceof ApiError)) return false
-  const gone = notice && error.status === 422
+  const gone = quiet422 && error.status === 422
   if (!gone && error.status !== 409) return false
   if (error.code === 'resume_limit') {
     patch((m) => ({ ...m, pending: false, content: RESUME_PAUSED }))
@@ -651,8 +662,9 @@ async function postDecision(
 }
 
 /** `postDecision` for a row that may carry a card. Refused (stale, expired, already decided) is
- *  the server's final word on a `resumes` card too, so SOL continues. By name, as
- *  ConfirmationCard reads it: the class crosses a module boundary. */
+ *  the server's final word on a `resumes` card too, so SOL continues; and (SOLUSDEV-330) an
+ *  approval refused at the gate counts as approved, so its resume is asked for and the server
+ *  decides it. By name, as ConfirmationCard reads it: the class crosses a module boundary. */
 async function postCardDecision(
   pending: PendingConfirmation | null,
   resume: () => void,
@@ -660,13 +672,14 @@ async function postCardDecision(
 ): ReturnType<typeof postDecision> {
   return postDecision(...args).catch((error: unknown) => {
     const refused = error instanceof Error && error.name === 'ConfirmationRefused'
-    if (pending?.card?.resumes && refused) resume()
+    if (refused && shouldResume(pending, args[2] === 'approve')) resume()
     throw error
   })
 }
 
 /** SOLUSDEV-317 §5.5 / SOLUSDEV-326: after ANY outcome of a card the server marked `resumes`, and
- *  after an approved command; never after a rejected one, nor a row that is neither. */
+ *  (SOLUSDEV-330) after an approval of any tool but `NO_RESUME_TOOLS`; never after a rejection of a
+ *  row whose card does not resume. */
 function shouldResume(pending: PendingConfirmation | null, approving: boolean): boolean {
   if (pending?.card?.resumes) return true
   return approving && pending !== null && resumesAfterApproval(pending.tool)
