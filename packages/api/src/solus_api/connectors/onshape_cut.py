@@ -499,7 +499,8 @@ NEW_BODY_OPERATIONS = (
             "creates a new solid part in this Part Studio of the person's model, merged "
             "into no existing part. To add geometry to their model (e.g. a sensor pad), "
             "use find_planar_faces -> create_circle_sketch -> this -> insert_part -> a "
-            "mate; onshape_fs.create_geometry builds only in FeatureScript's own sandbox "
+            "connector on each part -> move_instance snap -> fastened mate; "
+            "onshape_fs.create_geometry builds only in FeatureScript's own sandbox "
             "and its branch is not kept. Preview and approval required; returns the new "
             "part ids."
         ),

@@ -741,17 +741,38 @@ before and after and returns `downstream_errors: [{feature_id, name, status}]`
 for anything that newly entered a non-OK state. A nonempty list is a successful
 write with a warning, never an automatic revert.
 
-### Move an assembly instance — `onshape.transform_instance` (PENDING EVIDENCE)
+### Move an assembly instance — `onshape.move_instance` (SOLUSDEV-330)
 
-Intended: params identify one occurrence path and take a relative translation in
-millimetres and rotation in degrees; Solus builds the vendor matrix itself (the
-model never supplies a raw matrix). Endpoint `POST
-/assemblies/d/{d}/w/{w}/e/{e}/occurrencetransforms` (`transformOccurrences`).
-Fixed occurrences refuse; mated occurrences warn that mates may override the
-pose. Readback compares the fresh occurrence transform within tolerance. The
-public spec does not state the matrix layout or units, so the schema is frozen
-only after a live capture against a scratch document; until then the operation
-is not registered.
+Replaces the pending `transform_instance` plan (design approved in-chat 2026-11-25:
+snap + relative modes, two cards, on SOLUSDEV-330). Params: document_id,
+element_id, workspace_id?, instance_id (a top-level **part** instance), `mode`:
+
+- `snap` + `source_connector_id` (a mate connector on that instance) +
+  `target_connector_id` (a connector on a different occurrence). Solus computes
+  the pose that puts the source face to face on the target: same origin, Z axes
+  opposed, X axes aligned, i.e. `P' = T·diag(1,-1,-1)·L⁻¹` with T the target's
+  world frame and L the source's frame in its part. This is exactly the pose
+  `create_fastened_mate` accepts (`PLUS_X`), so attaching an inserted part is
+  connector on each → snap → fasten, two cards.
+- `relative` + `translate_mm` ([x,y,z], each within ±5000) and/or `rotate_deg`
+  (±360) about world `rotate_axis` (x|y|z, default z) through the instance's own
+  origin, then the translation. A zero move is refused.
+
+The model never supplies a matrix. `POST /assemblies/d/{d}/w/{w}/e/{e}/occurrencetransforms`
+with `{"occurrences":[{"path":[id]}],"transform":[16],"isRelative":false}`, the
+transform in Onshape's occurrence layout (row-major 4x4, metres, translation at
+3/7/11 — the layout every assembly read already measures). Refused before any
+write: fixed or suppressed instances, sub-assemblies, a source connector not on
+the instance, a target on the instance itself. Preview rows: instance name,
+how (face-to-face onto which connector, or the nudge), origin in mm before →
+after, orientation before → after, mates referencing the instance (named; "may
+hold it in place"), and that Onshape's history keeps the old position. The write
+is bound to the approved card (live pre-write read with the same microversion and
+poses), POSTed once, and read back: the instance pose must equal the computed
+pose within 1e-8 and every other occurrence must be unchanged, else
+`mutation_unverified` with no replay. Live evidence for the vendor body is the
+first approved move (the two FSR pads); until that run passes the result is
+reported as unverified rather than guessed.
 
 ### Part metadata — `onshape.get_part_metadata`, `onshape.set_part_metadata` (PENDING EVIDENCE)
 

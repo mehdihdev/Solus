@@ -805,7 +805,9 @@ MATE_OPERATIONS = (
         name="onshape.create_fastened_mate",
         description=(
             "Fasten two distinct, observed assembly-local mate connectors without "
-            "offsets or limits. Requires preview and approval."
+            "offsets or limits. They must already sit face to face (coincident, Z opposed); "
+            "if not, onshape.move_instance mode=snap places one first. Requires preview "
+            "and approval."
         ),
         params=FastenedMateArgs.model_json_schema(),
         returns={"type": "object"},

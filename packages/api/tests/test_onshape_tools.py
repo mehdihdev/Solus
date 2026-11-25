@@ -137,6 +137,7 @@ async def test_read_tools_are_not_confirmation_gated(
         "onshape.create_face_mate_connector",
         "onshape.create_circle_mate_connector",
         "onshape.create_fastened_mate",
+        "onshape.move_instance",
         "onshape.restore_fastened_pose",
         "onshape.create_revolute_mate",
         # SOLUSDEV-319: removal and rename.
