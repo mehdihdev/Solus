@@ -1841,8 +1841,13 @@ class OnshapeConnector(OAuthConnector):
         body: dict[str, Any] | list[Any],
         *,
         what: str,
+        allow_empty: bool = False,
     ) -> Any:
         response = await self.request(client, "POST", path, what=what, json_body=body)
+        # Some Onshape writes answer 2xx with no body (SOLUSDEV-330: assembly instance
+        # insertion). A caller that verifies by readback may accept that as {}.
+        if allow_empty and not response.content.strip():
+            return {}
         return self._json(response, what)
 
     @staticmethod

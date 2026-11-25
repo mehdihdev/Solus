@@ -352,3 +352,20 @@ async def test_a_cross_document_insert_still_requires_the_pinned_microversion() 
     with pytest.raises(ConnectorError) as caught:
         await bound_insert(ARGS)
     assert caught.value.code == "mutation_unverified"
+
+
+@respx.mock
+async def test_an_empty_success_body_is_verified_by_the_readback() -> None:
+    """SOLUSDEV-330 live run: both real pad inserts landed, yet each was reported
+    unverified. Onshape answers the insert with a 2xx and no JSON body, which the
+    parser treated as a failure; the readback is what proves the instance."""
+    respx.get(DONOR).respond(200, json=[PART])
+    respx.get(TARGET).mock(
+        side_effect=[
+            httpx.Response(200, json=assembly([])),
+            httpx.Response(200, json=assembly([])),
+            httpx.Response(200, json=assembly([INSTANCE], "targetAfter")),
+        ]
+    )
+    respx.post(f"{TARGET}/instances").respond(200)
+    assert await bound_insert(ARGS) == {"instance_ids": ["instance1"]}

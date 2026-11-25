@@ -226,7 +226,12 @@ async def insert_part(
     old_ids = {row["id"] for row in before["instances"]}
     try:
         response = await connector.post_json(
-            client, f"{insertion.target}/instances", insertion.payload(), what="part insertion"
+            client,
+            f"{insertion.target}/instances",
+            insertion.payload(),
+            what="part insertion",
+            # Onshape answers this with no body; the readback below verifies it.
+            allow_empty=True,
         )
     except ConnectorError as exc:
         # A rejected credential can safely refresh; other POST failures may
