@@ -169,8 +169,15 @@ class _Sketch:
             or type(tree.get("libraryVersion")) is not int
         ):
             raise _invalid()
+        # ONE part's body details (SOLUSDEV-330): a real 89-body imported-STEP Part
+        # Studio returned 55.85 MB in 9.34 s for the whole studio, so the preview hit
+        # its locked 10 s bound; the per-part read was 1.5 s. `body_id` is a validated
+        # Onshape id (SketchArgs), so it is safe in the path.
         geometry = await connector.get_json(
-            client, f"{base}/bodydetails", what="sketch planar face"
+            client,
+            element_base_path("parts", args.document_id, workspace, args.element_id)
+            + f"/partid/{args.body_id}/bodydetails",
+            what="sketch planar face",
         )
         if (
             not isinstance(geometry, dict)

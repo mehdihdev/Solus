@@ -26,6 +26,8 @@ ARGS = {
     "radius_mm": 6.35,
 }
 BASE = f"{ONSHAPE_API_BASE}/api/v6/partstudios/d/document/w/workspace/e/studio"
+#: SOLUSDEV-330: the preview reads ONE part's body details, not the whole studio's.
+BODY = f"{ONSHAPE_API_BASE}/api/v6/parts/d/document/w/workspace/e/studio/partid/body1/bodydetails"
 
 
 def tree(features: list[dict[str, Any]] | None = None, micro: str = "before") -> dict[str, Any]:
@@ -87,7 +89,7 @@ def specs() -> dict[str, Any]:
 
 def reads() -> None:
     respx.get(f"{BASE}/features").respond(200, json=tree())
-    respx.get(f"{BASE}/bodydetails").respond(200, json=geometry())
+    respx.get(BODY).respond(200, json=geometry())
     respx.get(re.compile(BASE.replace("/w/workspace/", "/m/[^/]+/") + "/featurespecs")).respond(
         200, json=specs()
     )
@@ -129,9 +131,9 @@ async def test_preview_is_read_only_explicit_local_coordinates_and_binds_geometr
         assert value in str(first)
     changed = geometry()
     changed["bodies"][0]["faces"][0]["surface"]["origin"]["y"] = 0.003
-    respx.get(f"{BASE}/bodydetails").respond(200, json=changed)
+    respx.get(BODY).respond(200, json=changed)
     assert first != await run(preview=True)
-    respx.get(f"{BASE}/bodydetails").respond(200, json=geometry())
+    respx.get(BODY).respond(200, json=geometry())
     changed_spec = specs()
     changed_spec["featureSpecs"][0]["description"] = "changed"
     respx.get(re.compile(BASE.replace("/w/workspace/", "/m/[^/]+/") + "/featurespecs")).respond(
@@ -246,7 +248,7 @@ async def test_invalid_geometry_or_spec_refuses_before_post(failure: str) -> Non
         before = tree()
         before.pop("sourceMicroversion")
         respx.get(f"{BASE}/features").respond(200, json=before)
-    respx.get(f"{BASE}/bodydetails").respond(200, json=body)
+    respx.get(BODY).respond(200, json=body)
     respx.get(re.compile(BASE.replace("/w/workspace/", "/m/[^/]+/") + "/featurespecs")).respond(
         200, json=spec
     )
@@ -389,7 +391,7 @@ async def test_native_microversion_object_and_generated_spec_node_ids() -> None:
     reads()
     body = geometry()
     body["microversionId"] = {"btType": "BTMicroversionId-366", "theId": "before"}
-    respx.get(f"{BASE}/bodydetails").respond(200, json=body)
+    respx.get(BODY).respond(200, json=body)
     before = await run(preview=True)
     spec = specs()
     spec["featureSpecs"][0]["parameters"][0]["defaultValue"]["nodeId"] = "generatedPerRequest"
@@ -411,3 +413,14 @@ async def test_preview_ignores_generated_tree_ids_and_transport_version_only() -
     changed["features"][0]["name"] = "Actual renamed feature"
     respx.get(f"{BASE}/features").respond(200, json=changed)
     assert await run(preview=True) != before
+
+
+@respx.mock
+async def test_the_preview_reads_one_parts_geometry_not_the_whole_studio() -> None:
+    """Live run: on a real 89-body imported-STEP Part Studio the whole-studio body
+    details were 55.85 MB and took 9.34 s, so the sketch preview hit its locked
+    10 s bound every time. The one-part read was 1.5 s."""
+    whole = respx.get(f"{BASE}/bodydetails").respond(500)
+    reads()
+    await run(preview=True)
+    assert whole.call_count == 0

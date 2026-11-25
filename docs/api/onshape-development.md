@@ -189,7 +189,10 @@ body/face with planar surface and finite origin/normal, and verifies the live
 newSketch specification's sketchPlane query type. It includes document/element,
 body/face, plane origin/normal, the geometry fingerprint and source microversion,
 name and centre/radius in mm. It must not infer a deterministic face ID from a
-name or accept arbitrary query strings. The write repeats the same validation and
+name or accept arbitrary query strings. The body is read from the one-part
+`GET /api/v6/parts/d/{d}/w/{w}/e/{e}/partid/{body_id}/bodydetails` (SOLUSDEV-330:
+the whole-studio read was 55.85 MB / 9.34 s on a real imported model and broke the
+10 s preview bound). The write repeats the same validation and
 uses sourceMicroversion/rejectMicroversionSkew in the feature POST.
 
 Published payload: BTMSketch-151, featureType=newSketch; sketchPlane query list
