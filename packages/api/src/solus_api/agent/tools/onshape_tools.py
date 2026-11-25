@@ -485,6 +485,7 @@ def _build_tool(
             "onshape.create_fastened_mate",
             "onshape.restore_fastened_pose",
             "onshape.create_revolute_mate",
+            "onshape.move_instance",
             "onshape.suppress_feature",
             "onshape.rename_feature",
             "onshape.delete_feature",

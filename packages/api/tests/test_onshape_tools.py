@@ -165,6 +165,8 @@ async def test_removal_tools_bind_the_approved_preview(
         "onshape.rename_feature",
         "onshape.delete_feature",
         "onshape.delete_instance",
+        # SOLUSDEV-330 live run: without the binding every approved move refused as stale.
+        "onshape.move_instance",
     ):
         assert isinstance(tools[name], ConfirmedOnshapeTool), name
 
