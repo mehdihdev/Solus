@@ -179,6 +179,21 @@ def load_token(raw: str, spec: RemoteMCPSpec) -> HostedToken:
     return token
 
 
+async def load_grant(store: SecretStore, ref: str, spec: RemoteMCPSpec) -> HostedToken:
+    """`load_token` from the store; a grant for a retired resource is DELETED too.
+
+    Its refresh token is useless to Solus but still a live credential at the
+    vendor, so it does not stay at rest (security review L4). A missing ref
+    raises `SecretNotFoundError` for the caller to map.
+    """
+    raw = await store.get(ref)
+    try:
+        return load_token(raw, spec)
+    except RemoteAuthError:
+        await store.delete(ref)
+        raise
+
+
 def _fail(code: str, message: str, *, retryable: bool = False) -> RemoteAuthError:
     return RemoteAuthError(code, message, retryable=retryable)
 
@@ -477,6 +492,7 @@ __all__ = [
     "ensure_client",
     "exchange_code",
     "hosted_refs",
+    "load_grant",
     "load_token",
     "new_pkce",
     "refresh_token",

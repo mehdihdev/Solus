@@ -22,6 +22,7 @@ from solus_api.connectors.hosted_oauth import (
     ensure_client,
     exchange_code,
     hosted_refs,
+    load_grant,
     load_token,
     new_pkce,
     refresh_token,
@@ -429,6 +430,28 @@ def test_a_grant_for_a_retired_resource_asks_for_a_reconnect(stored_resource: st
     assert caught.value.code == "reconnect_required"
     assert caught.value.retryable is False
     assert "Reconnect FeatureScript" in caught.value.message
+
+
+async def test_a_retired_grant_is_deleted_not_just_refused() -> None:
+    """Security review L4: a refresh token for a retired resource is useless to us
+    and still a live credential at the vendor, so it does not stay at rest."""
+    store = InMemorySecretStore()
+    ref = token_secret_ref("source/abc/onshape", FS_MCP.name)
+    await store.put(ref, HostedToken("at", "rt", 0.0, resource="https://old").to_json())
+    with pytest.raises(RemoteAuthError) as caught:
+        await load_grant(store, ref, FS_MCP)
+    assert caught.value.code == "reconnect_required"
+    with pytest.raises(SecretNotFoundError):
+        await store.get(ref)
+
+
+async def test_a_current_grant_loads_and_stays() -> None:
+    store = InMemorySecretStore()
+    ref = token_secret_ref("source/abc/onshape", FS_MCP.name)
+    token = HostedToken("at", "rt", 0.0, resource=FS_MCP.resource)
+    await store.put(ref, token.to_json())
+    assert await load_grant(store, ref, FS_MCP) == token
+    assert await store.get(ref)
 
 
 def test_an_unreadable_grant_asks_for_a_reconnect() -> None:

@@ -222,15 +222,13 @@ class SourceHostedAuth:
 
     async def _token_headers(self, ref: str) -> Mapping[str, str]:
         try:
-            raw = await self._secret_store.get(ref)
+            token = await hosted_oauth.load_grant(self._secret_store, ref, self._spec)
         except SecretNotFoundError as exc:
             raise RemoteAuthError(
                 "not_enabled",
                 "FeatureScript is not enabled for this Onshape source yet. Enable "
                 "it on the source in Sources.",
             ) from exc
-        # Unreadable, or issued for a resource the server has since retired.
-        token = hosted_oauth.load_token(raw, self._spec)
         if token.expired(now=time.time()):
             client = await hosted_oauth.ensure_client(
                 self._secret_store,

@@ -175,11 +175,12 @@ async def _probe(
     """
     ref = hosted_oauth.token_secret_ref(source.secret_ref or "", spec.name)
     try:
-        raw = await secret_store.get(ref)
+        token = await hosted_oauth.load_grant(secret_store, ref, spec)
+    except RemoteAuthError as exc:
+        return STATE_NOT_ENABLED, [], exc.message
     except Exception:
         return STATE_NOT_ENABLED, [], None
     try:
-        token = hosted_oauth.load_token(raw, spec)
         if token.expired(now=time.time()):
             client = await hosted_oauth.ensure_client(
                 secret_store, spec, redirect_uri=hosted_oauth.registered_redirect_uri(spec)
