@@ -297,3 +297,158 @@ async def test_an_instruction_bearing_instance_name_stays_one_printable_line() -
     respx.get(BASE).respond(200, json=body)
     for row in await call(NUDGE, preview=True):
         assert "\n" not in json.dumps(row["after"]) and len(json.dumps(row)) < 600
+
+
+# ---- Phase 4 review follow-ups ------------------------------------------------------------
+
+
+@respx.mock
+async def test_a_refused_credential_on_the_post_refreshes_before_anything_moved() -> None:
+    respx.get(BASE).respond(200, json=assembly())
+    respx.post(MOVE).respond(401)
+    with pytest.raises(ConnectorError) as caught:
+        await call(SNAP)
+    assert caught.value.code == "invalid_credentials"
+
+
+@pytest.mark.parametrize("failure", ["readback-401", "transport"])
+@respx.mock
+async def test_doubt_after_or_during_the_post_is_unverified_with_one_post(failure: str) -> None:
+    route = respx.get(BASE).respond(200, json=assembly())
+    if failure == "transport":
+        post = respx.post(MOVE).mock(side_effect=httpx.ConnectError("reset"))
+    else:
+
+        def moved(_request: httpx.Request) -> httpx.Response:
+            route.respond(401)
+            return httpx.Response(200)
+
+        post = respx.post(MOVE).mock(side_effect=moved)
+    with pytest.raises(ConnectorError) as caught:
+        await call(SNAP)
+    assert caught.value.code == "mutation_unverified" and post.call_count == 1
+
+
+@respx.mock
+async def test_another_instance_moving_is_unverified() -> None:
+    route = respx.get(BASE).respond(200, json=assembly())
+
+    def moved(_request: httpx.Request) -> httpx.Response:
+        body = assembly(SNAPPED, "after")
+        body["rootAssembly"]["occurrences"][1]["transform"] = IDENTITY
+        route.respond(200, json=body)
+        return httpx.Response(200)
+
+    respx.post(MOVE).mock(side_effect=moved)
+    with pytest.raises(ConnectorError) as caught:
+        await call(SNAP)
+    assert caught.value.code == "mutation_unverified"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda root: root.__setitem__("features", 5),
+        lambda root: root["features"].append(
+            {
+                "id": "m",
+                "featureType": "mate",
+                "featureData": {"matedEntities": [{"matedOccurrence": 7}]},
+            }
+        ),
+        lambda root: root["features"].append("junk"),
+    ],
+)
+@respx.mock
+async def test_a_malformed_vendor_payload_is_a_connector_error_not_a_crash(edit: Any) -> None:
+    body = assembly()
+    edit(body["rootAssembly"])
+    respx.get(BASE).respond(200, json=body)
+    try:
+        await call(NUDGE, preview=True)
+    except ConnectorError:
+        pass
+    assert all(call.request.method == "GET" for call in respx.calls)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"rotate_axis": "z"},  # an explicit default still leaks a relative field into a snap
+    ],
+)
+@respx.mock
+async def test_explicit_defaults_of_the_other_mode_are_refused(change: dict[str, Any]) -> None:
+    with pytest.raises(ConnectorError):
+        await call({**SNAP, **change}, preview=True)
+    assert not respx.calls
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"translate_mm": [1e-9, 0, 0], "rotate_deg": 0},
+        {"translate_mm": [0, 0, 0], "rotate_deg": -1e-20},
+        {"translate_mm": [0, 0, 0], "rotate_deg": 360},
+    ],
+)
+@respx.mock
+async def test_a_move_below_what_the_readback_can_see_is_refused(change: dict[str, Any]) -> None:
+    with pytest.raises(ConnectorError):
+        await call({**NUDGE, **change}, preview=True)
+    assert not respx.calls
+
+
+def test_rotations_about_x_and_y_compose_with_an_existing_turn() -> None:
+    start = rotation_about(IDENTITY, [0, 0, 0], 90, "z")
+    turned = rotation_about(start, [0, 0, 0], -90, "x")
+    # Rx(-90)·Rz(90): x→y→-z... checked column by column against the right-hand rule
+    assert close(turned, [0.0, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, 0, 0, 0, 1])
+    back = rotation_about(rotation_about(turned, [0, 0, 0], 90, "x"), [0, 0, 0], -90, "z")
+    assert close(back, IDENTITY)
+    tilted = rotation_about(IDENTITY, [1, 2, 3], 180, "y")
+    assert close(tilted, [-1.0, 0, 0, 0.001, 0, 1, 0, 0.002, 0, 0, -1, 0.003, 0, 0, 0, 1])
+
+
+def test_the_rigid_inverse_undoes_a_general_pose() -> None:
+    from solus_api.connectors.onshape_move import _inverse, _mul
+
+    pose = rotation_about(rotation_about(IDENTITY, [4, -7, 2], 33, "x"), [0, 0, 0], -71, "y")
+    assert close(_mul(_inverse(pose), pose), IDENTITY)
+
+
+@respx.mock
+async def test_a_snap_target_on_no_occurrence_is_refused_without_a_crash() -> None:
+    body = assembly()
+    body["rootAssembly"]["features"][1]["featureData"]["occurrence"] = ["ghost"]
+    respx.get(BASE).respond(200, json=body)
+    with pytest.raises(ConnectorError):
+        await call(SNAP, preview=True)
+
+
+@respx.mock
+async def test_the_card_counts_every_mate_quotes_names_and_shows_a_chosen_workspace() -> None:
+    body = assembly()
+    body["rootAssembly"]["features"] += [
+        {
+            "id": f"m{i}",
+            "featureType": "mate",
+            "featureData": {
+                "name": "A, B" if i == 0 else f"M{i}",
+                "matedEntities": [{"matedOccurrence": ["pad+1"]}],
+            },
+        }
+        for i in range(12)
+    ]
+    respx.get(BASE).respond(200, json=body)
+    text = json.dumps(await call(NUDGE, preview=True))
+    assert '\\"A, B\\"' in text and "and 2 more" in text
+    assert "workspace" in text and "move it back" in text
+
+
+@respx.mock
+async def test_the_card_pins_the_exact_angle() -> None:
+    respx.get(BASE).respond(200, json=assembly())
+    one = await call({**NUDGE, "rotate_deg": 30.0000001}, preview=True)
+    two = await call({**NUDGE, "rotate_deg": 30.0000002}, preview=True)
+    assert one != two

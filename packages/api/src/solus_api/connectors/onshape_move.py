@@ -33,6 +33,8 @@ _TOKEN = Annotated[str, Field(pattern=r"^[A-Za-z0-9_+/-]{1,128}$")]
 _MM = Annotated[float, Field(ge=-5000, le=5000)]
 #: Readback agreement, as strict as the fastened-mate coincidence check that follows.
 _TOLERANCE = 1e-8
+#: The smallest move the readback can tell from none (1 µm, a millionth of a degree).
+_MIN_MM, _MIN_DEG = 1e-3, 1e-6
 _FLIP = [1.0, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1]
 _AXES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 _RELATIVE_FIELDS = ("translate_mm", "rotate_deg", "rotate_axis")
@@ -62,9 +64,10 @@ class MoveArgs(BaseModel):
             ):
                 raise ValueError("snap takes the two connector ids only")
         elif any(f in given for f in _SNAP_FIELDS) or (
-            not any(self.translate_mm) and self.rotate_deg % 360 == 0
+            max(abs(v) for v in self.translate_mm) < _MIN_MM
+            and min(self.rotate_deg % 360, -self.rotate_deg % 360) < _MIN_DEG
         ):
-            raise ValueError("a relative move takes a nonzero translation or rotation")
+            raise ValueError("a relative move takes a visible translation or rotation")
         return self
 
 
@@ -181,7 +184,7 @@ class _Move:
     before: list[float]
     after: list[float]
     names: dict[str, str]
-    mates: tuple[str, ...]
+    mates: tuple[tuple[str, ...], int]
 
     @classmethod
     async def observe(
@@ -222,16 +225,22 @@ class _Move:
             )
         else:
             how = (
-                f"turn {a.rotate_deg:g}° about world {a.rotate_axis.upper()} through its origin, "
+                f"turn {float(a.rotate_deg)!r}° about world {a.rotate_axis.upper()} "
+                "through its origin, "
                 f"then move {_shown([float(v) for v in a.translate_mm])} mm"
             )
+        names, more = self.mates
         mated = (
-            ", ".join(self.mates) + " (may hold it in place; Onshape can move it back)"
-            if self.mates
+            "; ".join(f'"{name}"' for name in names)
+            + (f" and {more} more" if more else "")
+            + " (may hold it in place; Onshape can move it back)"
+            if names
             else "none"
         )
+        place = [{"label": "workspace", "before": None, "after": a.workspace_id}]
         return [
             {"label": "assembly", "before": None, "after": f"{a.document_id} / {a.element_id}"},
+            *(place if a.workspace_id else []),
             {"label": "assembly microversion", "before": micro, "after": micro},
             {
                 "label": "move instance",
@@ -253,7 +262,7 @@ class _Move:
             {
                 "label": "undo",
                 "before": None,
-                "after": "Onshape's document history keeps the previous position",
+                "after": "move it back to the 'before' origin and orientation shown above",
             },
         ]
 
@@ -291,27 +300,36 @@ def _movable(root: dict[str, Any], instance_id: str, poses: dict[tuple[str, ...]
     if rows[0].get("type") != "Part" or rows[0].get("suppressed") is True:
         raise _invalid("Only an unsuppressed part instance can be moved")
     occurrence = next(
-        o for o in root["occurrences"] if isinstance(o, dict) and o.get("path") == [instance_id]
+        (o for o in root["occurrences"] if isinstance(o, dict) and o.get("path") == [instance_id]),
+        None,
     )
+    if occurrence is None:
+        raise _invalid("Name a top-level instance of this assembly")
     if occurrence.get("fixed") is True:
         raise _invalid("This instance is fixed in place; unfix it in Onshape first")
 
 
-def _mates_on(root: dict[str, Any], path: tuple[str, ...]) -> tuple[str, ...]:
+def _mates_on(root: dict[str, Any], path: tuple[str, ...]) -> tuple[tuple[str, ...], int]:
+    """Names of the mates that reference the instance (first ten) and how many more."""
+    features = root.get("features")
     found = []
-    for feature in root.get("features") or []:
+    for feature in features if isinstance(features, list) else []:
         data = feature.get("featureData") if isinstance(feature, dict) else None
         if not isinstance(data, dict) or feature.get("featureType") != "mate":
             continue
         entities = data.get("matedEntities")
-        if not isinstance(entities, list):
-            continue
-        if any(
-            isinstance(e, dict) and tuple(e.get("matedOccurrence") or ())[: len(path)] == path
-            for e in entities
-        ):
-            found.append(_label(data.get("name"), str(feature.get("id"))))
-    return tuple(found[:10])
+        if isinstance(entities, list) and any(_on(entity, path) for entity in entities):
+            found.append(_label(data.get("name"), str(feature.get("id"))).replace('"', "'"))
+    return tuple(found[:10]), max(0, len(found) - 10)
+
+
+def _on(entity: Any, path: tuple[str, ...]) -> bool:
+    occurrence = entity.get("matedOccurrence") if isinstance(entity, dict) else None
+    return (
+        isinstance(occurrence, list)
+        and all(isinstance(item, str) for item in occurrence)
+        and tuple(occurrence[: len(path)]) == path
+    )
 
 
 def _agrees(actual: list[float], expected: list[float]) -> bool:
@@ -329,12 +347,15 @@ async def move_instance(
 ) -> dict[str, Any]:
     move = await _Move.observe(connector, client, args)
     require_matching_preview(move.rows())
-    payload = {"occurrences": [{"path": list(move.path)}], "transform": move.after}
     try:
         await connector.post_json(
             client,
             f"{move.base}/occurrencetransforms",
-            {**payload, "isRelative": False},
+            {
+                "occurrences": [{"path": list(move.path)}],
+                "transform": move.after,
+                "isRelative": False,
+            },
             what="instance move",
             allow_empty=True,
         )
@@ -342,12 +363,12 @@ async def move_instance(
         # A refused credential can safely refresh; other POST failures may have moved it.
         if exc.code == "invalid_credentials":
             raise
-        raise _unverified(bool(move.mates)) from exc
+        raise _unverified(bool(move.mates[0])) from exc
     try:
         after = _poses(_root(await connector.get_json(client, move.base, what="root assembly")))
     except ConnectorError as exc:
         # In particular a 401 AFTER the move must not make the caller rerun the write.
-        raise _unverified(bool(move.mates)) from exc
+        raise _unverified(bool(move.mates[0])) from exc
     before = _poses(move.root)
     others = [p for p in before if p != move.path]
     if (
@@ -355,7 +376,7 @@ async def move_instance(
         or not _agrees(after[move.path], move.after)
         or any(not _agrees(after[p], before[p]) for p in others)
     ):
-        raise _unverified(bool(move.mates))
+        raise _unverified(bool(move.mates[0]))
     return {
         "instance_id": move.args.instance_id,
         "origin_mm_before": _mm(move.before),
