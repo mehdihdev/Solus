@@ -700,10 +700,12 @@ READ_OPERATIONS: Final[tuple[OnshapeOperation, ...]] = (
     OnshapeOperation(
         name="onshape.get_assembly_definition",
         description=(
-            "An assembly's instances, occurrences and mate features. Use view=features "
-            "for complete bounded feature IDs, current health and measured connector world "
-            "frames; continue with next_offset and expected_snapshot. Pages are cut from "
-            "one cached read, so continuing costs no extra Onshape calls."
+            "An assembly's instances, occurrences and mate features. Without view it "
+            "returns the instances (the parts placed in it). view=features pages the MATE "
+            "features only, with complete bounded feature IDs, current health and measured "
+            "connector world frames; its total counts mates, and instance_count says how "
+            "many parts the assembly holds. Continue with next_offset and expected_snapshot. "
+            "Pages are cut from one cached read, so continuing costs no extra Onshape calls."
         ),
         params=schema(
             element=True,

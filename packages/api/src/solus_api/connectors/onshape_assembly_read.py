@@ -269,6 +269,12 @@ def _observations(payload: Any, tree: Any) -> tuple[str, list[dict[str, Any]], A
     return revision, items, poses
 
 
+def _instance_count(payload: Any) -> int:
+    root = payload.get("rootAssembly") if isinstance(payload, dict) else None
+    instances = root.get("instances") if isinstance(root, dict) else None
+    return len(instances) if isinstance(instances, list) else 0
+
+
 class AssemblyFeaturePage(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
@@ -312,6 +318,10 @@ class AssemblyFeaturePage(BaseModel):
                 "root_revision": revision,
                 "snapshot": snapshot,
                 "total": len(items),
+                # Mate features only: an assembly with parts but no mates (a STEP
+                # import) has total 0. Say how many instances it has, so SOL never
+                # reads 0 features as an empty assembly (SOLUSDEV-330 live run).
+                "instance_count": _instance_count(payload),
                 "offset": self.offset,
                 "next_offset": end if end < len(items) else None,
                 "items": items[self.offset : end],
