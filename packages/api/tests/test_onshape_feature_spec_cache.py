@@ -321,3 +321,29 @@ async def test_an_oversized_spec_body_is_refused_before_it_is_parsed(
             await fetch(subject, client)
     assert "too large" in caught.value.message
     parsed.assert_not_called()
+
+
+async def test_a_timed_out_preview_still_completes_the_spec_download() -> None:
+    """Live run: a cold 9.57 MB spec read made the sketch preview hit its locked
+    10 s bound, and the cancelled download was thrown away, so every retry was
+    cold again. The immutable download is shielded: the caller's timeout cancels
+    the wait, not the fetch, and the retry is served from the memo."""
+    import asyncio
+
+    big = _big_specs(10 * 1024 * 1024)
+    release = asyncio.Event()
+
+    async def slow(*_: Any, **__: Any) -> Any:
+        await release.wait()
+        return big
+
+    subject = connector()
+    read = AsyncMock(side_effect=slow)
+    subject.get_json = read  # type: ignore[method-assign]
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await fetch(subject, client)
+        release.set()
+        assert await fetch(subject, client) == big
+    assert read.await_count == 1, "the retry reuses the shielded download"

@@ -9,6 +9,7 @@ accepted here.
 """
 
 import asyncio
+import functools
 import json
 import time
 from collections import OrderedDict
@@ -37,6 +38,12 @@ _MAX_DONOR_BYTES = 32 * 1024 * 1024
 _OVERSIZED_MAX_ENTRIES: Final = 2
 _OVERSIZED_MAX_BYTES: Final = 40 * 1024 * 1024
 _OVERSIZED: "OrderedDict[str, str]" = OrderedDict()
+#: One shielded download per immutable spec key, shared by concurrent callers.
+_INFLIGHT: "dict[str, asyncio.Future[Any]]" = {}
+
+
+def _forget_inflight(key: str, _done: "asyncio.Future[Any]") -> None:
+    _INFLIGHT.pop(key, None)
 
 
 def _remember_oversized(key: str, value: Any) -> None:
@@ -124,16 +131,31 @@ class OnshapeReadCache:
         async def acquire() -> Any:
             return _snapshot(await fetch(), max_bytes=max_bytes)
 
-        if kind == "feature_spec" and key in _OVERSIZED:
+        async def load() -> Any:
+            result = await self._cache.fetch(
+                key, ttl_seconds=self._cache.payload_ttl_seconds, fetch=acquire
+            )
+            value = _snapshot(result.value, max_bytes=max_bytes)
+            if kind == "feature_spec":
+                _remember_oversized(key, value)
+            return value
+
+        if kind != "feature_spec":
+            return await load()
+        if key in _OVERSIZED:
             _OVERSIZED.move_to_end(key)
             return json.loads(_OVERSIZED[key])
-        result = await self._cache.fetch(
-            key, ttl_seconds=self._cache.payload_ttl_seconds, fetch=acquire
-        )
-        value = _snapshot(result.value, max_bytes=max_bytes)
-        if kind == "feature_spec":
-            _remember_oversized(key, value)
-        return value
+        # Shielded (SOLUSDEV-330): a spec table at an immutable revision is worth
+        # finishing even when the caller's bounded preview gives up on it, so the
+        # retry is served from the memo instead of downloading it cold again. The
+        # task holds no DB session or lock; concurrent callers share one download.
+        task = _INFLIGHT.get(key)
+        if task is None:
+            task = asyncio.ensure_future(load())
+            _INFLIGHT[key] = task
+            task.add_done_callback(functools.partial(_forget_inflight, key))
+        value = await asyncio.shield(task)
+        return json.loads(json.dumps(value)) if key in _OVERSIZED else value
 
 
 def validated_feature_specs(body: Any) -> dict[str, Any]:
