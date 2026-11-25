@@ -285,3 +285,22 @@ async def test_insert_does_not_claim_hidden_or_suppressed_readback(flag: str) ->
     with pytest.raises(ConnectorError) as error:
         await bound_insert(ARGS)
     assert error.value.code == "mutation_unverified"
+
+
+@respx.mock
+async def test_real_onshape_instance_ids_with_slash_and_plus_are_accepted() -> None:
+    """SOLUSDEV-330 live run: the SO101 gripper assembly's instance ids include '/'
+    and '+' (e.g. 'Mg0/iWh9Oopo7dZe0'), which Onshape issues routinely, so every
+    insert into it was refused as malformed. These ids only key a set here; they
+    are never put in a URL path."""
+    existing = [{"id": "Mg0/iWh9Oopo7dZe0"}, {"id": "MmpNpO+U8NRsBB8MN"}]
+    respx.get(DONOR).respond(200, json=[PART])
+    respx.get(TARGET).mock(
+        side_effect=[
+            httpx.Response(200, json=assembly(existing)),
+            httpx.Response(200, json=assembly(existing)),
+            httpx.Response(200, json=assembly([*existing, INSTANCE], "targetAfter")),
+        ]
+    )
+    respx.post(f"{TARGET}/instances").respond(200, json={})
+    assert await bound_insert(ARGS) == {"instance_ids": ["instance1"]}

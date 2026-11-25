@@ -128,7 +128,9 @@ class _Insertion:
             identity = instance.get("id") if isinstance(instance, dict) else None
             if (
                 not isinstance(identity, str)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identity)
+                # Onshape issues instance ids with '+' and '/' (SOLUSDEV-330: the SO101
+                # gripper's 'Mg0/iWh9Oopo7dZe0'); they only key this set, never a URL.
+                or not re.fullmatch(r"[A-Za-z0-9_+/-]{1,128}", identity)
                 or identity in identities
             ):
                 raise ConnectorError(
