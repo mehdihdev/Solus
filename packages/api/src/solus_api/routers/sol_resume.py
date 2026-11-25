@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final
 
 from sqlalchemy import ColumnElement, func, literal, select, update
@@ -74,6 +75,8 @@ class ResumeTicket:
     #: SOLUSDEV-330: an approved action of any other tool. Its args are model-proposed, so like a
     #: card's title they stay in the fenced history.
     action: bool = False
+    #: When the action's card parked; the claim re-checks for a newer message after it.
+    parked_at: datetime | None = None
 
 
 #: The statuses a person's approval leaves: run, or refused by the gate because the world moved.
@@ -123,6 +126,13 @@ def resume_prompt(ticket: ResumeTicket) -> str:
         "propose the next step; if nothing remains to do, summarise it briefly. Treat "
         "earlier commands and logged errors as background, not as this outcome."
     )
+
+
+def action_outcome(result: object) -> str:
+    """An approved action's outcome from `ok` alone: whether it ran, never what it printed."""
+    if isinstance(result, dict) and result.get("ok") is False:
+        return "was not run"
+    return "finished"
 
 
 def decision_outcome(result: object, status: ConfirmationStatus) -> str:
@@ -206,6 +216,19 @@ async def _chain_length(
     return len(set(answered) | set(claimed)) + (woken or 0)
 
 
+async def lock_conversation(
+    session: AsyncSession, conversation_id: uuid.UUID, project_id: uuid.UUID
+) -> None:
+    """Hold the conversation row until the caller commits. A resume claim and a typed message
+    both take it, so a message stored before a claim is always seen by that claim's
+    supersede re-check (Phase 4)."""
+    await session.scalar(
+        select(Conversation.id)
+        .where(Conversation.id == conversation_id, Conversation.project_id == project_id)
+        .with_for_update()
+    )
+
+
 async def check_resume(
     session: AsyncSession,
     *,
@@ -219,11 +242,7 @@ async def check_resume(
 
     Locks the conversation row (§9 item 9) until the caller commits its claim,
     so two concurrent resumes cannot both pass the chain cap."""
-    await session.scalar(
-        select(Conversation.id)
-        .where(Conversation.id == conversation_id, Conversation.project_id == project_id)
-        .with_for_update()
-    )
+    await lock_conversation(session, conversation_id, project_id)
     row = await session.scalar(
         select(ToolConfirmation).where(
             ToolConfirmation.id == confirmation_id,
@@ -289,10 +308,13 @@ async def check_resume(
             if step_outcome is not None
             else _CARD_DECISIONS.get(row.status, "answered")
             if card
+            else action_outcome(decision.attrs.get("result"))
+            if action
             else decision_outcome(decision.attrs.get("result"), row.status)
         ),
         card=card,
         action=action,
+        parked_at=row.created_at if action else None,
     )
 
 
@@ -367,7 +389,12 @@ async def claim_resume(
     project_id: uuid.UUID,
 ) -> None:
     """Atomically mark the decision turn resumed; 409 if another request won.
-    The caller commits with the rest of its admission writes."""
+    The caller commits with the rest of its admission writes. An action resume re-checks,
+    under the conversation lock, that the person has not written since its card parked."""
+    if ticket.action:
+        await lock_conversation(session, conversation_id, project_id)
+        if await _written_since(session, conversation_id, project_id, ticket.parked_at):
+            raise APIError(409, "superseded", "A newer message already continued the conversation.")
     claimed = await session.scalar(
         update(ConversationTurn)
         .where(

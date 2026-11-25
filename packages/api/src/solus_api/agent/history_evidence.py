@@ -21,8 +21,8 @@ _NOTE = (
 #: SOLUSDEV-330: on a result the person allowed through a card. "Re-read before acting" alone
 #: sent SOL back for the same gated read after every approval, forever.
 APPROVED_NOTE = (
-    "The person allowed this call through a card; its result is current as of that "
-    "decision. Do not ask to read it again unless something has changed it since.\n"
+    "The person allowed this call through a card. Do not ask for the same approval again "
+    "unless something has changed since.\n"
 )
 
 

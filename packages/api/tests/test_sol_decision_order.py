@@ -100,4 +100,6 @@ def test_approved_evidence_does_not_ask_for_another_read() -> None:
     # that itself needs a card, that instruction alone restarts the loop.
     text = enrich_history([decided()])[0][1]
     assert APPROVED_NOTE in text
-    assert "do not ask to read it again" in text.lower()
+    assert "do not ask for the same approval again" in text.lower()
+    # Phase 4 M2: the note never vouches that the result is still current — it may have moved.
+    assert "current" not in APPROVED_NOTE

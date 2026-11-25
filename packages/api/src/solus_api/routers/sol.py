@@ -137,6 +137,7 @@ from solus_api.routers.sol_resume import (
     ResumeTicket,
     check_resume,
     claim_resume,
+    lock_conversation,
     resume_prompt,
 )
 from solus_api.routers.sol_wake import (
@@ -1218,6 +1219,8 @@ async def _record_user_message(
     # Phase 4 H2: the transcript stores the ORIGINAL text with the attribution
     # on `attrs`; the Solus-authored framing exists only in model input. S3: a
     # screenshot leaves dims + app only — never pixels (sol-window.md §8.3).
+    # Phase 4: a resume claim re-checks for a newer message under this same lock.
+    await lock_conversation(session, conversation_id, ctx.project.id)
     user_attrs: dict[str, Any] = {}
     if answered is not None:
         # SOLUSDEV-326: which card this turn answers and with which button; an edit says so.
@@ -1292,15 +1295,12 @@ async def post_message(
     content, ticket, wake = await _turn_prompt(
         session, ctx, conversation_id, body, bridge, settings.bridge_tool_call_max_bytes
     )
-    # SOLUSDEV-326: the server forces confirmation on exactly two turns the person did not type.
-    # A device notice is started by a plug-in and carries a device-chosen serial, and a card
-    # resume continues one; neither may auto-run an owned routine because a client left
-    # `force_confirmation` off. Every other turn — an answer to a question included — keeps the
-    # flag its surface sent. The Hardware surface always sends it; since SOLUSDEV-327 no control
-    # lets the person turn it on or off.
-    force_confirmation = (
-        body.force_confirmation or body.notice is not None or (ticket is not None and ticket.card)
-    )
+    # SOLUSDEV-326/330: the server forces confirmation on every turn the person did not type.
+    # A device notice is started by a plug-in and carries a device-chosen serial, and any resume
+    # (a card, a command, an approved action) continues one; none may auto-run an owned write
+    # because a client left `force_confirmation` off. Every typed turn — an answer to a question
+    # included — keeps the flag its surface sent.
+    force_confirmation = body.force_confirmation or body.notice is not None or ticket is not None
     # S3: decode + sniff BEFORE admission — a bad attachment is a 422, not a spent turn.
     screenshot = body.screenshot.decode() if body.screenshot is not None else None
 

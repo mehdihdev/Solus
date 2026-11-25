@@ -958,10 +958,15 @@ rule: owner/conversation scoped, once per confirmation, the cap of **6** over th
 budget pre-flight and frequency cap. Two extra refusals: a rejected or expired card does not
 continue (`422`, unless its stored card says `resumes: true`, as above), and if the person has
 written a message since the call was parked (a Solus-written turn does not count), the resume is
-refused with `409 superseded`, because their message is the turn that continues. The
+refused with `409 superseded`, because their message is the turn that continues. The claim
+re-checks this under the conversation row lock that storing a typed message also takes, so a
+message sent between validation and claim still wins. The
 Solus-authored prompt names the tool, the confirmation id and a structured outcome
-("finished" / "was not run") and asks SOL to continue without asking for the same approval
-again. It never carries the call's args, which are model-proposed.
+("finished" / "was not run", from the result's `ok` alone) and asks SOL to continue without
+asking for the same approval again. It never carries the call's args, which are model-proposed.
+Every resume — card, command or action — runs with `force_confirmation` on whatever the client
+sent, so a continuation the person did not type can never auto-run an owned write; the injected
+result stays fenced history.
 
 The server stays the authority on every resume. The desktop starts one after any approval
 except those tools, holding its `NO_RESUME_TOOLS` copy to
