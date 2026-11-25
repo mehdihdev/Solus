@@ -290,6 +290,12 @@ def pinned_simulator(path: Path | None) -> Path | None:
     return resolved if stat.S_ISREG(mode) and os.access(resolved, os.X_OK) else None
 
 
+#: The PATH an engine child gets: MuJoCo shells out to `sysctl` on macOS when imported (its
+#: Rosetta check, SOLUSDEV-330), so a child with none fails every build. Fixed system
+#: directories only, never the caller's PATH.
+CHILD_PATH: Final = "/usr/sbin:/usr/bin:/bin"
+
+
 def limit_child() -> None:
     """Runs in the child (between fork and exec for the simulator, first of all for the trajectory
     child): the tessellation child's CPU and memory caps, a cap on every file it writes, stdout and

@@ -88,7 +88,12 @@ from pydantic import (
 from solus_api.livebench.findings.rules.rule_base import FactNeed
 from solus_api.livebench.sessions import load_local
 from solus_api.simulation.providers import at_least
-from solus_api.simulation.providers.ngspice_provider import limit_child, log_tail, run_or_flag
+from solus_api.simulation.providers.ngspice_provider import (
+    CHILD_PATH,
+    limit_child,
+    log_tail,
+    run_or_flag,
+)
 from solus_api.simulation.sim_capability import (
     MissingInputs,
     SimInput,
@@ -496,7 +501,12 @@ def simulate_in_child(xml: str, routine: JointTrajectory) -> TrajectoryOutcome:
                 done = subprocess.run(  # noqa: S603 — this interpreter and this module, no shell
                     [sys.executable, "-I", "-m", __name__],
                     cwd=work,
-                    env={"HOME": private, "LC_ALL": "C", "OPENBLAS_NUM_THREADS": "1"},
+                    env={
+                        "HOME": private,
+                        "LC_ALL": "C",
+                        "OPENBLAS_NUM_THREADS": "1",
+                        "PATH": CHILD_PATH,
+                    },
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=err,

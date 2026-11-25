@@ -7,6 +7,7 @@ the post-processing is pure and always runs.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import pytest
 from solus_api.livebench.scene.parser import parse_model
@@ -119,3 +120,25 @@ def test_the_unknown_effort_sentinel_leaves_no_actuator_force_range_in_the_mjcf(
     known = GeneratedJoint(**{**model.joints[0].__dict__, "effort_nm": 10.0})
     mjcf = compile_mjcf(write_urdf(GeneratedModel(model.name, model.links, (known,))), meshes)
     assert b'actuatorfrcrange="-10 10"' in mjcf
+
+
+def test_the_child_gets_only_the_fixed_system_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """SOLUSDEV-330: on macOS the engine shells out to `sysctl` (its Rosetta check) on import, so
+    a child with no PATH failed every build. The child gets the fixed system directories — never
+    the caller's PATH, which could put a planted `sysctl` first."""
+    import subprocess
+
+    from solus_api.simulation import mjcf_compile
+
+    seen: dict[str, str] = {}
+
+    def fake_run(*_args: object, env: dict[str, str], **_kwargs: object) -> object:
+        seen.update(env)
+        return subprocess.CompletedProcess([], 0)
+
+    monkeypatch.setenv("PATH", "/tmp/planted:/usr/bin")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    mjcf_compile._run_child(tmp_path)
+    assert seen["PATH"] == "/usr/sbin:/usr/bin:/bin"
