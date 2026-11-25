@@ -97,10 +97,19 @@ async def test_no_match_returns_an_empty_list_not_an_error() -> None:
     assert (await run({**ARGS, "part_name": "nothing"}))["parts"] == []
 
 
+@respx.mock
+async def test_no_selector_surveys_every_part_largest_faces_first() -> None:
+    """SOL's first move on an unfamiliar Part Studio is a survey: with no part named,
+    each part comes back with its own largest faces, parts capped by `limit`."""
+    respx.get(BODIES).respond(200, json=bodies())
+    result = await run({**ARGS, "limit": 1})
+    assert [p["part_id"] for p in result["parts"]] == ["JHD"]
+    assert [f["face_id"] for f in result["parts"][0]["faces"]] == ["F1"]
+
+
 @pytest.mark.parametrize(
     "change",
     [
-        {},  # neither part_id nor part_name
         {"part_id": "JHD", "part_name": "x"},  # both
         {"part_name": ""},
         {"part_name": "x" * 121},
@@ -157,8 +166,9 @@ async def test_a_non_list_faces_or_bad_part_id_skips_only_that_body() -> None:
     body["bodies"].append({"id": "../x", "properties": {"name": "dito1 copy"}, "faces": []})
     respx.get(BODIES).respond(200, json=body)
     result = await run({**ARGS, "part_name": "i"})
-    assert [p["part_id"] for p in result["parts"]] == ["JHD", "JKD"]
-    assert result["parts"][0]["faces"] == []
+    by_id = {p["part_id"]: p for p in result["parts"]}
+    assert set(by_id) == {"JHD", "JKD"}, "the bad-id body is dropped, the others stay"
+    assert by_id["JHD"]["faces"] == []
 
 
 @respx.mock

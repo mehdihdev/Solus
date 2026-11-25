@@ -35,9 +35,10 @@ class FaceArgs(BaseModel):
     limit: Annotated[int, Field(ge=1, le=25)] = 8
 
     @model_validator(mode="after")
-    def _one_selector(self) -> "FaceArgs":
-        if (self.part_id is None) == (self.part_name is None):
-            raise ValueError("give exactly one of part_id or part_name")
+    def _at_most_one_selector(self) -> "FaceArgs":
+        # Neither is a survey of every part (SOLUSDEV-330 live run: SOL's first move).
+        if self.part_id is not None and self.part_name is not None:
+            raise ValueError("give at most one of part_id or part_name")
         return self
 
 
@@ -127,7 +128,7 @@ async def find_planar_faces(
         name = _name(item)
         if args.part_id is not None and item["id"] != args.part_id:
             continue
-        if args.part_id is None and needle not in name.casefold():
+        if args.part_name is not None and needle not in name.casefold():
             continue
         raw_faces = item.get("faces")
         listed = raw_faces if isinstance(raw_faces, list) else []
@@ -145,6 +146,9 @@ async def find_planar_faces(
                 "faces": kept[: args.limit],
             }
         )
+    parts.sort(
+        key=lambda part: part["faces"][0]["area_mm2"] if part["faces"] else 0.0, reverse=True
+    )
     return {"parts": parts[: args.limit]}
 
 
@@ -156,7 +160,8 @@ FACE_OPERATIONS = (
             "origin (mm), unit normal and bounding box (mm), largest first. Select the "
             "part by part_id or by a case-insensitive part_name fragment. Use it to pick "
             "the body_id/face_id for create_circle_sketch instead of paging assembly "
-            "circles. Coordinates are Part Studio coordinates, not assembly ones."
+            "circles. Omit both selectors to survey every part. Coordinates are Part "
+            "Studio coordinates, not assembly ones."
         ),
         params=FaceArgs.model_json_schema(),
         returns={"type": "object"},
