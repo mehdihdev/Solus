@@ -37,7 +37,9 @@ GUIDE_TOOL_CALLS: Final = 8
 #: sandbox lane): 20,213 — 18,411 at P2-T5 (82 tools), 17,258 with the hub and no card tools;
 #: 15,527 at P2-T4, which bound no hub. `tests/test_sol_turn_limits.py` re-measures it and
 #: fails when the default no longer covers the measurement or sits more than 2,000 tokens above it.
-FIXED_PROMPT_TOKENS: Final = 22_000
+#: SOLUSDEV-330 added `onshape.extrude_new` and `onshape.find_planar_faces`: 22,272 measured, so
+#: re-pinned 22,000 -> 23,000.
+FIXED_PROMPT_TOKENS: Final = 23_000
 
 
 @dataclass(frozen=True, slots=True)

@@ -222,8 +222,15 @@ FS_MCP = RemoteMCPSpec(
             consent="Replace the whole contents of a Feature Studio in your Onshape document",
             mutating=True,
         ),
+        # SOLUSDEV-330, observed live: these two take no document id. They work in
+        # the app's own "FeatureScript MCP Workspace" sandbox document, and a later
+        # call deletes the branch. The old text said "your Onshape document", which
+        # led SOL (and a person) to expect the geometry in their model.
         "create_geometry": HostedTool(
-            consent="Branch a workspace in your Onshape document and execute a feature in it",
+            consent=(
+                "Build a feature in a temporary branch of FeatureScript's own sandbox "
+                "document (not your model; the branch is not kept)"
+            ),
             mutating=True,
         ),
         "create_feature_studio": HostedTool(
@@ -231,11 +238,11 @@ FS_MCP = RemoteMCPSpec(
             mutating=True,
         ),
         "test_feature": HostedTool(
-            consent="Write a feature into a Feature Studio and evaluate it in a Part Studio",
+            consent=("Test a feature in FeatureScript's own sandbox document (not your model)"),
             mutating=True,
         ),
         "edit_featurescript_notes": HostedTool(
-            consent="Change the FeatureScript notes stored on your Onshape document",
+            consent="Change the notes in your FeatureScript MCP Notes document",
             mutating=True,
         ),
     },

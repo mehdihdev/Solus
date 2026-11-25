@@ -481,10 +481,12 @@ NEW_BODY_OPERATIONS = (
         name="onshape.extrude_new",
         description=(
             "Add a blind NEW-body extrusion using all regions of an existing sketch: "
-            "creates a new solid part in this Part Studio, merged into no existing part. "
-            "Use with create_circle_sketch to add geometry (e.g. a sensor pad), then "
-            "insert_part and a mate to place it in an assembly. Preview and approval "
-            "required; returns the new part ids."
+            "creates a new solid part in this Part Studio of the person's model, merged "
+            "into no existing part. To add geometry to their model (e.g. a sensor pad), "
+            "use find_planar_faces -> create_circle_sketch -> this -> insert_part -> a "
+            "mate; onshape_fs.create_geometry builds only in FeatureScript's own sandbox "
+            "and its branch is not kept. Preview and approval required; returns the new "
+            "part ids."
         ),
         params=NewBodyArgs.model_json_schema(),
         returns={"type": "object"},
