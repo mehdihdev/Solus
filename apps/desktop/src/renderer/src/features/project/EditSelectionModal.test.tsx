@@ -166,6 +166,8 @@ describe('EditSelectionModal', () => {
 
     expect(await screen.findByText(/selection was saved, but the sync/i)).toBeInTheDocument()
     expect(screen.queryByText(/Could not save the selection/i)).not.toBeInTheDocument()
+    // Code review M2: the selection IS saved, so the row must refresh its count.
+    expect(onSaved).toHaveBeenCalledWith({ added: 1, removed: 0 })
   })
 })
 

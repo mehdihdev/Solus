@@ -146,6 +146,14 @@ export function EditSelectionModal({
       setStatus('error')
       return
     }
+    // Count only what was still listed — the picker's own diff does the same,
+    // so the row's notice matches the footer the user just confirmed.
+    const listed = new Set(items.map((item) => item.id))
+    const diff = selectionDiff(
+      current.filter((id) => listed.has(id)),
+      chosen.map((item) => item.id)
+    )
+    const change = { added: diff.added.length, removed: diff.removed.length }
     try {
       // Re-sync so the graph reflects the new selection: newly tracked items are
       // ingested and dropped ones are reconciled away.
@@ -154,6 +162,8 @@ export function EditSelectionModal({
       // A sync already running is fine: the server owes a follow-up sync for a
       // changed selection, so the new documents land once it finishes.
       if (!(err instanceof ApiError && err.code === 'sync_in_progress')) {
+        // Saved either way, so the row refreshes; only the sync needs a retry.
+        onSaved(change)
         setError(
           `Your selection was saved, but the sync to pick it up didn't start. Use Sync now to retry.`
         )
@@ -161,14 +171,7 @@ export function EditSelectionModal({
         return
       }
     }
-    // Count only what was still listed — the picker's own diff does the same,
-    // so the row's notice matches the footer the user just confirmed.
-    const listed = new Set(items.map((item) => item.id))
-    const diff = selectionDiff(
-      current.filter((id) => listed.has(id)),
-      chosen.map((item) => item.id)
-    )
-    onSaved({ added: diff.added.length, removed: diff.removed.length })
+    onSaved(change)
     onClose()
   }
 
