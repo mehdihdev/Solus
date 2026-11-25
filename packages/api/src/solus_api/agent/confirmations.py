@@ -93,10 +93,6 @@ _MAX_PREVIEW_ROWS: Final = 50
 #: SEC-M3: a preview is a live network read, and the decide-time call runs
 #: under a FOR UPDATE row lock — it must never hang the connection.
 _PREVIEW_TIMEOUT_SECONDS: Final = 10.0
-#: SOLUSDEV-330: the PARK-time preview holds no row lock, so it may take longer.
-#: A real imported-STEP Part Studio's 9.57 MB feature-spec table made a valid
-#: cold sketch preview take ~10 s and refused its card. Decide keeps the 10 s.
-_PARK_PREVIEW_TIMEOUT_SECONDS: Final = 30.0
 
 
 @dataclass(frozen=True)
@@ -165,7 +161,6 @@ async def _build_preview(
     *,
     force_complete: bool = False,
     quota_failures: list[str] | None = None,
-    timeout_seconds: float | None = None,
 ) -> list[dict[str, Any]]:
     """The diff a user is asked to approve, from the tool itself.
 
@@ -192,8 +187,7 @@ async def _build_preview(
             return fallback
         # Bounded (SEC-M3): a preview is a live network read and one call site
         # runs under a row lock — a hanging tool must not pin the connection.
-        bound = _PREVIEW_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
-        async with asyncio.timeout(bound):
+        async with asyncio.timeout(_PREVIEW_TIMEOUT_SECONDS):
             rows = await builder(dict(args))
         if _hides_command(name, rows, allowed_paths):
             raise PreviewRefusal(HIDDEN_COMMAND_MESSAGE)
@@ -455,15 +449,7 @@ async def _card_preview(
     tool = next((t for t in registry.tools() if t.descriptor.name == call.tool), None)
     refusals: list[str] = []
     preview = (
-        await _build_preview(
-            tool,
-            call.args,
-            quota_failures=refusals,
-            # Park time holds no row lock (decide's preview does, and keeps 10 s).
-            timeout_seconds=_PARK_PREVIEW_TIMEOUT_SECONDS,
-        )
-        if tool is not None
-        else []
+        await _build_preview(tool, call.args, quota_failures=refusals) if tool is not None else []
     )
     if not refusals and (getattr(tool, "requires_complete_preview", False) is not True or preview):
         return preview, None

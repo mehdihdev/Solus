@@ -572,8 +572,9 @@ validated up to 32 MiB of serialized JSON (SOLUSDEV-330: specifications were
 refused every specification-verified write on that document). A specification
 table above the shared cache's storage ceiling is kept in a bounded in-process memo
 (at most 2 tables, 40 MiB, keyed like the cache) so the decide-time preview, which
-runs under a row lock with a 10 s bound, reuses the park-time download; the park-time
-preview itself may take up to 30 s. Cache storage retains its
+runs under a row lock with a 10 s bound, reuses the park-time download. Every
+preview keeps the 10 s bound: the park-time one also runs under the conversation's
+row lock (SEC-M3). Cache storage retains its
 8 MiB per-entry ceiling. A valid donor above that storage ceiling is returned
 without caching, rather than failing inspection. Requests above the acquisition
 ceiling fail with a specific size diagnostic, never an assertion that the CAD
