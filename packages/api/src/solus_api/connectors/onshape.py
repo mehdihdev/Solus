@@ -379,6 +379,50 @@ def _fingerprint(domain: str, elements: list[tuple[str, str]]) -> str | None:
     return digest.hexdigest()
 
 
+#: Instances one assembly definition may list before its dependencies count as unknown.
+_MAX_ASSEMBLY_INSTANCES = 10_000
+_INSTANCE_TYPES = frozenset({"Part", "Assembly"})
+
+
+def _instanced_elements(body: Any, document_id: str) -> list[str] | None:
+    """The element ids an assembly definition's root instances, or None when any
+    instance is malformed, of an unknown type, or from another document (untrusted
+    upstream JSON: only a fully understood definition may narrow an export key)."""
+    root = body.get("rootAssembly") if isinstance(body, dict) else None
+    instances = root.get("instances") if isinstance(root, dict) else None
+    if not isinstance(instances, list) or len(instances) > _MAX_ASSEMBLY_INSTANCES:
+        return None
+    refs: set[str] = set()
+    for instance in instances:
+        if (
+            not isinstance(instance, dict)
+            or instance.get("type") not in _INSTANCE_TYPES
+            or instance.get("documentId") != document_id
+            or not isinstance(instance.get("elementId"), str)
+            or not _ID_RE.fullmatch(instance["elementId"])
+        ):
+            return None
+        refs.add(instance["elementId"])
+    return sorted(refs)
+
+
+@dataclasses.dataclass
+class _DependencyWalk:
+    """One document listing's view for narrowing assembly keys, plus a per-plan memo."""
+
+    document_id: str
+    version: str
+    rows: dataclasses.InitVar[list[tuple[str, str, str]]]
+    studios: list[tuple[str, str]]
+    kinds: dict[str, str] = dataclasses.field(default_factory=dict)
+    micros: dict[str, str] = dataclasses.field(default_factory=dict)
+    refs: dict[str, list[str] | None] = dataclasses.field(default_factory=dict)
+
+    def __post_init__(self, rows: list[tuple[str, str, str]]) -> None:
+        self.kinds = {element: kind for element, kind, _ in rows}
+        self.micros = {element: micro for element, _, micro in rows}
+
+
 def _text(value: Any) -> str:
     """A bounded display string from untrusted upstream JSON."""
     return label(str(value or "").strip(), _METADATA_LIMIT)
@@ -1047,7 +1091,7 @@ class OnshapeConnector(OAuthConnector):
                 plans.append(_DocumentPlan(document_id, None, _GONE, []))
                 continue
             targets: list[_Target] = []
-            revisions = self._export_revisions(document_id, microversion)
+            revisions = await self._export_revisions(client, document_id, microversion)
             for element_id, collection in elements:
                 seen += 1
                 if seen > self._max_elements:
@@ -1101,15 +1145,20 @@ class OnshapeConnector(OAuthConnector):
             if kind in EXPORTABLE_COLLECTIONS
         ]
 
-    def _export_revisions(self, document_id: str, version: str) -> dict[str, tuple[str, str]]:
+    async def _export_revisions(
+        self, client: httpx.AsyncClient, document_id: str, version: str
+    ) -> dict[str, tuple[str, str]]:
         """`element_id -> (element microversion, dependency fingerprint)` from the
         listing `_elements_at` just read (ADR-038 §3).
 
         A Part Studio's fingerprint covers every Part/Variable/Feature Studio and blob in
-        the document; an assembly's adds every assembly. An element — or any element
-        its fingerprint covers — without a usable microversion is simply absent,
-        so its export falls back to document-level keys rather than trusting
-        data Onshape did not give us."""
+        the document. An assembly's covers itself, the sub-assemblies it instances
+        (recursively) and, when it instances anything from a studio, that same studio
+        set (SOLUSDEV-330) — read from its definition, cached per its own microversion.
+        Whatever cannot be proven falls back to every studio and assembly in the
+        document. An element — or any element its fingerprint covers — without a
+        usable microversion is simply absent, so its export falls back to
+        document-level keys rather than trusting data Onshape did not give us."""
         held = self._listings.pop(document_id, None)
         if held is None or held[0] != version:
             return {}
@@ -1118,12 +1167,75 @@ class OnshapeConnector(OAuthConnector):
         assemblies = [(i, m) for i, kind, m in rows if kind == _ASSEMBLY_TYPE]
         studio_print = _fingerprint("ps", studios)
         assembly_print = _fingerprint("as", [*studios, *assemblies])
+        walk = _DependencyWalk(document_id, version, rows, studios)
         revisions: dict[str, tuple[str, str]] = {}
         for element_id, kind, micro in rows:
             print_ = studio_print if kind == "PARTSTUDIO" else assembly_print
+            if kind == _ASSEMBLY_TYPE and print_ and self._cache is not None:
+                # Narrowing needs the shared cache: uncached, the definition read
+                # would be paid on every sync to save an export nobody keeps.
+                print_ = await self._narrow_assembly_print(client, walk, element_id) or print_
             if kind in EXPORTABLE_COLLECTIONS and micro and print_:
                 revisions[element_id] = (micro, print_)
         return revisions
+
+    async def _narrow_assembly_print(
+        self, client: httpx.AsyncClient, walk: _DependencyWalk, root: str
+    ) -> str | None:
+        """The fingerprint over exactly what `root` instances, or None (= fall back)."""
+        closure: set[str] = set()
+        pending = [root]
+        uses_studio = False
+        while pending:
+            current = pending.pop()
+            if current in closure:
+                continue
+            closure.add(current)
+            refs = await self._assembly_refs(client, walk, current)
+            if refs is None or len(closure) > self._max_elements:
+                return None
+            for ref in refs:
+                kind = walk.kinds.get(ref)
+                if kind == _ASSEMBLY_TYPE:
+                    pending.append(ref)
+                elif kind in _STUDIO_TYPES:
+                    uses_studio = True
+                else:
+                    return None  # an element the listing does not vouch for
+        pairs = [(element, walk.micros[element]) for element in closure]
+        return _fingerprint("as", [*pairs, *(walk.studios if uses_studio else [])])
+
+    async def _assembly_refs(
+        self, client: httpx.AsyncClient, walk: _DependencyWalk, element_id: str
+    ) -> list[str] | None:
+        """The in-document elements one assembly instances directly, or None when they
+        cannot be proven. Keyed by the assembly's OWN microversion: what it instances
+        changes only when it does. A failed read is never stored."""
+        if element_id in walk.refs:
+            return walk.refs[element_id]
+        micro = walk.micros.get(element_id, "")
+        if not _ID_RE.fullmatch(micro):
+            return None
+        path = f"/api/v6/{_ASSEMBLIES}/d/{walk.document_id}/m/{walk.version}/e/{element_id}"
+
+        async def fetch() -> dict[str, Any]:
+            body = await self.get_json(client, path, what="assembly definition")
+            return {"refs": _instanced_elements(body, walk.document_id)}
+
+        try:
+            cached = await self._cached(
+                self._payload_key("assembly-refs", walk.document_id, micro, element_id), fetch
+            )
+        except ConnectorError as exc:
+            logger.info("assembly dependencies unavailable (%s); document-keyed", exc.code)
+            return None
+        raw = cached.get("refs") if isinstance(cached, dict) else None
+        valid = isinstance(raw, list) and all(
+            isinstance(ref, str) and _ID_RE.fullmatch(ref) for ref in raw
+        )
+        refs = raw if valid else None
+        walk.refs[element_id] = refs
+        return refs
 
     def _take_observed(self, document_id: str) -> tuple[str, str] | None:
         """This sync's own probe result for `document_id`, once, if still young."""
