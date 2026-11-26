@@ -770,9 +770,15 @@ hold it in place"), and that Onshape's history keeps the old position. The write
 is bound to the approved card (live pre-write read with the same microversion and
 poses), POSTed once, and read back: the instance pose must equal the computed
 pose within 1e-8 and every other occurrence must be unchanged, else
-`mutation_unverified` with no replay. Live evidence for the vendor body is the
-first approved move (the two FSR pads); until that run passes the result is
-reported as unverified rather than guessed.
+`mutation_unverified` with no replay. Live evidence (2026-11-25, the SO101
+gripper): both FSR pads snapped from the origin onto their jaw connectors
+(origins 37.06/20.368/20.25 mm and 21.64/20.368/19.75 mm), the readback matched
+the computed pose within 1e-8, and `create_fastened_mate` then accepted each pair
+(`PLUS_X`, pose preserved) — confirming the body and matrix layout above. Two
+moves proposed together: the second card goes stale once the first lands (the
+microversion row changed) and SOL re-proposes it, as for every bound write.
+The tool layer must list the operation in its preview-binding set
+(`onshape_tools.py`), or every approved move refuses as stale.
 
 ### Part metadata — `onshape.get_part_metadata`, `onshape.set_part_metadata` (PENDING EVIDENCE)
 
