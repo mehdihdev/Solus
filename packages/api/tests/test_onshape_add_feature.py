@@ -122,6 +122,11 @@ def specs() -> dict[str, Any]:
                     ),
                     _spec("depth", "Quantity", quantityType="LENGTH"),
                     _spec(
+                        "defaultScope",
+                        "Boolean",
+                        defaultValue={"btType": "BTMParameterBoolean-144", "value": True},
+                    ),
+                    _spec(
                         "oppositeDirection",
                         "Boolean",
                         defaultValue={"btType": "BTMParameterBoolean-144", "value": False},
@@ -161,6 +166,48 @@ def specs() -> dict[str, Any]:
                     _spec("instanceCount", "Quantity", quantityType="INTEGER"),
                     _spec("weird", "FeatureList", defaultValue={"btType": "X-1", "a": [], "b": []}),
                     _spec("area", "Quantity", quantityType="AREA"),
+                ],
+            },
+            {
+                "featureType": "booleanBodies",
+                "namespace": "",
+                "parameters": [
+                    _spec(
+                        "operationType",
+                        "Enum",
+                        enumName="BooleanOperationType",
+                        namespace="",
+                        options=["UNION", "SUBTRACT", "INTERSECT"],
+                        defaultValue={"btType": "BTMParameterEnum-145", "value": "UNION"},
+                    ),
+                    _spec("tools", "Query"),
+                    _spec("targets", "Query"),
+                    _spec(
+                        "keepTools",
+                        "Boolean",
+                        defaultValue={"btType": "BTMParameterBoolean-144", "value": False},
+                    ),
+                ],
+            },
+            {
+                "featureType": "transform",
+                "namespace": "",
+                "parameters": [
+                    _spec(
+                        "entities",
+                        "Query",
+                        defaultValue={
+                            "btType": "BTMParameterQueryList-148",
+                            "queries": [
+                                {"btType": "BTMIndividualQuery-138", "deterministicIds": ["JHD"]}
+                            ],
+                        },
+                    ),
+                    _spec(
+                        "makeCopy",
+                        "Boolean",
+                        defaultValue={"btType": "BTMParameterBoolean-144", "value": False},
+                    ),
                 ],
             },
             {
@@ -949,3 +996,103 @@ async def test_deeply_nested_values_are_refused_without_any_read() -> None:
         with pytest.raises(ConnectorError) as caught:
             await preview(args("cube", {"sideLength": deep}))
         assert caught.value.code == "config_invalid" and not router.calls
+
+
+# ------------------------------------------------------------- security re-check (MEDIUM, LOW)
+
+
+def modifies(rows: list[dict[str, Any]]) -> str:
+    return " | ".join(r["after"] for r in rows if r["label"] == "Modifies existing parts")
+
+
+@respx.mock
+async def test_boolean_subtract_names_its_targets_and_consumed_tools() -> None:
+    reads()
+    rows = await preview(
+        args(
+            "booleanBodies",
+            {
+                "operationType": "SUBTRACT",
+                "tools": {"parts": ["JKD"]},
+                "targets": {"parts": ["JHD"]},
+            },
+        )
+    )
+    shown = modifies(rows)
+    assert "SUBTRACT" in shown and "targets" in shown and "tools" in shown
+    assert "CONSUMES its tool bodies" in shown
+    rows = await preview(args("booleanBodies", {"keepTools": True, "tools": {"parts": ["JKD"]}}))
+    assert "tool bodies are kept" in modifies(rows)
+
+
+@respx.mock
+async def test_a_removing_extrude_under_the_default_scope_says_all_parts_it_touches() -> None:
+    reads()
+    rows = await preview(
+        args("extrude", {"entities": {"sketch_regions": "sketch1"}, "operationType": "REMOVE"})
+    )
+    assert "all parts it touches" in modifies(rows)
+    rows = await preview(args("extrude", {"entities": {"sketch_regions": "sketch1"}}))
+    assert modifies(rows) == "", "a NEW body modifies nothing"
+
+
+@respx.mock
+async def test_transform_without_copy_moves_existing_bodies() -> None:
+    reads()
+    rows = await preview(args("transform", {}))
+    assert "MOVES existing bodies" in modifies(rows)
+    assert "ids JHD" in text(rows)
+    rows = await preview(args("transform", {"makeCopy": True}))
+    assert "MOVES" not in modifies(rows)
+
+
+@respx.mock
+async def test_fillet_is_flagged_as_modifying_existing_parts() -> None:
+    reads()
+    rows = await preview(args("fillet", {"entities": {"edges": [{"nearest_to": [0.01, 0, 0]}]}}))
+    shown = modifies(rows)
+    assert "fillet" in shown and "entities targets existing edges" in shown
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        {f"p{i}": {"faces": [{"largest": True}] * 20} for i in range(3)},  # 60 picks
+        {"entities": {"faces": [{"body": f"B{i}", "largest": True} for i in range(9)]}},
+    ],
+)
+async def test_too_many_picks_or_bodies_are_refused_without_any_read(
+    parameters: dict[str, Any],
+) -> None:
+    with respx.mock(assert_all_called=False) as router:
+        with pytest.raises(ConnectorError) as caught:
+            await preview(args("fillet", parameters))
+        assert caught.value.code == "config_invalid" and not router.calls
+
+
+async def test_pathological_nesting_is_config_invalid_not_a_crash() -> None:
+    deep: Any = "1 mm"
+    for _ in range(5000):
+        deep = [deep]
+    with respx.mock(assert_all_called=False) as router:
+        with pytest.raises(ConnectorError) as caught:
+            await preview(args("cube", {"sideLength": deep}))
+        assert caught.value.code == "config_invalid" and not router.calls
+
+
+@respx.mock
+async def test_a_name_differing_only_in_whitespace_does_not_match_the_approved_card() -> None:
+    reads()
+    post = respx.post(f"{BASE}/features")
+    approved = args("cube", {"sideLength": "10 mm"}, "Cube  A")
+    other = args("cube", {"sideLength": "10 mm"}, "Cube A")
+    connector = OnshapeConnector(client_id="fixture", client_secret="fixture")
+    async with connector.http(Credentials(token="fixture")) as client:
+        assert OPERATION.preview is not None
+        rows = await OPERATION.preview(connector, client, approved)
+        assert rows != await OPERATION.preview(connector, client, other)
+        binding = PreviewBinding()
+        binding.remember(other, rows)
+        with pytest.raises(ConnectorError) as caught, binding.execution(other):
+            await OPERATION.run(connector, client, other)
+    assert caught.value.code == "stale_state" and post.call_count == 0

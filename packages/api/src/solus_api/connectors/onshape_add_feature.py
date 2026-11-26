@@ -73,6 +73,13 @@ DESTRUCTIVE_FEATURE_TYPES: Final = frozenset(
     {"deleteBodies", "deleteFace", "deletePart", "replaceFace"}
 )
 #: Enum values whose boolean removes material from existing bodies.
+#: Standard features whose whole job is to change the parts they are applied to.
+_MODIFYING_TYPES: Final = frozenset({"chamfer", "draft", "fillet", "shell", "splitPart"})
+#: Enum values that merge the new geometry into existing parts in some way.
+_MERGING: Final = frozenset({"ADD", "REMOVE", "SUBTRACT", "INTERSECT", "UNION"})
+#: Bounds checked before any I/O: each body-scoped selector costs a body-details read.
+_MAX_TOTAL_PICKS: Final = 50
+_MAX_BODIES: Final = 8
 _REMOVING: Final[dict[str, str]] = {
     "REMOVE": "REMOVES material from",
     "SUBTRACT": "REMOVES material from",
@@ -113,12 +120,42 @@ def _clean(value: Any, cap: int = _NAME_SHOWN) -> str:
     return " ".join(text.split())[:cap]
 
 
-def _depth(value: Any) -> int:
-    if isinstance(value, dict):
-        return 1 + max((_depth(v) for v in value.values()), default=0)
-    if isinstance(value, list):
-        return 1 + max((_depth(v) for v in value), default=0)
-    return 0
+def _too_deep(value: Any, limit: int) -> bool:
+    """Iterative, with an early cutoff: a hostile nesting can never recurse."""
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, dict | list):
+            if depth >= limit:
+                return True
+            children = item.values() if isinstance(item, dict) else item
+            stack.extend((child, depth + 1) for child in children)
+    return False
+
+
+def _budget(parameters: dict[str, Any]) -> None:
+    """Bound picks and body-details reads before anything is fetched."""
+    picks = 0
+    bodies: set[str] = set()
+    for value in parameters.values():
+        lists = value.values() if isinstance(value, dict) else [value]
+        for items in lists:
+            if not isinstance(items, list):
+                continue
+            picks += len(items)
+            bodies.update(
+                item["body"]
+                for item in items
+                if isinstance(item, dict) and isinstance(item.get("body"), str)
+            )
+    if picks > _MAX_TOTAL_PICKS:
+        raise ConnectorError(
+            "config_invalid", f"add_feature takes at most {_MAX_TOTAL_PICKS} picks in all"
+        )
+    if len(bodies) > _MAX_BODIES:
+        raise ConnectorError(
+            "config_invalid", f"selectors may name at most {_MAX_BODIES} different bodies"
+        )
 
 
 def _mm(value: float) -> str:
@@ -505,16 +542,40 @@ def _default_text(spec: dict[str, Any]) -> str:
             return repr(value)
         if isinstance(value, str | int | float):
             return str(value)
-        if isinstance(template.get("queries"), list):
-            count = len(template["queries"])
-            return "no selection" if count == 0 else f"{count} preset selection(s)"
-        lists = [v for k, v in template.items() if isinstance(v, list)]
-        if len(lists) == 1:
-            return "none" if not lists[0] else ", ".join(str(v) for v in lists[0])
+        collection = _collection_default(template)
+        if collection is not None:
+            return collection
     for bound in spec.get("ranges") or []:
         if isinstance(bound, dict) and isinstance(bound.get("defaultValue"), int | float):
             return f"{bound['defaultValue']:g} {bound.get('units', '')}".strip()
     return "Onshape's default (not stated in the spec)"
+
+
+def _collection_default(template: dict[str, Any]) -> str | None:
+    """A query or feature-list default, or None when the template is neither."""
+    if isinstance(template.get("queries"), list):
+        queries = template["queries"]
+        if not queries:
+            return "no selection"
+        return "preset selection: " + "; ".join(_preset(q) for q in queries)
+    lists = [v for v in template.values() if isinstance(v, list)]
+    if len(lists) == 1:
+        return "none" if not lists[0] else ", ".join(str(v) for v in lists[0])
+    return None
+
+
+def _preset(query: Any) -> str:
+    """One default query, as precisely as the spec states it."""
+    if not isinstance(query, dict):
+        return "an unstated selection"
+    ids = query.get("deterministicIds")
+    if isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids):
+        return "ids " + ", ".join(ids)
+    if isinstance(query.get("featureId"), str):
+        return f"regions of feature {query['featureId']}"
+    if isinstance(query.get("queryString"), str):
+        return f"query {query['queryString']}"
+    return "an unstated selection"
 
 
 @dataclass
@@ -524,8 +585,24 @@ class _Card:
     rows: list[tuple[str, str]] = field(default_factory=list)
     scope: list[str] = field(default_factory=list)
     removing: list[tuple[str, str]] = field(default_factory=list)
+    merging: list[str] = field(default_factory=list)
+    targets: list[str] = field(default_factory=list)
+    values: dict[str, Any] = field(default_factory=dict)
 
-    def add(self, pid: str, spec: dict[str, Any], shown: list[str], *, effective: Any) -> None:
+    def add(
+        self,
+        pid: str,
+        spec: dict[str, Any],
+        shown: list[str],
+        *,
+        effective: Any,
+        reference: str | None = None,
+    ) -> None:
+        self.values[pid] = effective
+        if "Enum" in str(spec.get("btType")) and effective in _MERGING:
+            self.merging.append(f"{effective} ({pid})")
+        if reference in ("faces", "edges", "parts") and "scope" not in pid.lower():
+            self.targets.append(f"{pid} targets existing {reference} ({len(shown)})")
         if len(shown) == 1:
             self.rows.append((f"Parameter {pid}", shown[0]))
         else:
@@ -538,6 +615,35 @@ class _Card:
         if "scope" in pid.lower():
             summary = shown[0] if len(shown) == 1 else f"{len(shown)} picks listed below"
             self.scope.append(f"{pid} = {summary}")
+
+    def _scope(self) -> str:
+        picked = [s for s in self.scope if "no selection" not in s and "(default)" not in s]
+        chosen = [s for s in picked if not s.lower().startswith("defaultscope")]
+        if chosen:
+            return "; ".join(chosen)
+        if self.values.get("defaultScope") is True:
+            return "all parts it touches (defaultScope = true)"
+        return "the parts in its scope (" + ("; ".join(self.scope) or "not stated") + ")"
+
+    def modifies(self, feature_type: str) -> list[tuple[str, str]]:
+        """Every way this feature changes parts that already exist."""
+        reasons: list[str] = []
+        if feature_type in _MODIFYING_TYPES:
+            reasons.append(f"{feature_type} changes the existing parts it is applied to")
+        reasons.extend(self.targets)
+        reasons.extend(f"{merge} into {self._scope()}" for merge in self.merging)
+        if feature_type == "booleanBodies":
+            keep = self.values.get("keepTools")
+            reasons.append(
+                "tool bodies are kept (keepTools = true)"
+                if keep is True
+                else "CONSUMES its tool bodies (keepTools = false)"
+                if keep is False
+                else "may CONSUME its tool bodies (keepTools not stated)"
+            )
+        if feature_type == "transform" and self.values.get("makeCopy") is not True:
+            reasons.append("MOVES existing bodies (makeCopy is not true)")
+        return [("Modifies existing parts", reason) for reason in reasons]
 
     def destructive(self) -> list[tuple[str, str]]:
         if not self.removing:
@@ -563,8 +669,9 @@ def _validated(raw: dict[str, Any]) -> AddFeatureArgs:
     if not args.name.strip() or not args.name.isprintable():
         raise ConnectorError("config_invalid", "The feature name must be printable and nonempty")
     for pid, value in args.parameters.items():
-        if _depth(value) > _MAX_DEPTH - 1:
+        if _too_deep(value, _MAX_DEPTH - 1):
             raise _bad(pid, "is nested too deeply")
+    _budget(args.parameters)
     return args
 
 
@@ -637,12 +744,19 @@ class _Plan:
             if pid in args.parameters:
                 payload, shown = await _value(model, spec, pid, args.parameters[pid])
                 parameters.append(payload)
-                card.add(pid, spec, shown, effective=payload.get("value"))
+                supplied = args.parameters[pid]
+                kind = next(iter(supplied)) if isinstance(supplied, dict) and supplied else None
+                card.add(pid, spec, shown, effective=payload.get("value"), reference=kind)
             else:
                 card.add(pid, spec, [f"{_default_text(spec)} (default)"], effective=_default(spec))
         digest = hashlib.sha256(
             json.dumps(
-                {"type": args.feature_type, "parameters": stable_spec(parameters)},
+                {
+                    "type": args.feature_type,
+                    # Verbatim: the card collapses whitespace, the hash must not.
+                    "name": args.name,
+                    "parameters": stable_spec(parameters),
+                },
                 sort_keys=True,
                 allow_nan=False,
             ).encode()
@@ -655,6 +769,7 @@ class _Plan:
             ("Source microversion", microversion),
             ("Payload fingerprint", ":".join(digest[i : i + 16] for i in range(0, 64, 16))),
             *card.destructive(),
+            *card.modifies(args.feature_type),
             *card.rows,
         ]
         rows: list[dict[str, Any]] = [
