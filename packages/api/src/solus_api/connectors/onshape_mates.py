@@ -87,7 +87,9 @@ class RevoluteMateArgs(FastenedMateArgs):
     ) = None
 
 
-MateType = Literal["FASTENED", "REVOLUTE"]
+MateType = Literal["FASTENED", "REVOLUTE", "SLIDER", "CYLINDRICAL", "PLANAR", "BALL"]
+#: Types whose payload carries mateOffsetDistanceZ (and so need it in the live spec).
+_OFFSET_TYPES = ("REVOLUTE", "CYLINDRICAL", "PLANAR")
 
 
 _FLAGS = {
@@ -158,7 +160,7 @@ def _spec(body: Any, kind: str, mate_type: MateType = "FASTENED") -> dict[str, d
     for key in _FLAGS[kind]:
         if parameters.get(key, {}).get("btType") != "BTParameterSpecBoolean-170":
             raise _invalid()
-    if mate_type == "REVOLUTE":
+    if mate_type in _OFFSET_TYPES:
         offset = parameters.get("mateOffsetDistanceZ", {})
         if (
             offset.get("btType") != "BTParameterSpecQuantity-173"
@@ -353,6 +355,7 @@ def _selected_connectors(
     features: list[dict[str, Any]],
     tree: dict[str, Any],
     root: dict[str, Any],
+    mate_type: MateType = "FASTENED",
 ) -> dict[str, Any]:
     selected = {}
     for label, identity in (
@@ -367,6 +370,10 @@ def _selected_connectors(
         ):
             raise _invalid()
         selected[label] = matches[0]
+    if mate_type not in ("FASTENED", "REVOLUTE"):
+        from solus_api.connectors.onshape_mate_types import measure_mate_type
+
+        return {**selected, **measure_mate_type(root, mate_type, args)}
     if isinstance(args, RevoluteMateArgs):
         from solus_api.connectors.onshape_mate_offsets import measure_revolute_offset
 
@@ -407,7 +414,7 @@ class _Mate:
         model: type[FaceConnectorArgs | CircleConnectorArgs | FastenedMateArgs] = (
             FaceConnectorArgs if kind == "mateConnector" else FastenedMateArgs
         )
-        if mate_type == "REVOLUTE":
+        if mate_type in _OFFSET_TYPES:
             model = RevoluteMateArgs
         if circle:
             model = CircleConnectorArgs
@@ -450,7 +457,7 @@ class _Mate:
         elif isinstance(args, FaceConnectorArgs):
             selected = await _face(connector, client, args, root, raw.get("_documents"))
         else:
-            selected = _selected_connectors(args, features, tree, root)
+            selected = _selected_connectors(args, features, tree, root, mate_type)
         spec = _spec(
             await connector.immutable_feature_specs(
                 client,
@@ -516,7 +523,7 @@ class _Mate:
             },
         )
         flags = dict(_FLAGS[self.kind])
-        if self.mate_type == "REVOLUTE":
+        if "offset" in self.selected:
             offset = self.selected["offset"]["applied_offset_m"]
             flags["mateOffsetEnabled"] = offset != 0
             flags["primaryAxisAlignment"] = self.selected["offset"]["primary_axis_alignment"]
@@ -595,19 +602,19 @@ class _Mate:
                     (
                         "Constraint",
                         f"{self.mate_type}; no "
-                        + ("" if self.mate_type == "REVOLUTE" else "offset, ")
+                        + ("" if "offset" in self.selected else "offset, ")
                         + "limits or functional connection; "
                         "preserve observed occurrence poses",
                     ),
                 ]
             )
-        if self.mate_type == "REVOLUTE":
+        if self.mate_type != "FASTENED":
+            from solus_api.connectors.onshape_mate_types import MOTION
+
             values.append(
-                (
-                    "Motion",
-                    "One rotational degree of freedom; preserve every observed occurrence pose",
-                )
+                ("Motion", MOTION[self.mate_type] + "; preserve every observed occurrence pose")
             )
+        if "offset" in self.selected:
             values.append(
                 ("Measured axial offset (m)", str(self.selected["offset"]["applied_offset_m"]))
             )
@@ -651,17 +658,19 @@ class _Mate:
             from solus_api.connectors.onshape_mate_offsets import verify_revolute_poses
 
             verify_revolute_poses(self.root, root)
-            if not isinstance(self.args, RevoluteMateArgs):
+            if "offset" in self.selected:
+                return {
+                    "pose_preserved": True,
+                    "axial_offset_m": self.selected["offset"]["applied_offset_m"],
+                }
+            if "alignment" in self.selected:
                 return {
                     "pose_preserved": True,
                     "secondary_axis_alignment": self.selected["alignment"][
                         "secondary_axis_alignment"
                     ],
                 }
-            return {
-                "pose_preserved": True,
-                "axial_offset_m": self.selected["offset"]["applied_offset_m"],
-            }
+            return {"pose_preserved": True}
         observed = _circle_instance(self.args, body, list(self.selected["tracked"]))
         if observed.ancestors != tuple(
             self._post_reference(ref, root) for ref in self.selected["ancestors"]
