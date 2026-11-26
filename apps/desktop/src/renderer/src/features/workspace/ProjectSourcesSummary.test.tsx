@@ -22,6 +22,13 @@ vi.mock('./useAccountConnections', async (importOriginal) => {
 })
 vi.mock('../onboarding/useIntegrationCatalog', () => ({ useIntegrationCatalog: vi.fn() }))
 vi.mock('../onboarding/useConnectWizard', () => ({ useConnectWizard: vi.fn() }))
+vi.mock('../project/EditSelectionModal', () => ({
+  EditSelectionModal: (props: { current: readonly string[] }) => (
+    <div role="dialog" aria-label="Edit selection">
+      tracked: {props.current.join(',')}
+    </div>
+  )
+}))
 vi.mock('../../lib/desktopBridge', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/desktopBridge')>()
   return { ...actual, getDesktopFolderBridge: vi.fn(() => null) }
@@ -159,13 +166,28 @@ describe('ProjectSourcesSummary', () => {
     expect(open).toHaveBeenCalledWith(ONSHAPE)
   })
 
+  it('edits the documents of an Onshape source the project already holds, never reconnecting', async () => {
+    // SOLUSDEV-330: "Pick documents" here opened the connect wizard, which asked the person
+    // to connect Onshape again just to add a document to the source they already have.
+    setup({
+      connections: [connection('onshape')],
+      sources: [
+        source({ id: 's9', type: 'onshape', name: 'Onshape', config: { documents: ['d1'] } })
+      ]
+    })
+    const on = row('onshape')
+    expect(within(on).queryByRole('button', { name: 'Pick documents for Onshape' })).toBeNull()
+    await userEvent.click(within(on).getByRole('button', { name: 'Edit documents for Onshape' }))
+    expect(open).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog', { name: 'Edit selection' })).toHaveTextContent('tracked: d1')
+  })
+
   it('shows export tools by what the project holds, with Choose file', () => {
     setup({ sources: [source({ id: 's2', type: 'kicad', name: 'rover.xml', entity_count: 7 })] })
     const ki = row('kicad')
     expect(within(ki).getByText('rover.xml')).toBeInTheDocument()
     expect(within(ki).getByRole('button', { name: 'Choose file for KiCad' })).toBeInTheDocument()
   })
-
 })
 
 describe('ProjectSourcesSummary (rows)', () => {
@@ -193,7 +215,6 @@ describe('ProjectSourcesSummary (rows)', () => {
     expect(reveal).toHaveBeenCalledWith('/Users/m/elegoo')
     useProjectFolderStore.setState({ folders: {} })
   })
-
 })
 
 describe('ProjectSourcesSummary (continued)', () => {
@@ -233,7 +254,6 @@ describe('ProjectSourcesSummary (continued)', () => {
     setup({ status: 'loading' })
     expect(screen.getByText(/loading sources/i)).toBeInTheDocument()
   })
-
 })
 
 describe('ProjectSourcesSummary (pairing and states)', () => {
