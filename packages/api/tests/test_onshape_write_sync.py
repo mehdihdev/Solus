@@ -70,15 +70,15 @@ async def test_invalidates_only_target_signal_before_enqueue(scope: Scope) -> No
     ]
     for key in [*keys, "untouched-payload"]:
         await store.set(key, "cached", 300)
-    job_id = uuid.uuid4()
+    enqueued: list[uuid.UUID] = []
 
-    async def enqueue(db: AsyncSession, selected: Source) -> uuid.UUID:
+    async def enqueue(db: AsyncSession, selected: Source) -> None:
         assert selected.id == source.id
         assert all([await store.get(key) is None for key in keys])
         assert await store.get("untouched-payload") == "cached"
-        return job_id
+        enqueued.append(selected.id)
 
-    result = await schedule_onshape_write_sync(
+    result: Any = await schedule_onshape_write_sync(
         maker,
         project_id=source.project_id,
         team_id=source.team_id,
@@ -87,7 +87,9 @@ async def test_invalidates_only_target_signal_before_enqueue(scope: Scope) -> No
         store=store,
         enqueue=enqueue,
     )
-    assert result == {"status": "queued", "job_id": str(job_id)}
+    # SOLUSDEV-330: writes coalesce behind the quiet period, so no job id exists yet.
+    assert result is not None and result["status"] == "scheduled"
+    assert isinstance(result["after_seconds"], int) and enqueued == [source.id]
 
 
 @pytest.mark.parametrize(
