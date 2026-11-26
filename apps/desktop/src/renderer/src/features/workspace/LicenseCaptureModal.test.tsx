@@ -37,10 +37,11 @@ afterEach(() => {
 
 describe('LicenseCaptureModal', () => {
   it('renders one masked input per license_secrets key NAME', () => {
-    const { container } = render(<LicenseCaptureModal server="altium" onClose={() => undefined} />)
+    render(<LicenseCaptureModal server="altium" onClose={() => undefined} />)
     const input = screen.getByLabelText('altium_license')
     expect(input).toHaveAttribute('type', 'password')
-    expect(container.querySelectorAll('input')).toHaveLength(1)
+    // The modal is portalled to <body> (SOLUSDEV-330).
+    expect(document.body.querySelectorAll('input')).toHaveLength(1)
   })
 
   it('bounds each input length so an oversize value never reaches the relay (M4)', () => {

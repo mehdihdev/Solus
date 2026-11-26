@@ -5,14 +5,28 @@ import userEvent from '@testing-library/user-event'
 import { NameModal, JoinTeamModal, DeleteConfirmModal, ModalShell } from './modals'
 
 describe('ModalShell', () => {
-  it('carries the entrance-motion classes on backdrop and card (SOLUSDEV-233)', () => {
+  it('mounts on the document body, so a transformed row cannot trap or overlap it (SOLUSDEV-330)', () => {
     const { container } = render(
+      <div style={{ transform: 'translateY(4px)' }} data-testid="row">
+        <ModalShell onClose={() => {}} labelledBy="t">
+          <h2 id="t">Edit tracked documents</h2>
+        </ModalShell>
+      </div>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Edit tracked documents' })
+    expect(container.contains(dialog)).toBe(false)
+    expect(dialog.closest('.modal-backdrop-in')?.parentElement).toBe(document.body)
+  })
+
+  it('carries the entrance-motion classes on backdrop and card (SOLUSDEV-233)', () => {
+    render(
       <ModalShell onClose={vi.fn()}>
         <div>body</div>
       </ModalShell>
     )
-    expect(container.querySelector('.modal-backdrop-in')).not.toBeNull()
-    expect(container.querySelector('.modal-card-in')).not.toBeNull()
+    // Portalled to <body> (SOLUSDEV-330), so query the document, not the container.
+    expect(document.body.querySelector('.modal-backdrop-in')).not.toBeNull()
+    expect(document.body.querySelector('.modal-card-in')).not.toBeNull()
   })
 
   it('moves focus into the dialog on mount and restores it on close', () => {

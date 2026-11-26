@@ -3,6 +3,7 @@
 // NameModal is the generic single-field create/rename dialog; JoinTeamModal
 // redeems an invite token; DeleteConfirmModal is the destructive confirm.
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { Spinner } from '../../components/ui/Spinner'
@@ -98,7 +99,10 @@ export function ModalShell({
   const dialogProps = labelledBy
     ? { role: 'dialog', 'aria-modal': true, 'aria-labelledby': labelledBy }
     : {}
-  return (
+  // Portalled to <body>: a modal opened from a row inside a transformed or
+  // stacking ancestor (Home's animated Sources rows) was positioned and
+  // overlapped relative to that row instead of the window (SOLUSDEV-330).
+  return createPortal(
     <div
       className="modal-backdrop-in"
       style={{
@@ -124,7 +128,8 @@ export function ModalShell({
           {children}
         </Card>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }
 
