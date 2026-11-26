@@ -56,10 +56,23 @@ models to use these filters before editing rather than reasoning from truncated
 feature collections.
 
 After a successful native write approval, the existing confirmation result adds
-`value.graph_sync`: `{status: "queued", job_id}` or `{status: "failed" |
+`value.graph_sync`: `{status: "scheduled", after_seconds}` or `{status: "failed" |
 "unavailable", message}`. The CAD result remains successful when scheduling
 fails. The persisted tool turn distinguishes applied CAD from pending or failed
 graph synchronization. The existing source sync endpoint is the recovery action.
+
+SOLUSDEV-330 (ADR-038 §2): an approved write never queues its own manual sync.
+It records a change hint (a new dirty generation, `last_hint_at`) and joins the
+source's one deferred quiet-period job (`onshape-quiet:<source_id>`, deferred by
+`onshape_quiet_period_seconds`, label `agent_write`; the in-process quiet task
+when there is no Redis). Approvals inside the window therefore collapse into ONE
+sync after it, bounded by the 10-minute maximum wait. `after_seconds` is the
+quiet time remaining when the result was produced; no job id exists yet. A write
+inside a SOL turn reports `{status: "deferred", after_seconds, message}` and is
+scheduled the same way when the turn releases its hold. An approval while a sync
+is already running, or a lost or unqueued job, leaves the generation dirty, so the
+recovery cron queues the quiet job again: a write is never left unsynced. The
+explicit "Sync now" (`POST /sources/{id}/sync`) is unchanged and immediate.
 This changes no route, request schema, or approval requirement. Only the current
 project's connected, nonrevision source tracking the written document is eligible;
 the bound account must still be connected and match the source's grant reference.

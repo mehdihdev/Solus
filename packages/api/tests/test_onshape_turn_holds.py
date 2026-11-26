@@ -29,14 +29,12 @@ def test_independent_holds_keep_generation_and_expire(monkeypatch: pytest.Monkey
     value = state.hint_state({})
     value = state.add_write_hold(value, first, now + timedelta(seconds=300))
     value = state.add_write_hold(value, second, now + timedelta(seconds=300))
-    assert not state.claim_schedule(value)[1]
     assert not state.recovery_due(value)
     released = state.release_write_hold(value, first)
     assert set(state.active_write_holds(released)) == {str(second)}
     assert released["generation"] == 1
     now += timedelta(seconds=331)
     assert state.recovery_due(released)
-    assert state.claim_schedule(released)[1]
 
 
 def test_hold_deadline_is_fixed_and_capacity_never_evicts() -> None:
@@ -70,7 +68,7 @@ async def test_two_turns_only_final_release_enqueues_and_preserves_dirty(scope: 
             )
             == source.id
         )
-    enqueue = AsyncMock(return_value=uuid.uuid4())
+    enqueue = AsyncMock(return_value=None)
     for i, owner in enumerate(owners):
         result = await service.release_onshape_write_sync(
             maker,
@@ -80,7 +78,7 @@ async def test_two_turns_only_final_release_enqueues_and_preserves_dirty(scope: 
             turn_id=owner,
             enqueue=enqueue,
         )
-        assert result["status"] == ("deferred" if i == 0 else "queued")
+        assert result["status"] == ("deferred" if i == 0 else "scheduled")
     enqueue.assert_awaited_once()
     async with maker() as db:
         current = state.state_for(await db.get_one(Source, source.id))
