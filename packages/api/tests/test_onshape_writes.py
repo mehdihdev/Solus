@@ -5,11 +5,10 @@ What these tests hold in place, in order of how much damage the alternative does
 1. **Setting one variable never destroys the others.** `POST .../variables`
    replaces the whole table, so the operation reads first and merges. A naive
    implementation silently deletes every other variable in the studio.
-2. **No BTM payload is ever invented.** The concrete value fields of
-   `BTMParameterQuantity-147` and friends are NOT published in Onshape's OpenAPI
-   spec (verified: every subtype is a `btType`-only stub). So a feature's
-   parameters are built from the LIVE `featurespecs` default, and anything that
-   cannot be derived that way is refused rather than guessed.
+2. **No BTM payload is ever invented.** A feature's parameters are typed by the
+   LIVE `featurespecs` of this document, and any kind `onshape.add_feature`
+   cannot type is refused rather than guessed (specified in
+   test_onshape_add_feature.py).
 3. **A write is un-dispatchable until a human approves the concrete diff**, and
    the diff shown is the diff that runs.
 
@@ -20,15 +19,13 @@ Everything here is respx-mocked; no network, no live tenant.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
 import respx
 from fixtures.onshape_sample import (
     ADD_FEATURE_RESPONSE,
-    FEATURE_SPECS_ALT_VALUE_FIELD,
-    FEATURE_SPECS_WITH_DEFAULTS,
     VARIABLES,
     WORKSPACE_INFO,
 )
@@ -45,6 +42,7 @@ DID, WID, EID = "d1", "w1", "e1"
 _VARS_PATH = f"/api/v6/variables/d/{DID}/w/{WID}/e/{EID}/variables"
 _SPECS_PATH = f"/api/v6/partstudios/d/{DID}/m/mvabc/e/{EID}/featurespecs"
 _FEATURES_PATH = f"/api/v6/partstudios/d/{DID}/w/{WID}/e/{EID}/features"
+_PARTS_PATH = f"/api/v6/parts/d/{DID}/w/{WID}/e/{EID}"
 
 
 def _conn() -> OnshapeConnector:
@@ -56,7 +54,7 @@ async def _run(name: str, args: dict[str, Any]) -> Any:
     assert operation is not None
     connector = _conn()
     async with connector.http(Credentials(token="t")) as client:
-        if name == "onshape.set_variable":
+        if operation.requires_confirmation:
             assert operation.preview is not None
             binding = PreviewBinding()
             binding.remember(args, await operation.preview(connector, client, args))
@@ -78,7 +76,7 @@ def _mock_variables(router: respx.MockRouter) -> None:
         httpx.Response(200, json=WORKSPACE_INFO)
     )
 
-    def observed(request):
+    def observed(request: httpx.Request) -> httpx.Response:
         writes = [
             call
             for call in router.calls
@@ -242,7 +240,7 @@ async def test_preview_of_a_new_variable_has_no_before() -> None:
 )
 @pytest.mark.parametrize("action", ["read", "preview", "write"])
 @respx.mock
-async def test_variable_malformed_table_never_drops_entries(body, action):
+async def test_variable_malformed_table_never_drops_entries(body: Any, action: Any) -> None:
     _mock_variables(respx.mock)
     respx.get(f"{ONSHAPE_API_BASE}{_VARS_PATH}").mock(httpx.Response(200, json=body))
     posted = respx.post(f"{ONSHAPE_API_BASE}{_VARS_PATH}").mock(httpx.Response(200, json=[]))
@@ -259,7 +257,7 @@ async def test_variable_malformed_table_never_drops_entries(body, action):
 
 @pytest.mark.parametrize("readback", [VARIABLES, {}, [{"variables": []}]])
 @respx.mock
-async def test_variable_postwrite_mismatch_is_uncertain(readback):
+async def test_variable_postwrite_mismatch_is_uncertain(readback: Any) -> None:
     _mock_variables(respx.mock)
     respx.get(f"{ONSHAPE_API_BASE}{_VARS_PATH}").mock(
         side_effect=[
@@ -279,7 +277,7 @@ async def test_variable_postwrite_mismatch_is_uncertain(readback):
 
 
 @respx.mock
-async def test_variable_complete_preview_binds_type_and_empty_description():
+async def test_variable_complete_preview_binds_type_and_empty_description() -> None:
     _mock_variables(respx.mock)
     body = [
         {
@@ -310,7 +308,7 @@ async def test_variable_complete_preview_binds_type_and_empty_description():
 
 @pytest.mark.parametrize("count,expression", [(41, "1"), (1, "1" * 401)])
 @respx.mock
-async def test_variable_preview_refuses_incomplete_card(count, expression):
+async def test_variable_preview_refuses_incomplete_card(count: Any, expression: Any) -> None:
     _mock_variables(respx.mock)
     body = [
         {
@@ -328,7 +326,7 @@ async def test_variable_preview_refuses_incomplete_card(count, expression):
 
 
 @respx.mock
-async def test_variable_failed_postwrite_read_is_uncertain():
+async def test_variable_failed_postwrite_read_is_uncertain() -> None:
     _mock_variables(respx.mock)
     respx.get(f"{ONSHAPE_API_BASE}{_VARS_PATH}").mock(
         side_effect=[
@@ -348,11 +346,12 @@ async def test_variable_failed_postwrite_read_is_uncertain():
 
 @pytest.mark.parametrize("bound", [False, True])
 @respx.mock
-async def test_variable_requires_unchanged_active_binding_before_post(bound):
+async def test_variable_requires_unchanged_active_binding_before_post(bound: bool) -> None:
     _mock_variables(respx.mock)
     posted = respx.post(f"{ONSHAPE_API_BASE}{_VARS_PATH}").mock(httpx.Response(200, json=[]))
     args = {"document_id": DID, "element_id": EID, "name": "width", "expression": "150 mm"}
     operation = operation_by_name("onshape.set_variable")
+    assert operation is not None and operation.preview is not None
     connector = _conn()
     async with connector.http(Credentials(token="t")) as client:
         if bound:
@@ -370,6 +369,10 @@ async def test_variable_requires_unchanged_active_binding_before_post(bound):
 
 
 # ------------------------------------------------------------ add_feature
+# `onshape.add_feature` is specified in full in test_onshape_add_feature.py
+# (typed values, references, skew, the preview binding). What stays here is the
+# A3 view of it as one more registered write: a creation-only preview and an
+# authoritative readback.
 
 
 #: The write envelope `GET /features` hands back for a write to echo.
@@ -380,243 +383,98 @@ _ENVELOPE = {
     "libraryVersion": 2522,
 }
 
+#: A live-shaped spec: `depth` is a typed length quantity.
+_EXTRUDE_SPECS = {
+    "featureSpecs": [
+        {
+            "featureType": "extrude",
+            "parameters": [
+                {
+                    "parameterId": "depth",
+                    "btType": "BTParameterSpecQuantity-173",
+                    "quantityType": "LENGTH",
+                }
+            ],
+        }
+    ]
+}
 
-def _mock_specs(
-    router: respx.MockRouter, specs: dict[str, Any] = FEATURE_SPECS_WITH_DEFAULTS
-) -> None:
+_BOSS = {
+    "document_id": DID,
+    "element_id": EID,
+    "feature_type": "extrude",
+    "name": "Boss",
+    "parameters": {"depth": "12 mm"},
+}
+
+
+def _mock_studio(router: respx.MockRouter) -> None:
     router.get(f"{ONSHAPE_API_BASE}/api/v6/documents/{DID}").mock(
         httpx.Response(200, json=WORKSPACE_INFO)
     )
-    router.get(f"{ONSHAPE_API_BASE}{_SPECS_PATH}").mock(httpx.Response(200, json=specs))
-
-    def tree(request):
-        import copy
-
-        result = copy.deepcopy(_ENVELOPE)
-        if any(call.request.method == "POST" for call in router.calls):
-            result["features"] = [copy.deepcopy(ADD_FEATURE_RESPONSE["feature"])]
-            result["featureStates"] = {"F9": {"featureStatus": "OK"}}
-        return httpx.Response(200, json=result)
-
-    router.get(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").mock(side_effect=tree)
-
-
-@respx.mock
-async def test_add_feature_builds_parameters_from_the_live_spec_default() -> None:
-    """The BTM value fields are unpublished, so the shape is CLONED from the
-    spec's own default parameter object and only its value is replaced."""
-    _mock_specs(respx.mock)
-    posted = respx.post(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").mock(
-        httpx.Response(200, json=ADD_FEATURE_RESPONSE)
-    )
-
-    await _run(
-        "onshape.add_feature",
-        {
-            "document_id": DID,
-            "element_id": EID,
-            "feature_type": "extrude",
-            "name": "Boss",
-            "parameters": {"depth": "12 mm"},
-        },
-    )
-
-    import json
-
-    sent = json.loads(posted.calls[0].request.read().decode())
-    depth = next(p for p in sent["feature"]["parameters"] if p["parameterId"] == "depth")
-    assert depth["btType"] == "BTMParameterQuantity-147"
-    assert depth["expression"] == "12 mm"
-
-
-@respx.mock
-async def test_add_feature_follows_whatever_value_field_the_spec_default_uses() -> None:
-    """The load-bearing property behind the fixtures: nothing here knows that a
-    quantity carries `expression`. Change the live default's value field and the
-    operation follows it — which is why an unpublished BTM shape is safe."""
-    _mock_specs(respx.mock, FEATURE_SPECS_ALT_VALUE_FIELD)
-    posted = respx.post(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").mock(
-        httpx.Response(200, json=ADD_FEATURE_RESPONSE)
-    )
-
-    await _run(
-        "onshape.add_feature",
-        {
-            "document_id": DID,
-            "element_id": EID,
-            "feature_type": "extrude",
-            "name": "Boss",
-            "parameters": {"depth": "12 mm"},
-        },
-    )
-
-    import json
-
-    sent = json.loads(posted.calls[0].request.read().decode())
-    depth = next(p for p in sent["feature"]["parameters"] if p["parameterId"] == "depth")
-    assert depth["someOtherValueField"] == "12 mm"
-    assert "expression" not in depth
-
-
-@respx.mock
-async def test_add_feature_echoes_the_write_envelope_and_rejects_skew() -> None:
-    """A payload carrying resolved ids must fail loudly on a stale microversion
-    rather than silently reattaching to the wrong geometry."""
-    _mock_specs(respx.mock)
-    posted = respx.post(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").mock(
-        httpx.Response(200, json=ADD_FEATURE_RESPONSE)
-    )
-
-    await _run(
-        "onshape.add_feature",
-        {
-            "document_id": DID,
-            "element_id": EID,
-            "feature_type": "extrude",
-            "name": "Boss",
-            "parameters": {"depth": "12 mm"},
-        },
-    )
-
-    import json
-
-    sent = json.loads(posted.calls[0].request.read().decode())
-    assert sent["serializationVersion"] == "1.2.7"
-    assert sent["sourceMicroversion"] == "mvabc"
-    assert sent["libraryVersion"] == 2522
-    assert sent["rejectMicroversionSkew"] is True
-
-
-@respx.mock
-async def test_add_feature_refuses_a_parameter_whose_shape_cannot_be_derived() -> None:
-    """Guessing a payload for an unknown parameter kind is how a write corrupts a
-    model. Refusing is the only honest answer."""
-    _mock_specs(respx.mock)
-
-    with pytest.raises(ConnectorError) as exc:
-        await _run(
-            "onshape.add_feature",
-            {
-                "document_id": DID,
-                "element_id": EID,
-                "feature_type": "extrude",
-                "name": "Boss",
-                "parameters": {"opaque": "anything"},
-            },
-        )
-
-    assert exc.value.code == "config_invalid"
-    assert "opaque" in exc.value.message
-
-
-@respx.mock
-async def test_add_feature_refuses_a_parameter_the_feature_does_not_have() -> None:
-    _mock_specs(respx.mock)
-
-    with pytest.raises(ConnectorError) as exc:
-        await _run(
-            "onshape.add_feature",
-            {
-                "document_id": DID,
-                "element_id": EID,
-                "feature_type": "extrude",
-                "name": "Boss",
-                "parameters": {"nonsense": "1"},
-            },
-        )
-
-    assert exc.value.code == "config_invalid"
-
-
-@respx.mock
-async def test_add_feature_refuses_a_feature_type_this_studio_cannot_accept() -> None:
-    """`featurespecs` is per-document and includes imported custom features, so it
-    — not a hardcoded list — is the authority on what is valid here."""
-    _mock_specs(respx.mock)
-
-    with pytest.raises(ConnectorError) as exc:
-        await _run(
-            "onshape.add_feature",
-            {
-                "document_id": DID,
-                "element_id": EID,
-                "feature_type": "notAFeature",
-                "name": "X",
-                "parameters": {},
-            },
-        )
-
-    assert exc.value.code == "config_invalid"
-
-
-@respx.mock
-async def test_add_feature_refuses_a_geometry_reference() -> None:
-    """Raw deterministic ids are microversion-scoped and a model WILL reuse a
-    stale one. Query parameters are A4's resolver, not a free-text argument."""
-    _mock_specs(respx.mock)
-
-    with pytest.raises(ConnectorError) as exc:
-        await _run(
-            "onshape.add_feature",
-            {
-                "document_id": DID,
-                "element_id": EID,
-                "feature_type": "extrude",
-                "name": "Boss",
-                "parameters": {"entities": "JCC"},
-            },
-        )
-
-    assert exc.value.code == "config_invalid"
+    router.get(f"{ONSHAPE_API_BASE}{_SPECS_PATH}").mock(httpx.Response(200, json=_EXTRUDE_SPECS))
+    router.get(f"{ONSHAPE_API_BASE}{_PARTS_PATH}").mock(httpx.Response(200, json=[]))
 
 
 @respx.mock
 async def test_add_feature_preview_names_the_feature_and_its_parameters() -> None:
-    _mock_specs(respx.mock)
+    _mock_studio(respx.mock)
+    respx.get(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").mock(httpx.Response(200, json=_ENVELOPE))
 
-    rows = await _preview(
-        "onshape.add_feature",
-        {
-            "document_id": DID,
-            "element_id": EID,
-            "feature_type": "extrude",
-            "name": "Boss",
-            "parameters": {"depth": "12 mm"},
-        },
-    )
+    rows = await _preview("onshape.add_feature", _BOSS)
 
-    labels = {row["label"] for row in rows}
-    assert "Boss" in labels
-    assert any(row["after"] and "12 mm" in row["after"] for row in rows)
+    shown = {row["label"]: row["after"] for row in rows}
+    assert shown["New feature"] == "Boss (extrude)"
+    assert shown["Parameter depth"] == "12 mm"
+    assert shown["Source microversion"] == "mvabc"
     # Adding a feature creates something: there is no before.
     assert all(row["before"] is None for row in rows)
 
 
 @respx.mock
-async def test_add_feature_returns_the_new_feature_id() -> None:
-    _mock_specs(respx.mock)
-    respx.post(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").mock(
-        httpx.Response(200, json=ADD_FEATURE_RESPONSE)
+@pytest.mark.parametrize("failure", ["missing", "duplicate", "name", "type", "unauthorized"])
+async def test_add_feature_requires_authoritative_readback(failure: str) -> None:
+    """The POST's own answer is not proof. Only a fresh tree holding exactly one
+    feature with the new id, name and type is; anything else is unverified and
+    the POST is never replayed."""
+    import copy
+
+    _mock_studio(respx.mock)
+    actual = cast(dict[str, Any], copy.deepcopy(ADD_FEATURE_RESPONSE["feature"]))
+    readback: dict[str, Any] = {
+        **_ENVELOPE,
+        "features": [actual],
+        "featureStates": {"F9": {"featureStatus": "OK"}},
+    }
+    if failure == "missing":
+        readback["features"] = []
+    elif failure == "duplicate":
+        readback["features"].append(actual)
+    elif failure == "name":
+        actual["name"] = "Other"
+    elif failure == "type":
+        actual["featureType"] = "Other"
+    trees = iter(
+        [
+            httpx.Response(200, json=_ENVELOPE),  # preview
+            httpx.Response(200, json=_ENVELOPE),  # the write's own observation
+            httpx.Response(401 if failure == "unauthorized" else 200, json=readback),
+        ]
+    )
+    respx.get(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").mock(side_effect=lambda _: next(trees))
+    posted = respx.post(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").respond(
+        200, json=ADD_FEATURE_RESPONSE
     )
 
-    result = await _run(
-        "onshape.add_feature",
-        {
-            "document_id": DID,
-            "element_id": EID,
-            "feature_type": "extrude",
-            "name": "Boss",
-            "parameters": {"depth": "12 mm"},
-        },
-    )
+    with pytest.raises(ConnectorError) as error:
+        await _run("onshape.add_feature", _BOSS)
 
-    assert result["feature_id"] == "F9"
-    assert result["verified"] is True
-    assert respx.calls[-1].request.method == "GET"
+    assert error.value.code == "mutation_unverified"
+    assert posted.call_count == 1
 
 
 @respx.mock
-async def test_variable_empty_204_requires_fresh_complete_readback():
+async def test_variable_empty_204_requires_fresh_complete_readback() -> None:
     _mock_variables(respx.mock)
     posted = respx.post(f"{ONSHAPE_API_BASE}{_VARS_PATH}").respond(204)
     result = await _run(
@@ -631,7 +489,9 @@ async def test_variable_empty_204_requires_fresh_complete_readback():
 
 @respx.mock
 @pytest.mark.parametrize("readback_status", [200, 401])
-async def test_variable_204_mismatch_or_failed_readback_is_uncertain(readback_status):
+async def test_variable_204_mismatch_or_failed_readback_is_uncertain(
+    readback_status: int,
+) -> None:
     _mock_variables(respx.mock)
     reads = respx.get(f"{ONSHAPE_API_BASE}{_VARS_PATH}").mock(
         side_effect=[
@@ -652,69 +512,9 @@ async def test_variable_204_mismatch_or_failed_readback_is_uncertain(readback_st
 
 
 @respx.mock
-async def test_unrelated_post_json_still_refuses_empty_204():
+async def test_unrelated_post_json_still_refuses_empty_204() -> None:
     respx.post(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").respond(204)
     connector = _conn()
     async with connector.http(Credentials(token="t")) as client:
         with pytest.raises(ConnectorError, match="malformed JSON"):
             await connector.post_json(client, _FEATURES_PATH, {}, what="feature creation")
-
-
-@respx.mock
-@pytest.mark.parametrize(
-    "failure",
-    [
-        "missing_id",
-        "missing",
-        "duplicate",
-        "name",
-        "type",
-        "unhealthy",
-        "suppressed",
-        "unauthorized",
-        "post_error",
-    ],
-)
-async def test_add_feature_requires_authoritative_healthy_readback(failure):
-    import copy
-
-    _mock_specs(respx.mock)
-    created = copy.deepcopy(ADD_FEATURE_RESPONSE)
-    actual = copy.deepcopy(created["feature"])
-    readback = {"features": [actual], "featureStates": {"F9": {"featureStatus": "OK"}}}
-    if failure == "missing_id":
-        created["feature"].pop("featureId")
-    elif failure == "missing":
-        readback["features"] = []
-    elif failure == "duplicate":
-        readback["features"].append(actual)
-    elif failure == "name":
-        actual["name"] = "Other"
-    elif failure == "type":
-        actual["featureType"] = "Other"
-    elif failure == "unhealthy":
-        readback["featureStates"]["F9"]["featureStatus"] = "ERROR"
-    elif failure == "suppressed":
-        actual["suppressed"] = True
-    respx.get(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").mock(
-        side_effect=[
-            httpx.Response(200, json=_ENVELOPE),
-            httpx.Response(401 if failure == "unauthorized" else 200, json=readback),
-        ]
-    )
-    posted = respx.post(f"{ONSHAPE_API_BASE}{_FEATURES_PATH}").respond(
-        401 if failure == "post_error" else 200, json=created
-    )
-    with pytest.raises(ConnectorError) as error:
-        await _run(
-            "onshape.add_feature",
-            {
-                "document_id": DID,
-                "element_id": EID,
-                "feature_type": "extrude",
-                "name": "Boss",
-                "parameters": {"depth": "12 mm"},
-            },
-        )
-    assert error.value.code == "mutation_unverified"
-    assert posted.call_count == 1

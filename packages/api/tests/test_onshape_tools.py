@@ -140,6 +140,12 @@ async def test_read_tools_are_not_confirmation_gated(
         "onshape.move_instance",
         "onshape.restore_fastened_pose",
         "onshape.create_revolute_mate",
+        # SOLUSDEV-330: general sketches and the remaining mate types.
+        "onshape.create_sketch",
+        "onshape.create_slider_mate",
+        "onshape.create_cylindrical_mate",
+        "onshape.create_planar_mate",
+        "onshape.create_ball_mate",
         # SOLUSDEV-319: removal and rename.
         "onshape.suppress_feature",
         "onshape.rename_feature",
@@ -167,6 +173,13 @@ async def test_removal_tools_bind_the_approved_preview(
         "onshape.delete_instance",
         # SOLUSDEV-330 live run: without the binding every approved move refused as stale.
         "onshape.move_instance",
+        # SOLUSDEV-330: these runners call require_matching_preview too.
+        "onshape.add_feature",
+        "onshape.create_sketch",
+        "onshape.create_slider_mate",
+        "onshape.create_cylindrical_mate",
+        "onshape.create_planar_mate",
+        "onshape.create_ball_mate",
     ):
         assert isinstance(tools[name], ConfirmedOnshapeTool), name
 
@@ -457,7 +470,15 @@ async def test_write_tools_are_registered_and_gated(
     by_name = {d.name: d for d in _registry(maker, project_id, InMemorySecretStore()).list()}
 
     assert by_name["onshape.set_variable"].requires_confirmation is True
-    assert by_name["onshape.add_feature"].requires_confirmation is True
+    for name in (
+        "onshape.add_feature",
+        "onshape.create_sketch",
+        "onshape.create_slider_mate",
+        "onshape.create_cylindrical_mate",
+        "onshape.create_planar_mate",
+        "onshape.create_ball_mate",
+    ):
+        assert by_name[name].requires_confirmation is True, name
 
 
 async def test_a_read_only_grant_refuses_writes(

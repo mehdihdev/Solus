@@ -26,8 +26,8 @@ here because its face/edge ids ARE the deterministic ids a write parameter takes
 **Nothing here invents a payload.** `BTVariableParams` is fully published, so
 `set_variable` is spec-derived. Every BTM parameter subtype
 (`BTMParameterQuantity-147` and the rest) is a `btType`-only stub in Onshape's
-OpenAPI spec, so `add_feature` clones the value field carried by the LIVE
-`featurespecs` default and refuses anything it cannot derive that way. A refused
+OpenAPI spec, so payload shapes are taken from live evidence: `onshape_add_feature`
+posts only the shapes observed live and refuses anything else. A refused
 write is recoverable; a corrupted model is not.
 """
 
@@ -743,8 +743,7 @@ _VAR_NAME_RE: Final = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 _DEFAULT_VAR_TYPE: Final = "ANY"
 
 #: Keys on a BTM parameter that are metadata rather than the value. Whatever key
-#: is left after removing these IS the value field — which is how `add_feature`
-#: works without knowing that a quantity happens to carry `expression`.
+#: is left after removing these IS the value field (see `parameter_value_field`).
 _PARAM_METADATA: Final = frozenset(
     {
         "btType",
@@ -756,10 +755,6 @@ _PARAM_METADATA: Final = frozenset(
         "valueString",
     }
 )
-
-#: Values a parameter may carry. A dict or list would be a nested payload the
-#: model authored — exactly the shape that must never reach a write.
-_SCALAR: Final = (str, int, float, bool)
 
 
 def _variables_path(document_id: str, workspace_id: str, element_id: str) -> str:
@@ -958,32 +953,6 @@ def parameter_value_field(template: dict[str, Any]) -> str | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _parameter(spec: dict[str, Any], parameter_id: str, value: Any) -> dict[str, Any]:
-    template = spec.get("defaultValue")
-    if not isinstance(template, dict) or not isinstance(template.get("btType"), str):
-        raise ConnectorError(
-            "config_invalid",
-            f"parameter '{parameter_id}' has no example value in this document, so its "
-            "payload shape cannot be derived — set it in Onshape instead",
-        )
-    if "Query" in template["btType"]:
-        raise ConnectorError(
-            "config_invalid",
-            f"parameter '{parameter_id}' points at geometry. Deterministic ids are "
-            "microversion-scoped and are never tool arguments — use the reference "
-            "resolver instead",
-        )
-    field_name = parameter_value_field(template)
-    if field_name is None:
-        raise ConnectorError(
-            "config_invalid",
-            f"parameter '{parameter_id}' has an ambiguous payload shape; refusing to guess",
-        )
-    if not isinstance(value, _SCALAR):
-        raise ConnectorError("config_invalid", f"parameter '{parameter_id}' must be a single value")
-    return {**template, "parameterId": parameter_id, field_name: value}
-
-
 def _parameter_specs_by_id(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Index the complete observed spec without guessing between representations."""
     if "parameters" in spec:
@@ -1000,141 +969,6 @@ def _parameter_specs_by_id(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     ):
         raise ConnectorError("api_error", "Onshape returned malformed parameter specifications")
     return legacy
-
-
-def _feature_parameters(spec: dict[str, Any], supplied: Any) -> list[dict[str, Any]]:
-    known = _parameter_specs_by_id(spec)
-    if supplied is None:
-        return []
-    if not isinstance(supplied, dict):
-        raise ConnectorError("config_invalid", "parameters must be an object")
-    parameters: list[dict[str, Any]] = []
-    for parameter_id, value in supplied.items():
-        parameter_spec = known.get(parameter_id)
-        if not isinstance(parameter_spec, dict):
-            raise ConnectorError(
-                "config_invalid",
-                f"'{spec.get('featureType', '?')}' has no parameter '{parameter_id}'",
-            )
-        parameters.append(_parameter(parameter_spec, parameter_id, value))
-    return parameters
-
-
-def _feature_name(args: dict[str, Any]) -> str:
-    name = args.get("name")
-    if not isinstance(name, str) or not name.strip():
-        raise ConnectorError("config_invalid", "name must be a non-empty string")
-    return name[:_NAME_CAP]
-
-
-async def _add_feature(
-    connector: OnshapeConnector, client: httpx.AsyncClient, args: dict[str, Any]
-) -> dict[str, Any]:
-    document_id = validated_id(args, "document_id")
-    element_id = validated_id(args, "element_id")
-    feature_type = args.get("feature_type")
-    if not isinstance(feature_type, str) or not feature_type:
-        raise ConnectorError("config_invalid", "feature_type must be a string")
-    name = _feature_name(args)
-    workspace_id = await workspace_for(connector, client, args)
-    base = element_base_path("partstudios", document_id, workspace_id, element_id)
-
-    tree = await connector.get_json(client, f"{base}/features", what="feature tree")
-    specs = await connector.immutable_feature_specs(
-        client,
-        document_id=document_id,
-        element_id=element_id,
-        microversion_id=tree.get("sourceMicroversion", "") if isinstance(tree, dict) else "",
-        collection="partstudios",
-    )
-    spec = _feature_spec(specs, feature_type)
-    parameters = _feature_parameters(spec, args.get("parameters"))
-
-    # The envelope trio is echoed from the CURRENT tree, with skew rejected: a
-    # write built against a stale microversion must fail loudly rather than
-    # silently reattach to different geometry.
-    envelope = {
-        key: tree.get(key)
-        for key in ("serializationVersion", "sourceMicroversion", "libraryVersion")
-        if isinstance(tree, dict) and tree.get(key) is not None
-    }
-    body: dict[str, Any] = {
-        **envelope,
-        "rejectMicroversionSkew": True,
-        "feature": {
-            "btType": "BTMFeature-134",
-            "featureType": feature_type,
-            "name": name,
-            "parameters": parameters,
-        },
-    }
-    from solus_api.connectors.onshape_cut import _healthy
-    from solus_api.connectors.onshape_refs import _feature
-
-    try:
-        created = await connector.post_json(
-            client, f"{base}/features", body, what="feature creation"
-        )
-        feature = created.get("feature") if isinstance(created, dict) else None
-        identity = feature.get("featureId") if isinstance(feature, dict) else None
-        if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identity):
-            raise ValueError("Missing created feature identity")
-        observed = await connector.get_json(
-            client, f"{base}/features", what="created feature readback"
-        )
-        actual = _feature(observed, identity)
-        if (
-            actual.get("name") != name
-            or actual.get("featureType") != feature_type
-            or not _healthy(observed, actual)
-        ):
-            raise ValueError("Created feature could not be verified")
-    except Exception:
-        raise ConnectorError(
-            "mutation_unverified",
-            "Feature creation may have applied, but its identity and healthy state could not "
-            "be verified. Inspect the Part Studio before retrying.",
-        ) from None
-    return {"feature_id": identity, "name": name, "feature_type": feature_type, "verified": True}
-
-
-async def _preview_add_feature(
-    connector: OnshapeConnector, client: httpx.AsyncClient, args: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """What the new feature will be. Adding creates, so every row has no before.
-
-    The parameters are run through the same validation the write uses, so a
-    preview that renders is a write that will build — the user is never shown a
-    change that cannot happen.
-    """
-    document_id = validated_id(args, "document_id")
-    element_id = validated_id(args, "element_id")
-    feature_type = args.get("feature_type")
-    if not isinstance(feature_type, str) or not feature_type:
-        raise ConnectorError("config_invalid", "feature_type must be a string")
-    name = _feature_name(args)
-    workspace_id = await workspace_for(connector, client, args)
-    base = element_base_path("partstudios", document_id, workspace_id, element_id)
-    tree = await connector.get_json(client, f"{base}/features", what="feature tree")
-    specs = await connector.immutable_feature_specs(
-        client,
-        document_id=document_id,
-        element_id=element_id,
-        microversion_id=tree.get("sourceMicroversion", "") if isinstance(tree, dict) else "",
-        collection="partstudios",
-    )
-    spec = _feature_spec(specs, feature_type)
-    supplied = args.get("parameters")
-    _feature_parameters(spec, supplied)
-    settings = supplied if isinstance(supplied, dict) else {}
-    detail = ", ".join(f"{key}={value}" for key, value in settings.items())
-    return [
-        {
-            "label": name,
-            "before": None,
-            "after": f"new {feature_type}" + (f" ({detail})" if detail else ""),
-        }
-    ]
 
 
 WRITE_OPERATIONS: Final[tuple[OnshapeOperation, ...]] = (
@@ -1169,35 +1003,6 @@ WRITE_OPERATIONS: Final[tuple[OnshapeOperation, ...]] = (
         preview=_preview_set_variable,
         tags=("write",),
     ),
-    OnshapeOperation(
-        name="onshape.add_feature",
-        description=(
-            "Add a feature to a part studio. Valid feature types and parameter ids come "
-            "from onshape.get_feature_specs for THIS document. Parameters that point at "
-            "existing geometry are not accepted here."
-        ),
-        params=schema(
-            element=True,
-            extra={
-                "feature_type": {
-                    "type": "string",
-                    "description": "featureType from onshape.get_feature_specs.",
-                },
-                "name": {"type": "string", "description": "Name for the new feature."},
-                "parameters": {
-                    "type": "object",
-                    "description": "parameterId → value, from the feature's spec.",
-                    "additionalProperties": True,
-                },
-            },
-            required=("document_id", "element_id", "feature_type", "name"),
-        ),
-        returns={"type": "object"},
-        run=_add_feature,
-        requires_confirmation=True,
-        preview=_preview_add_feature,
-        tags=("write", "geometry"),
-    ),
 )
 
 ALL_OPERATIONS: Final[tuple[OnshapeOperation, ...]] = READ_OPERATIONS + WRITE_OPERATIONS
@@ -1209,19 +1014,23 @@ def every_operation() -> tuple[OnshapeOperation, ...]:
     Imported lazily so the dependency stays one-way: `onshape_refs` builds on
     this module's primitives, never the reverse.
     """
+    from solus_api.connectors.onshape_add_feature import ADD_FEATURE_OPERATIONS
     from solus_api.connectors.onshape_assembly_geometry import INSPECTION_OPERATIONS
     from solus_api.connectors.onshape_authoring import AUTHORING_OPERATIONS
     from solus_api.connectors.onshape_cut import CUT_OPERATIONS, NEW_BODY_OPERATIONS
     from solus_api.connectors.onshape_faces import FACE_OPERATIONS
     from solus_api.connectors.onshape_mate_repair import REPAIR_OPERATION
+    from solus_api.connectors.onshape_mate_types import MATE_TYPE_OPERATIONS
     from solus_api.connectors.onshape_mates import MATE_OPERATIONS
     from solus_api.connectors.onshape_move import MOVE_OPERATIONS
     from solus_api.connectors.onshape_refs import REFERENCE_OPERATIONS
     from solus_api.connectors.onshape_removal import REMOVAL_OPERATIONS
     from solus_api.connectors.onshape_sketch import SKETCH_OPERATIONS
+    from solus_api.connectors.onshape_sketch_general import GENERAL_SKETCH_OPERATIONS
 
     return (
         ALL_OPERATIONS
+        + ADD_FEATURE_OPERATIONS
         + INSPECTION_OPERATIONS
         + FACE_OPERATIONS
         + REFERENCE_OPERATIONS
@@ -1229,7 +1038,9 @@ def every_operation() -> tuple[OnshapeOperation, ...]:
         + CUT_OPERATIONS
         + NEW_BODY_OPERATIONS
         + SKETCH_OPERATIONS
+        + GENERAL_SKETCH_OPERATIONS
         + MATE_OPERATIONS
+        + MATE_TYPE_OPERATIONS
         + MOVE_OPERATIONS
         + (REPAIR_OPERATION,)
         + REMOVAL_OPERATIONS

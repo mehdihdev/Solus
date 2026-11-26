@@ -38,8 +38,9 @@ GUIDE_TOOL_CALLS: Final = 8
 #: 15,527 at P2-T4, which bound no hub. `tests/test_sol_turn_limits.py` re-measures it and
 #: fails when the default no longer covers the measurement or sits more than 2,000 tokens above it.
 #: SOLUSDEV-330 added `onshape.extrude_new` and `onshape.find_planar_faces`: 22,272 measured, so
-#: re-pinned 22,000 -> 23,000.
-FIXED_PROMPT_TOKENS: Final = 23_000
+#: re-pinned 22,000 -> 23,000. General authoring (add_feature references, create_sketch,
+#: move_instance, four mate types) measured 25,778, so re-pinned 23,000 -> 27,000.
+FIXED_PROMPT_TOKENS: Final = 27_000
 
 
 @dataclass(frozen=True, slots=True)

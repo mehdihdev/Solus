@@ -41,9 +41,9 @@ async def test_fixture_hole_guide_never_writes_build_parks_real_preview_then_app
     from solus_api.agent.runtime import build_dispatch
     from solus_api.agent.tools.registry import ToolRegistry
     from solus_api.agent.tools.shapes import ToolCall, ToolDescriptor
-    from solus_api.agent.tools.tool import InProcessTool
     from solus_api.connectors.contracts import Credentials
     from solus_api.connectors.onshape import ONSHAPE_API_BASE, OnshapeConnector
+    from solus_api.connectors.onshape_confirmation import ConfirmedOnshapeTool, PreviewBinding
     from solus_api.connectors.onshape_ops import operation_by_name
     from solus_api.models import Project, Team, ToolConfirmation, User
 
@@ -77,18 +77,27 @@ async def test_fixture_hole_guide_never_writes_build_parks_real_preview_then_app
         "parameters": {"diameter": "6 mm"},
     }
 
+    # The runner calls `require_matching_preview`, so this mirrors the real tool
+    # layer (onshape_tools._build_tool): the preview parks a ticket and only the
+    # approved execution of the same arguments may consume it.
+    binding = PreviewBinding()
+
     async def invoke(values: dict[str, Any]) -> dict[str, Any]:
-        async with connector.http(Credentials(token="fixture")) as client:
-            return await operation.run(connector, client, values)
+        with binding.execution(values):
+            async with connector.http(Credentials(token="fixture")) as client:
+                return await operation.run(connector, client, values)
 
     async def preview(values: dict[str, Any]) -> list[dict[str, Any]]:
         assert operation.preview is not None
+        binding.clear()
         async with connector.http(Credentials(token="fixture")) as client:
-            return await operation.preview(connector, client, values)
+            rows = await operation.preview(connector, client, values)
+        binding.remember(values, rows)
+        return rows
 
     registry = ToolRegistry()
     registry.register(
-        InProcessTool(
+        ConfirmedOnshapeTool(
             ToolDescriptor(
                 name=operation.name,
                 description=operation.description,
@@ -114,6 +123,7 @@ async def test_fixture_hole_guide_never_writes_build_parks_real_preview_then_app
         router.get(f"{ONSHAPE_API_BASE}/api/v6/partstudios/d/d1/m/mvabc/e/e1/featurespecs").respond(
             200, json=specs
         )
+        router.get(f"{ONSHAPE_API_BASE}/api/v6/parts/d/d1/w/w1/e/e1").respond(200, json=[])
         posted = router.post(base).respond(200, json=response)
 
         def tree(_request: httpx.Request) -> httpx.Response:
@@ -149,9 +159,11 @@ async def test_fixture_hole_guide_never_writes_build_parks_real_preview_then_app
             select(ToolConfirmation).where(ToolConfirmation.project_id == project.id)
         )
         assert row is not None
-        assert row.preview == [
-            {"label": "6 mm hole fixture", "before": None, "after": "new hole (diameter=6 mm)"}
-        ]
+        shown = {entry["label"]: entry["after"] for entry in row.preview}
+        assert shown["New feature"] == "6 mm hole fixture (hole)"
+        assert shown["Parameter diameter"] == "6 mm"
+        assert shown["Source microversion"] == "mvabc"
+        assert all(entry["before"] is None for entry in row.preview)
         result = await decide_confirmation(
             db, registry, row.id, approve=approve, project_id=project.id, user_id=user.id
         )

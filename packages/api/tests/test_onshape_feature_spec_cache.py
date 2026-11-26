@@ -10,7 +10,9 @@ from solus_api.connectors.contracts import ConnectorError
 from solus_api.connectors.httpcache import InMemoryCacheStore
 from solus_api.connectors.integration_cache import IntegrationCache
 from solus_api.connectors.onshape import OnshapeConnector
-from solus_api.connectors.onshape_ops import _get_feature_specs, _preview_add_feature
+from solus_api.connectors.onshape_add_feature import add_feature, preview_add_feature
+from solus_api.connectors.onshape_confirmation import PreviewBinding
+from solus_api.connectors.onshape_ops import _get_feature_specs, _parameter_specs_by_id
 
 
 @pytest.fixture(autouse=True)
@@ -144,7 +146,7 @@ async def test_an_oversized_spec_table_fails_with_a_size_diagnostic(
     assert "invalid" not in caught.value.message
 
 
-@pytest.mark.parametrize("operation", [_get_feature_specs, _preview_add_feature])
+@pytest.mark.parametrize("operation", [_get_feature_specs, preview_add_feature])
 async def test_standalone_operations_refresh_tree_but_reuse_revision_specs(operation: Any) -> None:
     subject = connector()
     paths: list[str] = []
@@ -153,7 +155,14 @@ async def test_standalone_operations_refresh_tree_but_reuse_revision_specs(opera
     async def read(client: httpx.AsyncClient, path: str, **kwargs: Any) -> Any:
         paths.append(path)
         if path.endswith("/features"):
-            return {"features": [], "sourceMicroversion": revision}
+            return {
+                "features": [],
+                "sourceMicroversion": revision,
+                "serializationVersion": "1",
+                "libraryVersion": 1,
+            }
+        if "/parts/" in path:
+            return []
         return SPECS
 
     subject.get_json = read  # type: ignore[method-assign]
@@ -230,8 +239,6 @@ async def test_partial_or_ambiguous_parameter_table_is_refused_before_cache(body
 
 
 async def test_generic_add_reads_fresh_tree_before_shared_specs_and_verifies_write() -> None:
-    from solus_api.connectors.onshape_ops import _add_feature
-
     subject = connector()
     feature = {
         "featureId": "created",
@@ -247,9 +254,12 @@ async def test_generic_add_reads_fresh_tree_before_shared_specs_and_verifies_wri
     }
     after = {**before, "features": [feature], "featureStates": {"created": {"featureStatus": "OK"}}}
     order: list[str] = []
-    trees = iter([before, after])
+    # Preview, then the approved write's own fresh observation, then the readback.
+    trees = iter([before, before, after])
 
-    async def tree_read(*args: Any, **kwargs: Any) -> Any:
+    async def tree_read(client: httpx.AsyncClient, path: str, **kwargs: Any) -> Any:
+        if "/parts/" in path:
+            return []
         order.append("tree")
         return next(trees)
 
@@ -261,16 +271,20 @@ async def test_generic_add_reads_fresh_tree_before_shared_specs_and_verifies_wri
     subject.get_json = tree_read  # type: ignore[method-assign]
     subject.immutable_feature_specs = spec_read  # type: ignore[method-assign]
     subject.post_json = AsyncMock(return_value={"feature": feature})  # type: ignore[method-assign]
+    binding = PreviewBinding()
     async with httpx.AsyncClient() as client:
-        result = await _add_feature(subject, client, ARGS)
-    assert result["verified"] is True
+        binding.remember(ARGS, await preview_add_feature(subject, client, ARGS))
+        assert order == ["tree", "specs"]
+        order.clear()
+        with binding.execution(ARGS):
+            result = await add_feature(subject, client, ARGS)
+    assert result["healthy"] is True
     assert order == ["tree", "specs", "tree"]
     subject.post_json.assert_awaited_once()
 
 
 async def test_vendor_variants_cache_without_weakening_selected_write() -> None:
     from solus_api.connectors.onshape_mates import _spec
-    from solus_api.connectors.onshape_ops import _feature_parameters
     from test_onshape_mates import specs as mate_specs
 
     # Minimal vendor-shaped replace visibility variants; no customer CAD or generated IDs.
@@ -300,7 +314,7 @@ async def test_vendor_variants_cache_without_weakening_selected_write() -> None:
     assert _spec(second, "mate")
     reader.assert_awaited_once()
     with pytest.raises(ConnectorError, match="parameter identities"):
-        _feature_parameters(second["featureSpecs"][-1], {})
+        _parameter_specs_by_id(second["featureSpecs"][-1])
 
 
 async def test_an_oversized_spec_body_is_refused_before_it_is_parsed(

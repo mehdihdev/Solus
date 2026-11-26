@@ -389,9 +389,9 @@ account isolation and complete-snapshot semantics remain unchanged.
 
 `immutable_feature_specs` uses the documented Part Studio or Assembly
 `/d/{did}/m/{revision}/e/{eid}/featurespecs` route. The caller first reads a fresh
-feature tree and supplies its validated `sourceMicroversion`. Six production sites
-use it: `_get_feature_specs`, `_preview_add_feature`, `_add_feature`, sketch
-observation, cut observation, and mate observation. Cache identity includes
+feature tree and supplies its validated `sourceMicroversion`. Production sites
+include `_get_feature_specs`, `onshape_add_feature` (its shared preview/write
+plan), sketch observation, cut observation, and mate observation. Cache identity includes
 account, document, element, revision, collection and default configuration. Error,
 partial, malformed parameter collections, invalid numeric metadata and nonfinite
 JSON values are refused before caching; the existing parameter validator remains
