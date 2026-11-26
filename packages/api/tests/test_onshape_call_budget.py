@@ -11,6 +11,7 @@ which is exactly what Onshape's ANNUAL 2,500-call/user quota counts.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -642,6 +643,15 @@ async def test_expired_payload_cache_does_not_trigger_ingestion(onshape: Any, ma
 _PART_STUDIOS = ("ps1", "ps2", "ps3")
 _ASSEMBLIES = ("as1", "as2")
 _DRAWING = "dr1"
+_DEFINITION = re.compile(r"^/api/v6/assemblies/d/[^/]+/m/[^/]+/e/(?P<eid>[^/]+)$")
+#: as1 (top) instances the sub-assembly as2 and a ps1 part; as2 instances a ps2 part.
+_INSTANCES: dict[str, list[dict[str, str]]] = {
+    "as1": [
+        {"type": "Assembly", "documentId": DID, "elementId": "as2"},
+        {"type": "Part", "documentId": DID, "elementId": "ps1", "partId": "JHD"},
+    ],
+    "as2": [{"type": "Part", "documentId": DID, "elementId": "ps2", "partId": "JHD"}],
+}
 _STEP_PADDING_BYTES = 9 * 1024 * 1024
 
 
@@ -681,6 +691,15 @@ class _Elements(FakeOnshape):
                 for e, kind in kinds.items()
             ],
         )
+
+    def _respond(self, route: str, request: Any) -> Any:
+        # SOLUSDEV-330: assemblies are keyed by what their definitions instance.
+        import httpx
+
+        element = _DEFINITION.match(request.url.path)
+        if element is None:
+            return super()._respond(route, request)
+        return httpx.Response(200, json={"rootAssembly": {"instances": _INSTANCES[element["eid"]]}})
 
     def _translation_start(self, request: Any) -> Any:
         self.exported.append(request.url.path.split("/e/")[1].split("/")[0])
@@ -752,16 +771,28 @@ async def test_editing_one_part_studio_reexports_part_studios_and_assemblies_onl
     assert _DRAWING not in fake.exported
 
 
-async def test_editing_an_assembly_reexports_assemblies_only(
+async def test_editing_a_sub_assembly_reexports_it_and_its_parents_only(
     multi: Any, maker: Any, tmp_path: Any
 ) -> None:
     fake, meter = multi
     registry, source_id, secrets = await _cold(multi, maker, tmp_path)
-    fake.edit("as1")
+    fake.edit("as2")
     await _webhook(maker, registry, source_id, secrets)
     assert sorted(fake.exported) == sorted(_ASSEMBLIES), (
         f"exports after an assembly edit: {fake.exported}"
     )
+
+
+async def test_editing_the_top_assembly_reexports_only_it(
+    multi: Any, maker: Any, tmp_path: Any
+) -> None:
+    """SOLUSDEV-330: a mate or move in one assembly leaves its sub-assemblies' and
+    the Part Studios' exports valid (each assembly is keyed by what it instances)."""
+    fake, meter = multi
+    registry, source_id, secrets = await _cold(multi, maker, tmp_path)
+    fake.edit("as1")
+    await _webhook(maker, registry, source_id, secrets)
+    assert fake.exported == ["as1"], f"exports after a top-assembly edit: {fake.exported}"
 
 
 async def test_editing_the_drawing_exports_nothing(multi: Any, maker: Any, tmp_path: Any) -> None:

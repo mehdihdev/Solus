@@ -35,7 +35,7 @@ async def _revisions(listing: list[dict[str, Any]]) -> dict[str, tuple[str, str]
     subject = _connector(listing)
     async with httpx.AsyncClient() as client:
         await subject._elements_at(client, "doc", "workspace", REV)
-    return subject._export_revisions("doc", REV)
+        return await subject._export_revisions(client, "doc", REV)
 
 
 BASE = [
@@ -136,7 +136,7 @@ async def test_a_listing_for_another_version_is_never_used_for_keys() -> None:
     subject = _connector(BASE)
     async with httpx.AsyncClient() as client:
         await subject._elements_at(client, "doc", "workspace", REV)
-    assert subject._export_revisions("doc", "otherrev") == {}
+        assert await subject._export_revisions(client, "doc", "otherrev") == {}
 
 
 def test_export_keys_live_in_a_fresh_namespace_so_document_keyed_entries_are_not_misread() -> None:
