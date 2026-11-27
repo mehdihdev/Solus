@@ -21,7 +21,13 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import dockIcon from '../../build/icon.png?asset'
-import { TRAFFIC_LIGHTS, WINDOW_CHROME_CHANNEL, applyWindowChrome } from './windowChrome'
+import {
+  WINDOW_CAPTION_COLOR_CHANNEL,
+  WINDOW_CHROME_CHANNEL,
+  applyCaptionColor,
+  applyWindowChrome,
+  titleBarOptions
+} from './windowChrome'
 import {
   FULL_MIN,
   WINDOW_SIZE_CHANNEL,
@@ -77,7 +83,7 @@ import {
 import { createSolSettings } from './solSettings'
 import { startDrive, type DriveHandle } from './drive/driveWiring'
 import { createScreenCapture, realScreenCaptureDeps, type Rect } from './capture/screenCapture'
-import { createSummonShot } from './capture/summonShot'
+import { createSummonShot, summonShotMaxLatencyMs } from './capture/summonShot'
 import { createTray, paintDot, type SolTray } from './tray'
 import {
   detectPlatformBasics,
@@ -104,11 +110,15 @@ import { realNetProxyDeps } from './extensions/netProxy'
 import { mkdirSync } from 'node:fs'
 import { arch, homedir, hostname, platform } from 'node:os'
 import { pathToFileURL } from 'node:url'
+import { guardStdio } from './stdioGuard'
 import { bootDiagnostics, resolveSentryConfig } from './diagnostics/boot'
 import { isAppRendererUrl } from './diagnostics/diagnosticsIpc'
 import { loadSentrySink } from './diagnostics/sentrySink'
 import { registerMcpRuntime } from './mcpRuntime/wiring'
 
+// SOLUSDEV-326: a closed stdout/stderr (launching terminal gone) must not turn
+// console output into an uncaught EPIPE.
+guardStdio([process.stdout, process.stderr])
 // SOLUSDEV-311: error reporting first — crash handlers are live before
 // anything below can throw (docs/architecture/desktop-error-handling.md).
 const diagnostics = bootDiagnostics({
@@ -398,7 +408,8 @@ function startSol(): void {
   // SOLUSDEV-324: the picture taken at summon, for the next turn only.
   const summonShot = createSummonShot({
     capture,
-    cursor: () => screen.getCursorScreenPoint()
+    cursor: () => screen.getCursorScreenPoint(),
+    maxLatencyMs: summonShotMaxLatencyMs(process.platform)
   })
   let hotkeyStatus: HotkeyStatus | null = null
   let lastRegionRefused = false
@@ -551,11 +562,10 @@ function createWindow(): void {
     // SOLUSDEV-323: the theme's dark ground behind the page while the window grows.
     backgroundColor: '#0A0C0F',
     autoHideMenuBar: true,
-    // SOLUSDEV-235: the renderer owns the title row (project pill), so on macOS the
-    // native bar collapses to the traffic lights, vertically centred in that 44px row.
-    ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: TRAFFIC_LIGHTS.title }
-      : {}),
+    // SOLUSDEV-235/326: the renderer owns the title row (project pill). The native
+    // bar collapses to the controls inside that 44px row: the macOS traffic lights,
+    // or the Windows caption buttons overlaid on its right end.
+    ...titleBarOptions(process.platform),
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -841,6 +851,11 @@ function registerAppInfoHandlers(): void {
   ipcMain.on(WINDOW_CHROME_CHANNEL, (event, kind: unknown) => {
     if (!isMainRendererSender(event)) return
     applyWindowChrome(BrowserWindow.fromWebContents(event.sender), kind, process.platform)
+  })
+  // SOLUSDEV-326: Windows caption glyphs follow the theme's text colour.
+  ipcMain.on(WINDOW_CAPTION_COLOR_CHANNEL, (event, color: unknown) => {
+    if (!isMainRendererSender(event)) return
+    applyCaptionColor(BrowserWindow.fromWebContents(event.sender), color, process.platform)
   })
   // SOLUSDEV-323: the screen names its size; main animates the main window to it.
   ipcMain.handle(

@@ -238,6 +238,10 @@ the circle gesture captured, so a typed question reached the model with no pixel
 - **When:** every summon of a pill that is not already on screen runs the summon capture alongside the drive
   gate, BEFORE the pill shows (so the pill never covers the subject). The wait is bounded by
   `SUMMON_CAPTURE_WAIT_MS` (400 ms); a capture landing later than `SUMMON_SHOT_MAX_LATENCY_MS` is dropped.
+  On Windows (SOLUSDEV-326) `desktopCapturer` takes ~0.5–1 s, so the pill window is excluded from
+  screen capture there (`setContentProtection`) and the budget is `WINDOWS_SUMMON_SHOT_MAX_LATENCY_MS`
+  (2 s): a late picture can no longer contain the pill. The pill is therefore also absent from the
+  user's own screenshots and recordings on Windows.
 - **What:** `ScreenCapture.captureScreen(near)` — the whole display nearest the summon point, ≤ 1920 px wide,
   JPEG q80 (re-encoded at 60 / 40 if over the API's 2.5 MiB decoded cap, else refused). Same `refuse()` gate
   as `captureRegion`: setting off → no capture ever.

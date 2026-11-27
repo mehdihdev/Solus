@@ -12,7 +12,7 @@ import logging
 import os
 import signal
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from solus_companion.channel import run_channel
 from solus_companion.config import (
@@ -97,6 +97,25 @@ def build_builtins(
     )
 
 
+_SHUTDOWN_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+def install_shutdown_handlers(
+    loop: asyncio.AbstractEventLoop, cancel: Callable[[], object]
+) -> None:
+    """Run `cancel` on the loop when SIGINT/SIGTERM arrives.
+
+    SOLUSDEV-326: Windows' asyncio loop has no add_signal_handler — it raised
+    NotImplementedError and crashed the companion at startup — so there the
+    plain signal.signal handler hands the cancel back to the loop thread-safely.
+    """
+    for sig in _SHUTDOWN_SIGNALS:
+        try:
+            loop.add_signal_handler(sig, cancel)
+        except NotImplementedError:
+            signal.signal(sig, lambda _sig, _frame: loop.call_soon_threadsafe(cancel))
+
+
 async def _amain(config: CompanionConfig) -> int:
     # S5: the built-in `machine` server — advertises nothing (and fails closed)
     # until a project workspace is linked (SOLUS_COMPANION_WORKSPACE).
@@ -120,9 +139,7 @@ async def _amain(config: CompanionConfig) -> int:
         box.drive_relay = relay
         relay.attached = True  # replies can arrive: the stdin loop is running
         side_tasks.append(asyncio.create_task(_stdin_token_loop(box)))
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, channel.cancel)
+    install_shutdown_handlers(asyncio.get_running_loop(), channel.cancel)
     try:
         state = await channel
         logger.info("channel stopped: %s", state.stop_reason)

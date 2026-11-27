@@ -67,6 +67,8 @@ interface SolusWindow {
     platform?: string
     /** SOLUSDEV-323: centre the macOS lights in the current screen's header. */
     setWindowChrome?: (kind: 'title' | 'onboarding') => void
+    /** SOLUSDEV-326: the Windows caption glyphs' colour (`#RRGGBB`). */
+    setCaptionColor?: (color: string) => void
     /** SOLUSDEV-323: compact starter ↔ full window; resolves once the resize settles. */
     setWindowSize?: (request: DesktopWindowSizeRequest) => Promise<boolean>
     extensions?: ExtensionsBridge
@@ -129,9 +131,24 @@ export async function setDesktopWindowSize(request: DesktopWindowSizeRequest): P
   await (window as SolusWindow).solus?.setWindowSize?.(request)
 }
 
-/** Ask main to centre the macOS lights in this screen's header; no-op outside Electron. */
+/** Ask main to fit the window controls to this screen's header; no-op outside Electron. */
 export function setDesktopWindowChrome(kind: 'title' | 'onboarding'): void {
   ;(window as SolusWindow).solus?.setWindowChrome?.(kind)
+}
+
+/** Recolour the Windows caption buttons to the theme; no-op elsewhere. */
+export function setDesktopCaptionColor(color: string): void {
+  ;(window as SolusWindow).solus?.setCaptionColor?.(color)
+}
+
+/** Which native window controls the renderer's header must leave room for. */
+export type WindowControlsInset = 'mac' | 'win' | 'none'
+
+export function getWindowControlsInset(): WindowControlsInset {
+  const platform = getDesktopPlatform()
+  if (platform === 'darwin') return 'mac'
+  if (platform === 'win32') return 'win'
+  return 'none'
 }
 
 export function getDesktopHostedBridge(): HostedBridge | null {

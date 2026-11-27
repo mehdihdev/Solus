@@ -12,6 +12,22 @@ import type { ScreenCapture } from './screenCapture'
  *  may already be on screen in it, and the question it was for may be gone. */
 export const SUMMON_SHOT_MAX_LATENCY_MS = SUMMON_CAPTURE_WAIT_MS + 100
 
+/** SOLUSDEV-326: Windows' desktopCapturer takes ~0.5–1 s, past the budget
+ *  above, so every picture was dropped. There the pill window is excluded from
+ *  capture (setContentProtection), so a late picture can never contain it. */
+export const WINDOWS_SUMMON_SHOT_MAX_LATENCY_MS = 2000
+
+/** True where the pill is kept out of screen captures by the OS. */
+export function hidesPillFromCapture(platform: NodeJS.Platform): boolean {
+  return platform === 'win32'
+}
+
+export function summonShotMaxLatencyMs(platform: NodeJS.Platform): number {
+  return hidesPillFromCapture(platform)
+    ? WINDOWS_SUMMON_SHOT_MAX_LATENCY_MS
+    : SUMMON_SHOT_MAX_LATENCY_MS
+}
+
 /** What the pill receives over sol:take-screen. */
 export interface SolScreenPayload {
   /** The whole display, JPEG. */
@@ -26,6 +42,8 @@ export interface SummonShotDeps {
   capture: Pick<ScreenCapture, 'captureScreen'>
   cursor(): { x: number; y: number }
   now?(): number
+  /** A capture landing later than this after its summon is dropped. */
+  maxLatencyMs?: number
 }
 
 export interface SummonShot {
@@ -40,6 +58,7 @@ export interface SummonShot {
 
 export function createSummonShot(deps: SummonShotDeps): SummonShot {
   const now = deps.now ?? Date.now
+  const maxLatencyMs = deps.maxLatencyMs ?? SUMMON_SHOT_MAX_LATENCY_MS
   let shot: SolScreenPayload | null = null
   // Only the newest refresh may land; take() and clear() bump it too.
   let generation = 0
@@ -55,7 +74,7 @@ export function createSummonShot(deps: SummonShotDeps): SummonShot {
       const result = await deps.capture.captureScreen(near ?? deps.cursor()).catch(() => null)
       if (mine !== generation || result === null || 'reason' in result) return
       const landedAt = now()
-      if (landedAt - startedAt > SUMMON_SHOT_MAX_LATENCY_MS) return
+      if (landedAt - startedAt > maxLatencyMs) return
       shot = {
         jpegBase64: result.jpeg.toString('base64'),
         width: result.width,

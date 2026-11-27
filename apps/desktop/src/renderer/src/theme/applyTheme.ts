@@ -35,5 +35,6 @@ export function applyTheme(themeId: ThemeId, accentId: AccentId, doc: Document =
     root.style.setProperty(key, value)
   }
   root.setAttribute('data-theme', themeId)
-  doc.body.style.background = vars['--bg']
+  // No inline body background: main.css paints `body` with var(--bg), and an
+  // inline style would beat the transparent windows' (SOL pill) override.
 }

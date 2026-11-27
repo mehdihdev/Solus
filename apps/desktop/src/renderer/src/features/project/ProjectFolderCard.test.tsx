@@ -569,6 +569,15 @@ describe('ProjectFolderCard — compact', () => {
     expect(screen.queryByRole('list', { name: 'Detected projects' })).toBeNull()
   })
 
+  it('lines a bare heading up with the host card body, padding it only on its own', () => {
+    linkedCard()
+    const { unmount } = render(<ProjectFolderCard projectId="p1" bare heading="ON THIS COMPUTER" />)
+    expect(screen.getByTestId('folder-heading')).toHaveStyle({ padding: '0px' })
+    unmount()
+    render(<ProjectFolderCard projectId="p1" heading="ON THIS COMPUTER" />)
+    expect(screen.getByTestId('folder-heading')).toHaveStyle({ padding: '14px 16px 0px' })
+  })
+
   it('puts Change folder and Unlink behind More', async () => {
     linkedCard()
     render(<ProjectFolderCard projectId="p1" compact />)

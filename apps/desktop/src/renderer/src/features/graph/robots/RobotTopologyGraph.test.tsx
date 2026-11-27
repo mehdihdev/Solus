@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { Entity } from '../../../lib/api/resources'
 import { readHardwareTopology } from '../../../lib/api/hardwareTopology'
@@ -237,10 +237,15 @@ it('enters either robot through one shared host identity and keeps downstream bu
       onSelect={onSelect}
     />
   )
-  // The wheel only enters a node whose children are indexed: wait for its zoom affordance.
+  // The wheel only enters a node whose children are indexed. The zoom affordance can paint
+  // before the effect that re-binds the wheel listener to the new index runs (slow CI), so
+  // keep wheeling the card until the wired level opens.
   await screen.findByRole('button', { name: 'Zoom into robot-two' })
-  fireEvent.wheel(screen.getByRole('button', { name: 'Select robot-two' }), { deltaY: -100 })
-  expect(await screen.findAllByTestId('wired-node-host')).toHaveLength(1)
+  await waitFor(() => {
+    const card = screen.queryByRole('button', { name: 'Select robot-two' })
+    if (card && !screen.queryByTestId('wired-node-host')) fireEvent.wheel(card, { deltaY: -100 })
+    expect(screen.getAllByTestId('wired-node-host')).toHaveLength(1)
+  })
   expect(wiredNode('sensor')).toBeInTheDocument()
   expect(screen.queryByTestId('wired-node-controller')).toBeNull()
   enter('host')

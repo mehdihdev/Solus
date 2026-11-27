@@ -32,8 +32,8 @@ import {
   type OnboardingStep
 } from './onboardingStore'
 import { endOnboardingReplay, isOnboardingReplay } from './onboardingReplay'
-import { getDesktopPlatform, setDesktopWindowChrome } from '../../lib/desktopBridge'
-import { MAC_TRAFFIC_LIGHT_INSET } from '../workspace/TitleBar'
+import { getWindowControlsInset, setDesktopWindowChrome } from '../../lib/desktopBridge'
+import { controlsPadding } from '../workspace/windowControls'
 import { ensureWorkspace, projectNameFor } from './provisioning'
 import { SolLines } from './SolLines'
 import { StepDots } from './StepDots'
@@ -312,9 +312,9 @@ function OnboardingHeader({
   userEmail?: string
   onSkip?: () => void
 }): React.JSX.Element {
-  // The window has no native title bar (hiddenInset): this row clears the
-  // macOS traffic lights and drags the window, like the workspace TitleBar.
-  const inset = getDesktopPlatform() === 'darwin' ? 'mac' : 'none'
+  // The window has no native title bar: this row clears the macOS traffic
+  // lights / Windows caption buttons and drags the window, like the TitleBar.
+  const inset = getWindowControlsInset()
   return (
     <header
       data-testid="ob-header"
@@ -326,8 +326,7 @@ function OnboardingHeader({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '0 32px',
-        paddingLeft: inset === 'mac' ? MAC_TRAFFIC_LIGHT_INSET : 32,
+        ...controlsPadding(inset, 32),
         borderBottom: '1px solid var(--bd)'
       }}
     >

@@ -43,13 +43,24 @@ if ! grep -qE '^VITE_SUPABASE_(URL|ANON_KEY)=..' .env 2>/dev/null; then
   echo "          (UI works, but API calls will be rejected). Set them for the real flow."
 fi
 
+# PIDs listening on TCP port $1. lsof's exit codes (1 = none found) are kept;
+# Windows Git Bash ships no lsof, so netstat stands in there (exit 0 or 2).
+port_holders() {
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -t -iTCP:"$1" -sTCP:LISTEN 2>/dev/null
+    return $?
+  fi
+  local table
+  table="$(netstat -ano -p TCP 2>/dev/null)" || return 2
+  awk -v p=":$1" '$4 == "LISTENING" && substr($2, length($2) - length(p) + 1) == p { print $5 }' <<< "$table" | sort -u
+}
+
 # Resolve only this worktree's app ports; never source executable env text.
-require lsof
 if ! APP_PORTS="$(uv run --no-sync python scripts/dev_ports.py)"; then exit 1; fi
 read -r API_PORT DESKTOP_PORT DATABASE_MODE <<< "$APP_PORTS"
 for port in "$API_PORT" "$DESKTOP_PORT"; do
   # Inspect only the configured listening sockets, never process arguments.
-  holders="$(lsof -nP -t -iTCP:"$port" -sTCP:LISTEN 2>/dev/null)"
+  holders="$(port_holders "$port")"
   result=$?
   if [ "$result" -gt 1 ]; then
     echo "[dev:all] could not inspect port $port — refusing to start."
@@ -66,7 +77,7 @@ export VITE_DEV_PORT="$DESKTOP_PORT"
 if [ "$DATABASE_MODE" = "compose" ]; then
   # An occupied dependency port is reusable only when this checkout's Compose
   # service already owns it. A foreign database is never stopped or adopted.
-  DB_HOLDERS="$(lsof -nP -t -iTCP:5432 -sTCP:LISTEN 2>/dev/null)"
+  DB_HOLDERS="$(port_holders 5432)"
   DB_SCAN_RESULT=$?
   if [ "$DB_SCAN_RESULT" -gt 1 ]; then
     echo "[dev:all] could not inspect database port 5432 — refusing to start."
@@ -121,7 +132,7 @@ if [ -z "${SOLUS_NODE_BIN:-}" ]; then
   SOLUS_NODE_BIN="$(node -p process.execPath)"
 fi
 case "$SOLUS_NODE_BIN" in
-  /*) ;;
+  /* | [A-Za-z]:[\\/]*) ;;  # POSIX, or a Windows drive path under Git Bash
   *) echo "[dev:all] SOLUS_NODE_BIN must be an absolute Node >= 22 executable."; exit 1 ;;
 esac
 if ! "$SOLUS_NODE_BIN" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; then
@@ -131,6 +142,8 @@ fi
 export SOLUS_NODE_BIN
 
 pids=()
+WINDOWS_HOST=""
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) WINDOWS_HOST=1 ;; esac
 # Kill process GROUPS, not the subshells in front of them.
 #
 # `(cd packages/api && uv run --no-sync uvicorn …) &` records the SUBSHELL's pid in $!.
@@ -157,6 +170,17 @@ cleanup() {
   [ "${#pids[@]}" -eq 0 ] && return 0
   echo
   echo "[dev:all] shutting down…"
+  # Git Bash (SOLUSDEV-326): process-group kills never reach the native Windows
+  # children (uv, python, node, electron), so the desktop and companion outlived
+  # the launch and kept talking to an API that was gone ("SOL is unreachable").
+  # Kill each service's Windows process tree by its native pid instead.
+  if [ -n "$WINDOWS_HOST" ]; then
+    for pid in "${pids[@]}"; do
+      winpid="$(cat "/proc/$pid/winpid" 2>/dev/null)" || continue
+      taskkill //T //F //PID "$winpid" >/dev/null 2>&1 || true
+    done
+    return 0
+  fi
   for pid in "${pids[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; done
   # Wait for EVERY service, not just the first: the API stops in milliseconds,
   # while Electron needs a few seconds to stop the companion (SIGTERM, 3 s

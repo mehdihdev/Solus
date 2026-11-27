@@ -5,7 +5,11 @@ import { createSolBridge } from './solBridge'
 import { createDiagnosticsBridge } from './diagnosticsBridge'
 import { createMcpRuntimeBridge } from '../main/mcpRuntime/preloadBridge'
 import { EXT_CHANNELS } from '../main/extensions/extensions.constants'
-import { WINDOW_CHROME_CHANNEL, type WindowChrome } from '../main/windowChrome'
+import {
+  WINDOW_CAPTION_COLOR_CHANNEL,
+  WINDOW_CHROME_CHANNEL,
+  type WindowChrome
+} from '../main/windowChrome'
 import { WINDOW_SIZE_CHANNEL, type WindowSizeRequest } from '../main/windowSize'
 import type {
   ExtDevLoadResult,
@@ -192,6 +196,8 @@ const solus = {
   platform: process.platform,
   // SOLUSDEV-323: centre the macOS lights in this screen's header (main validates).
   setWindowChrome: (kind: WindowChrome): void => ipcRenderer.send(WINDOW_CHROME_CHANNEL, kind),
+  // SOLUSDEV-326: the Windows caption glyphs follow the theme (main validates).
+  setCaptionColor: (color: string): void => ipcRenderer.send(WINDOW_CAPTION_COLOR_CHANNEL, color),
   // SOLUSDEV-323: compact starter ↔ full window; resolves once the resize settles.
   setWindowSize: (request: WindowSizeRequest): Promise<boolean> =>
     ipcRenderer.invoke(WINDOW_SIZE_CHANNEL, request),

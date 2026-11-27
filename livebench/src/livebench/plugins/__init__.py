@@ -51,10 +51,13 @@ def presence_provider() -> object | None:
     import shutil
     from pathlib import Path
 
-    from livebench.plugins.arduino.presence_provider import LocalPresenceProvider
-
     binary = shutil.which("arduino-cli")
     if binary is None:
+        return None
+    try:
+        from livebench.plugins.arduino.presence_provider import LocalPresenceProvider
+    except ImportError as exc:  # POSIX-only serial locking (fcntl/termios), e.g. on Windows
+        logger.info("arduino presence provider not loaded: %s", exc)
         return None
     library = Path(__file__).resolve().parents[4] / "libs/solus-telemetry/arduino"
     return LocalPresenceProvider(binary=str(Path(binary).resolve()), library=library)

@@ -373,7 +373,15 @@ describe('Onboarding header — window chrome', () => {
     expect(setWindowChrome).toHaveBeenLastCalledWith('title')
   })
 
-  it('keeps the plain inset off macOS', async () => {
+  it('leaves room on the right for the Windows caption buttons', async () => {
+    w.solus = { platform: 'win32' }
+    await renderOnboarding()
+    const header = screen.getByTestId('ob-header')
+    expect(header).toHaveAttribute('data-inset', 'win')
+    expect(header).toHaveStyle({ paddingLeft: '32px', paddingRight: '152px' })
+  })
+
+  it('keeps the plain inset outside Electron', async () => {
     await renderOnboarding()
     expect(screen.getByTestId('ob-header')).toHaveAttribute('data-inset', 'none')
   })

@@ -45,12 +45,10 @@ describe('applyTheme', () => {
     expect(document.documentElement.hasAttribute('data-density')).toBe(false)
   })
 
-  it('sets the body background, varying per theme', () => {
+  it('leaves the body background to the stylesheet, so transparent windows stay transparent', () => {
     applyTheme('solarized', 'violet')
-    const solarizedBg = document.body.style.background
-    expect(solarizedBg).not.toBe('')
-    applyTheme('light', 'amber')
-    expect(document.body.style.background).not.toBe(solarizedBg)
+    expect(document.body.style.background).toBe('')
+    expect(document.documentElement.style.getPropertyValue('--bg')).toBe(SOLUS_THEMES.solarized.bg)
   })
 })
 

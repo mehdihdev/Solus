@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Mono } from '../../components/ui/Mono'
+import { getWindowControlsInset } from '../../lib/desktopBridge'
 import { useAuthStore } from '../../store/authStore'
 import { OnboardingOrb, type OrbState } from '../onboarding/OnboardingOrb'
 import { requestWindowSize, sizeForPath } from './starterWindow'
@@ -69,8 +70,8 @@ export function AuthShell(): React.JSX.Element {
         overflow: 'hidden'
       }}
     >
-      {/* The window has no native title bar: this row holds the macOS lights and drags it. */}
-      <header className="app-drag auth-shell-header">
+      {/* The window has no native title bar: this row holds the window controls and drags it. */}
+      <header className="app-drag auth-shell-header" data-inset={getWindowControlsInset()}>
         <Mono size={9}>{APP_VERSION}</Mono>
       </header>
       <main className="auth-shell-main">

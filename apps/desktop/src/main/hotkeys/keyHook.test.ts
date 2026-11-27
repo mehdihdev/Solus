@@ -11,10 +11,18 @@ function fakeUiohook(opts: { startThrows?: boolean } = {}): {
   emit(event: 'keydown' | 'keyup', keycode: number): void
   stop: ReturnType<typeof vi.fn>
 } {
-  const listeners = new Map<string, (e: { keycode: number }) => void>()
+  // Like the real module: ONE shared EventEmitter that keeps every listener.
+  type Listener = (e: { keycode: number }) => void
+  const listeners = new Map<string, Listener[]>()
   const stop = vi.fn()
   const uIOhook = {
-    on: (event: string, cb: (e: { keycode: number }) => void) => void listeners.set(event, cb),
+    on: (event: string, cb: Listener) =>
+      void listeners.set(event, [...(listeners.get(event) ?? []), cb]),
+    removeListener: (event: string, cb: Listener) =>
+      void listeners.set(
+        event,
+        (listeners.get(event) ?? []).filter((l) => l !== cb)
+      ),
     start: () => {
       if (opts.startThrows) throw new Error('X11 record extension missing')
     },
@@ -22,7 +30,9 @@ function fakeUiohook(opts: { startThrows?: boolean } = {}): {
   }
   return {
     mod: { uIOhook, UiohookKey: { Ctrl: CTRL, CtrlRight: CTRL_RIGHT } },
-    emit: (event, keycode) => listeners.get(event)?.({ keycode }),
+    emit: (event, keycode) => {
+      for (const l of listeners.get(event) ?? []) l({ keycode })
+    },
     stop
   }
 }
@@ -57,6 +67,23 @@ function registerKeyHookEventsAndFailuresTests(): void {
     expect(other).toHaveBeenCalledTimes(1)
     hook!.stop()
     expect(fake.stop).toHaveBeenCalledTimes(1)
+  })
+
+  // SOLUSDEV-326: wake/unlock and the hotkeys setting restart the hook on the
+  // same module. Listeners left behind by a stopped hook fired the old summon
+  // too, so one double-Ctrl hid the pill and summoned it again.
+  it('a stopped hook leaves no listener behind, so a restart reports each key once', () => {
+    const fake = fakeUiohook()
+    const first = loadKeyHook(X11_X64, { require: () => fake.mod }).hook!
+    const staleDown = vi.fn()
+    first.onCtrlDown(staleDown)
+    first.stop()
+    const second = loadKeyHook(X11_X64, { require: () => fake.mod }).hook!
+    const down = vi.fn()
+    second.onCtrlDown(down)
+    fake.emit('keydown', CTRL)
+    expect(staleDown).not.toHaveBeenCalled()
+    expect(down).toHaveBeenCalledTimes(1)
   })
 
   it('a require that throws → null + a message without paths', () => {

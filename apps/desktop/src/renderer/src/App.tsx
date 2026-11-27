@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
 import { HashRouter } from 'react-router-dom'
 import { AppRoutes } from './routes/AppRoutes'
-import { applyTheme } from './theme/applyTheme'
+import { applyTheme, buildThemeVars } from './theme/applyTheme'
+import { setDesktopCaptionColor } from './lib/desktopBridge'
 import { useSettingsStore } from './store/settingsStore'
 import { useAuthStore } from './store/authStore'
 import { appErrorReporter, errorConsent } from './lib/errors/appErrorReporter'
@@ -17,6 +18,8 @@ function App(): React.JSX.Element {
   // Re-skin whenever theme settings change (ADR-008 / prototype theme.js).
   useEffect(() => {
     applyTheme(theme, accent)
+    // SOLUSDEV-326: the Windows caption buttons take the theme's text colour.
+    setDesktopCaptionColor(buildThemeVars(theme, accent)['--tx'])
   }, [theme, accent])
 
   // Resolve the Supabase session (or dev bypass) on launch; detach the auth

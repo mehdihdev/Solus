@@ -71,7 +71,7 @@ function ProjectFolderCardContent({
 
   return (
     <FolderShell bare={bare}>
-      <FolderHeading heading={heading} />
+      <FolderHeading heading={heading} bare={bare} />
       {!bridge ? (
         <NoBridgeNote inset={inset} />
       ) : link ? (
@@ -116,10 +116,17 @@ function ProjectFolderCardContent({
   )
 }
 
-function FolderHeading({ heading }: { heading?: string }): React.JSX.Element | null {
+/** Bare: the host card already pads, so the label lines up with the body (and SOURCES). */
+function FolderHeading({
+  heading,
+  bare
+}: {
+  heading?: string
+  bare?: boolean
+}): React.JSX.Element | null {
   if (!heading) return null
   return (
-    <div style={{ padding: '14px 16px 0' }}>
+    <div data-testid="folder-heading" style={{ padding: bare ? 0 : '14px 16px 0' }}>
       <Mono size={9.5} color="var(--mut)" style={{ letterSpacing: '0.08em' }}>
         {heading}
       </Mono>

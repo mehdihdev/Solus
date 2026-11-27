@@ -3,7 +3,13 @@
 // and then discards it." refresh() runs at summon (before the pill shows);
 // take() hands it to exactly one turn; nothing outlives that or the setting.
 import { describe, expect, it, vi } from 'vitest'
-import { createSummonShot, SUMMON_SHOT_MAX_LATENCY_MS } from './summonShot'
+import {
+  createSummonShot,
+  hidesPillFromCapture,
+  SUMMON_SHOT_MAX_LATENCY_MS,
+  summonShotMaxLatencyMs,
+  WINDOWS_SUMMON_SHOT_MAX_LATENCY_MS
+} from './summonShot'
 import type { CaptureUnavailable, ScreenShot } from './screenCapture'
 
 vi.mock('electron', () => ({}))
@@ -113,6 +119,22 @@ describe('createSummonShot', () => {
     expect(shot.take()).toBeNull()
   })
 
+  it('a longer latency budget lets a slower capturer land (Windows)', async () => {
+    let t = 0
+    const captureScreen = vi.fn(async () => {
+      t += 945 // measured on Windows (SOLUSDEV-326)
+      return SHOT
+    })
+    const shot = createSummonShot({
+      capture: { captureScreen },
+      cursor: () => ({ x: 0, y: 0 }),
+      now: () => t,
+      maxLatencyMs: summonShotMaxLatencyMs('win32')
+    })
+    await shot.refresh()
+    expect(shot.take()?.width).toBe(1920)
+  })
+
   it('a capture landing after a take() never rides a later question', async () => {
     let resolve: (r: ScreenShot) => void = () => undefined
     const captureScreen = vi.fn(
@@ -136,5 +158,23 @@ describe('createSummonShot', () => {
     const shot = createSummonShot({ capture: { captureScreen }, cursor: () => ({ x: 0, y: 0 }) })
     await expect(shot.refresh()).resolves.toBeUndefined()
     expect(shot.take()).toBeNull()
+  })
+})
+
+// SOLUSDEV-326: Windows' desktopCapturer takes 540–945 ms, so every picture
+// landed past the 500 ms budget and SOL never saw the screen. There the pill
+// is excluded from capture instead, so a late picture can never contain it.
+describe('per-platform summon picture budget', () => {
+  it('Windows hides the pill from captures and allows a slower capturer', () => {
+    expect(hidesPillFromCapture('win32')).toBe(true)
+    expect(summonShotMaxLatencyMs('win32')).toBe(WINDOWS_SUMMON_SHOT_MAX_LATENCY_MS)
+    expect(WINDOWS_SUMMON_SHOT_MAX_LATENCY_MS).toBeGreaterThan(945)
+  })
+
+  it('elsewhere the pill stays capturable and the tight budget keeps it out of the picture', () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      expect(hidesPillFromCapture(platform)).toBe(false)
+      expect(summonShotMaxLatencyMs(platform)).toBe(SUMMON_SHOT_MAX_LATENCY_MS)
+    }
   })
 })

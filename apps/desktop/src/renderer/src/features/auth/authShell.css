@@ -19,6 +19,10 @@
   justify-content: flex-end;
   padding: 0 16px;
 }
+/* SOLUSDEV-326: Windows overlays its caption buttons on this row's right end. */
+.auth-shell-header[data-inset='win'] {
+  padding-right: 152px;
+}
 
 .auth-shell-main {
   flex: 1;

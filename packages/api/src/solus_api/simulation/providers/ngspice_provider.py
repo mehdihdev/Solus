@@ -44,7 +44,6 @@ import contextlib
 import logging
 import os
 import re
-import resource
 import stat
 import subprocess
 import tempfile
@@ -294,7 +293,10 @@ def limit_child() -> None:
     """Runs in the child (between fork and exec for the simulator, first of all for the trajectory
     child): the tessellation child's CPU and memory caps, a cap on every file it writes, stdout and
     stderr included, and no core: a child killed at a cap (SIGXCPU, SIGXFSZ) would dump one
-    (review Minor 3)."""
+    (review Minor 3). `resource` is POSIX-only, so it is imported here, not at module load, and the
+    API can still start on Windows."""
+    import resource
+
     _apply_resource_limits()
     for kind, value in ((resource.RLIMIT_FSIZE, MAX_OUTPUT_BYTES), (resource.RLIMIT_CORE, 0)):
         with contextlib.suppress(ValueError, OSError):

@@ -23,7 +23,7 @@ import type { ActiveWindowInfo } from '../capture/activeWindow'
 import { SOL_PILL_INITIAL_HEIGHT, SOL_PILL_WIDTH, type Point, type Rect } from './pillGeometry'
 import { createPillPlacement } from './pillPlacement'
 import type { SolFrontApp } from '../drive/frontAppShape'
-import type { SolScreenPayload } from '../capture/summonShot'
+import { hidesPillFromCapture, type SolScreenPayload } from '../capture/summonShot'
 
 export type { Point, Rect } from './pillGeometry'
 
@@ -522,6 +522,9 @@ export function createSolBrowserWindow(bounds: Rect, ipc: WireIpc, icon?: string
   })
   // SOLUSDEV-319: summoned over whatever is in front, full-screen tools included.
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  // SOLUSDEV-326: Windows' slow capturer can finish after the pill shows, so
+  // the pill is kept out of every screen capture there (summonShot budget).
+  if (hidesPillFromCapture(process.platform)) win.setContentProtection(true)
   win.on('ready-to-show', () => win.show())
   attachOrbOverlayWire(win, ipc)
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {

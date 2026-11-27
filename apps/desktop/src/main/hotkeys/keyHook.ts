@@ -31,6 +31,7 @@ interface KeyEvent {
 interface UiohookModule {
   uIOhook: {
     on(event: 'keydown' | 'keyup', cb: (e: KeyEvent) => void): unknown
+    removeListener(event: 'keydown' | 'keyup', cb: (e: KeyEvent) => void): unknown
     start(): void
     stop(): void
   }
@@ -47,6 +48,7 @@ function isUiohookModule(m: unknown): m is UiohookModule {
   const mod = m as Partial<UiohookModule> | null
   return (
     typeof mod?.uIOhook?.on === 'function' &&
+    typeof mod.uIOhook.removeListener === 'function' &&
     typeof mod.uIOhook.start === 'function' &&
     typeof mod.uIOhook.stop === 'function' &&
     typeof mod.UiohookKey?.Ctrl === 'number' &&
@@ -74,23 +76,30 @@ function wire(mod: UiohookModule): KeyHook {
   const isCtrl = (k: number): boolean => k === Ctrl || k === CtrlRight
   const cbs = { down: () => {}, up: () => {}, other: () => {} }
   let ctrlHeld = false // X11 autorepeats keydown while held: dedupe to one edge
-  mod.uIOhook.on('keydown', (e) => {
+  const onKeyDown = (e: KeyEvent): void => {
     if (isCtrl(e.keycode)) {
       if (ctrlHeld) return
       ctrlHeld = true
       cbs.down()
     } else if (ctrlHeld) cbs.other()
-  })
-  mod.uIOhook.on('keyup', (e) => {
+  }
+  const onKeyUp = (e: KeyEvent): void => {
     if (!isCtrl(e.keycode) || !ctrlHeld) return
     ctrlHeld = false
     cbs.up()
-  })
+  }
+  mod.uIOhook.on('keydown', onKeyDown)
+  mod.uIOhook.on('keyup', onKeyUp)
   return {
     onCtrlDown: (cb) => (cbs.down = cb),
     onCtrlUp: (cb) => (cbs.up = cb),
     onOtherKeyDown: (cb) => (cbs.other = cb),
     stop: () => {
+      // SOLUSDEV-326: uIOhook is one shared emitter across restarts (wake,
+      // unlock, the hotkeys setting). Listeners left on it kept firing the
+      // stopped hook's summon, so one double-Ctrl hid and re-summoned the pill.
+      mod.uIOhook.removeListener('keydown', onKeyDown)
+      mod.uIOhook.removeListener('keyup', onKeyUp)
       try {
         mod.uIOhook.stop()
       } catch {
