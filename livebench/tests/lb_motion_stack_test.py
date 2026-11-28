@@ -38,7 +38,7 @@ from livebench.hardware.driver import DriverRegistry
 from livebench.hardware.motion import MotionPorts
 from livebench.hardware.serial_owner import Claimant, SerialOwner, claiming
 from livebench.hardware.usb_serial import register_usb_serial
-from livebench.plugins.feetech import feetech_driver
+from livebench.plugins.feetech import feetech_driver, feetech_motion
 from livebench.plugins.feetech.feetech_driver import FeetechPacketSource, FeetechStsDriver
 from livebench.recognition.active import GAP_S, TICK_S
 from servo_bus_sim import ServoBusSim, SimServo
@@ -177,6 +177,8 @@ class MotionRig:
         monkeypatch.setattr(motion_seam, "MOTION_PORTS", self.ports)
         if self.virtual:
             monkeypatch.setattr(feetech_driver, "time", SimpleNamespace(monotonic=self.clock.now))
+            # the hold judges a sweep's age (SOLUSDEV-330 P12): on the same virtual clock
+            monkeypatch.setattr(feetech_motion, "time", SimpleNamespace(monotonic=self.clock.now))
             monkeypatch.setattr(motion_runner, "_MonotonicClock", lambda: self.clock)
             self.clock.step = self._advance
         drivers = DriverRegistry()
@@ -486,7 +488,8 @@ async def test_a_servo_that_goes_silent_is_a_stream_gap_and_the_others_still_hol
     assert handle.outcome.reason == "stream_gap"
     assert handle.outcome.held_verified is False  # the silent servo could not be verified
     rig.assert_holding(0)  # the one that answers is held where it is
-    assert rig.source.motion_ops.hold_used_sweep is True  # the fallback is flagged
+    # flagged only when a sweep value was used (SOLUSDEV-330 P12): the silent servo has none
+    assert rig.source.motion_ops.hold_used_sweep is False
 
 
 async def test_a_servo_lost_between_two_sweeps_fails_its_goal_read_back_as_uncertain(

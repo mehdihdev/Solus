@@ -179,6 +179,11 @@ async def test_confirm_returns_while_open_is_blocked(
         ).json()["data"]
         assert robot["properties"]["connection"]["status"] == "connected"
         assert robot["properties"]["connection"]["session_id"] is not None
+        # SOLUSDEV-330 P1: the session says which boards it opened, so a bench start attaches
+        held = app.state.bench_sessions._find(
+            uuid.UUID(project), uuid.UUID(robot["properties"]["connection"]["session_id"])
+        )
+        assert held.device_refs == frozenset({DEVICE_REF})
     finally:
         release.set()
         await coordinator.aclose()

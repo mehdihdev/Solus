@@ -1089,6 +1089,137 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/projects/{project_id}/entities/{entity_id}/sync': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Node Sync
+     * @description The node's Sync section; zero connector calls.
+     */
+    get: operations['read_node_sync_api_v1_projects__project_id__entities__entity_id__sync_get']
+    put?: never
+    /**
+     * Sync Node
+     * @description Queue the node's unit (`unit`) or its whole source (`source`) through the one enqueue:
+     *     403 `not_connection_owner` for another person's connection, 409 `not_connected`,
+     *     `sync_in_progress` or `quota_exhausted`.
+     */
+    post: operations['sync_node_api_v1_projects__project_id__entities__entity_id__sync_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/sources/sync-marks': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Sync Marks
+     * @description The project's marked units (never a `nothing` one) and the live entities in them the
+     *     caller may see: the canvas badges. Zero connector calls.
+     */
+    get: operations['read_sync_marks_api_v1_projects__project_id__sources_sync_marks_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/sources/{source_id}/sync-units/{unit}/policy': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    /**
+     * Set Unit Policy
+     * @description Set one unit's policy: `tell_me` and `nothing` spend nothing (any MEMBER); `automatic`
+     *     on a metered source only for a person `may_spend` allows. A revision view sets nothing.
+     */
+    put: operations['set_unit_policy_api_v1_projects__project_id__sources__source_id__sync_units__unit__policy_put']
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/entities/{entity_id}/sync/review': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Review Node Sync
+     * @description Start a staged sync of the node's unit, in this process (it spends the calls once):
+     *     403 `not_connection_owner`; 409 `not_connected`, `review_in_flight`, `sync_in_progress`,
+     *     `quota_exhausted`; 429 `review_queue_full`. Kept staged results are purged first.
+     */
+    post: operations['review_node_sync_api_v1_projects__project_id__entities__entity_id__sync_review_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/sync-reviews/{review_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Node Review
+     * @description The caller's own review; 404 for another person's and an unknown id alike.
+     */
+    get: operations['read_node_review_api_v1_projects__project_id__sync_reviews__review_id__get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/sync-reviews/{review_id}/apply': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Apply Node Review
+     * @description Apply the caller's ready review as a job of kind sync, with no connector call: 409
+     *     `review_stale`, `review_expired`, `review_not_ready`, `sync_in_progress`.
+     */
+    post: operations['apply_node_review_api_v1_projects__project_id__sync_reviews__review_id__apply_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/projects/{project_id}/sources': {
     parameters: {
       query?: never
@@ -3033,7 +3164,12 @@ export interface paths {
     /** List Sessions */
     get: operations['list_sessions_api_v1_projects__project_id__bench_sessions_get']
     put?: never
-    /** Start Session */
+    /**
+     * Start Session
+     * @description 201 for a new session, 200 when the start attached to one of the caller's own
+     *     (docs/api/bench-sessions.md §2 and §4). A board that would restart is refused with
+     *     `409 restart_required` unless the body sends `allow_restart` (§5).
+     */
     post: operations['start_session_api_v1_projects__project_id__bench_sessions_post']
     delete?: never
     options?: never
@@ -3097,6 +3233,48 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/v1/projects/{project_id}/bench/sessions/{session_id}/checks': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Session Checks
+     * @description `{data: SessionChecks}`: the stored checks without the parts hidden from the caller;
+     *     empty `parts` before the session's first assessment.
+     */
+    get: operations['read_session_checks_api_v1_projects__project_id__bench_sessions__session_id__checks_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/part-views': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Part Views
+     * @description Every hardware part the caller can see; with `root_id` (repeatable, at most 16; more is
+     *     422), the rows whose `entity_id` or `root_id` is one of them.
+     */
+    get: operations['read_part_views_api_v1_projects__project_id__bench_part_views_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/v1/projects/{project_id}/bench/runs': {
     parameters: {
       query?: never
@@ -3104,7 +3282,11 @@ export interface paths {
       path?: never
       cookie?: never
     }
-    /** List Runs */
+    /**
+     * List Runs
+     * @description One page of the runs the caller may see, newest first. `subject` (SOLUSDEV-330 P1) keeps
+     *     the runs whose root or recorded parts include that id.
+     */
     get: operations['list_runs_api_v1_projects__project_id__bench_runs_get']
     put?: never
     /** Start Run */
@@ -3194,9 +3376,10 @@ export interface paths {
     put?: never
     /**
      * Mark Baseline
-     * @description Make the run the baseline its robot's learned envelope bounds are read from. One per
-     *     robot: the robot's previous baseline is unmarked in the same commit. A run still running is
-     *     refused, since its next checkpoint rewrites the whole record and the mark with it.
+     * @description Make the run the baseline of its subject (SOLUSDEV-330 P1): its measured bands are
+     *     written onto its parts and it is marked, the previous baseline of the same subject unmarked
+     *     in the same commit. A run a capture still holds is refused, since its next checkpoint
+     *     rewrites the whole record and the mark with it; a lost run is closed first (`_close_lost`).
      */
     post: operations['mark_baseline_api_v1_projects__project_id__bench_runs__run_id__baseline_post']
     delete?: never
@@ -3217,8 +3400,9 @@ export interface paths {
     /**
      * Pin Run
      * @description Keep the run (SOLUSDEV-322 P5-T4): `attrs.pinned` is what sim-run retention reads to
-     *     leave a run alone. Idempotent; a run still running is refused as for `baseline`, since its
-     *     next checkpoint rewrites the whole record and the mark with it.
+     *     leave a run alone. Idempotent; a run a capture still holds is refused, since its next
+     *     checkpoint rewrites the whole record and the mark with it. A lost run (no capture holds it,
+     *     `interrupted` in the detail) is closed first (`_close_lost`), then pinned.
      */
     post: operations['pin_run_api_v1_projects__project_id__bench_runs__run_id__pin_post']
     delete?: never
@@ -3255,9 +3439,260 @@ export interface paths {
     put?: never
     /**
      * Narrate Run
-     * @description Optional cheap-tier prose uses the authenticated user's metered gateway.
+     * @description Write the session up again as the caller (P4 spec 1.10, "Regenerate"), metered on them:
+     *     the recorder's write-up replaces the stored one, a teammate's is answered and never stored.
+     *     A failed call answers the fixed lines and stores nothing. A lost run (its record `running`,
+     *     no capture holding it, `interrupted` in the detail) is closed first as a Stop closes it, then
+     *     written up as a stopped session. 409 `not_a_session` for a run that is not a recorded live
+     *     session, 409 `run_active` for a run a capture holds, 409 `write_up_busy` while the caller
+     *     already has one in flight for the run.
      */
     post: operations['narrate_run_api_v1_projects__project_id__bench_runs__run_id__narrate_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/recordings': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Upload Recording
+     * @description 1.5: one recording file, the raw body, checked in order; 202 with the queued job.
+     */
+    post: operations['upload_recording_api_v1_projects__project_id__bench_recordings_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/recordings/{import_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Import Job
+     * @description 1.5: the job, for its uploader in its project only; 404 alike for anyone else.
+     */
+    get: operations['read_import_job_api_v1_projects__project_id__bench_recordings__import_id__get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/topics': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Run Recording Topics
+     * @description A converted recording's channels as the caller may read them.
+     */
+    get: operations['run_recording_topics_api_v1_projects__project_id__bench_runs__run_id__topics_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/sessions/{session_id}/looks': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    /**
+     * Set Session Looks
+     * @description `{data: SessionLooksOut}`: the session's looks with the cadence set.
+     */
+    put: operations['set_session_looks_api_v1_projects__project_id__bench_sessions__session_id__looks_put']
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/looks/{finding_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Get Look Note
+     * @description `{data: LookNoteOut}`: what the look saw, under the caller's view.
+     */
+    get: operations['get_look_note_api_v1_projects__project_id__bench_looks__finding_id__get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/looks/{finding_id}/stills/{artifact_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Get Look Still
+     * @description One still the look kept: the stored JPEG bytes, never cached, never sniffed.
+     */
+    get: operations['get_look_still_api_v1_projects__project_id__bench_looks__finding_id__stills__artifact_id__get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/window': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Run Window
+     * @description A window of the asked parts' signals, read where the run keeps them (the overview, the
+     *     full-rate segments or the sample); a part the visible manifest lacks has no series.
+     */
+    get: operations['run_window_api_v1_projects__project_id__bench_runs__run_id__window_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/recording': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Export Recording
+     * @description The run's full-rate recording for the caller: one MCAP of the visible devices' messages
+     *     of every visible segment, written into a temporary file, then streamed.
+     */
+    get: operations['export_recording_api_v1_projects__project_id__bench_runs__run_id__recording_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/manifest': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Download Manifest
+     * @description The run's session file as the caller may read it: the visible manifest's bytes.
+     */
+    get: operations['download_manifest_api_v1_projects__project_id__bench_runs__run_id__manifest_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/sensors/{artifact_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Run Sensor File
+     * @description One sensor file of the run when the visible manifest lists it, read in the system view
+     *     (the generic routes refuse a run's sensor files). Never a segment: no row with a `segment`
+     *     is served whole, camera or lidar (P6 spec 1.15); a camera's is read through the frames route
+     *     only, a lidar's through the scans route only.
+     */
+    get: operations['run_sensor_file_api_v1_projects__project_id__bench_runs__run_id__sensors__artifact_id__get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/sensors/{artifact_id}/frames': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Run Sensor Frames
+     * @description One camera segment's units for the caller: one key unit, or a span of at most 120 s.
+     */
+    get: operations['run_sensor_frames_api_v1_projects__project_id__bench_runs__run_id__sensors__artifact_id__frames_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/sensors/{artifact_id}/scans': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Run Sensor Scans
+     * @description One lidar segment's scans for the caller: one scan, or a span of at most 30 s.
+     */
+    get: operations['run_sensor_scans_api_v1_projects__project_id__bench_runs__run_id__sensors__artifact_id__scans_get']
+    put?: never
+    post?: never
     delete?: never
     options?: never
     head?: never
@@ -3377,6 +3812,209 @@ export interface paths {
     /** Cad Import Status */
     get: operations['cad_import_status_api_v1_projects__project_id__bench_scene_cad_imports__import_id__get']
     put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/sessions/{session_id}/robot-recordings': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * List Robot Recordings
+     * @description R1: the recordings the session's robot computers still hold, the caller's named.
+     */
+    get: operations['list_robot_recordings_api_v1_projects__project_id__bench_sessions__session_id__robot_recordings_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/robot-recording/pull': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Pull Robot Recording
+     * @description R2: pull the run's robot copy now (the gate, one pull a person, the rate: `pull_now`).
+     */
+    post: operations['pull_robot_recording_api_v1_projects__project_id__bench_runs__run_id__robot_recording_pull_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/robot-recording/cancel': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Cancel Robot Pull
+     * @description R3: stop the run's pull; the robot keeps the rest, the laptop its parts for a Pull.
+     */
+    post: operations['cancel_robot_pull_api_v1_projects__project_id__bench_runs__run_id__robot_recording_cancel_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/robot-recording': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post?: never
+    /**
+     * Delete Robot Recording
+     * @description R4: delete the run's copy on its robot computer, on the person's request only.
+     */
+    delete: operations['delete_robot_recording_api_v1_projects__project_id__bench_runs__run_id__robot_recording_delete']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/simulation': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /** Read Bench Simulation */
+    get: operations['read_bench_simulation_api_v1_projects__project_id__bench_simulation_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/twin': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Twin
+     * @description The twin of the `root` ids (CAD nodes, robots) and the bench's `part` ids.
+     */
+    get: operations['read_twin_api_v1_projects__project_id__bench_twin_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/twin/meshes': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Ask Twin Meshes
+     * @description Rows for the visible leaves named (queued, ready or refused), dispatched after the
+     *     commit; 429 past the team's queued cap or when this process's runner is full.
+     */
+    post: operations['ask_twin_meshes_api_v1_projects__project_id__bench_twin_meshes_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/twin/meshes/{mesh_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Twin Mesh
+     * @description The mesh JSON bytes for `node`: on the live twin (its revision), or with `run` on that
+     *     run's pinned twin (the mesh its pin names for a body the caller keeps).
+     */
+    get: operations['read_twin_mesh_api_v1_projects__project_id__bench_twin_meshes__mesh_id__get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/cad-nodes': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Cad Nodes
+     * @description The add menu's CAD rows whose name contains `q`.
+     */
+    get: operations['read_cad_nodes_api_v1_projects__project_id__bench_cad_nodes_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/v1/projects/{project_id}/bench/runs/{run_id}/twin': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * Read Run Twin
+     * @description The run's pinned twin as the caller may read it (spec 1.14).
+     */
+    get: operations['read_run_twin_api_v1_projects__project_id__bench_runs__run_id__twin_get']
+    /**
+     * Pin Run Twin
+     * @description Pin the twin of these roots and parts to the caller's own running run (spec 1.14).
+     */
+    put: operations['pin_run_twin_api_v1_projects__project_id__bench_runs__run_id__twin_put']
     post?: never
     delete?: never
     options?: never
@@ -4424,6 +5062,30 @@ export interface components {
        */
       tokens: number
     }
+    /**
+     * BenchNotice
+     * @description `MessageCreate.notice`, the Live Bench's kind: something was put on the bench, a finding
+     *     was raised there, a recording stopped, or a recorded session was opened. `ref` is the id of
+     *     the part, robot, CAD node, finding or run it is about. The server checks the caller can see
+     *     it and writes the turn text itself (authored by Solus).
+     */
+    BenchNotice: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'bench'
+      /**
+       * Event
+       * @enum {string}
+       */
+      event: 'added' | 'finding' | 'stopped' | 'opened'
+      /**
+       * Ref
+       * Format: uuid
+       */
+      ref: string
+    }
     /** BenchSessionIn */
     BenchSessionIn: {
       /**
@@ -4440,6 +5102,42 @@ export interface components {
         | components['schemas']['RobotRealConfig']
         | components['schemas']['HardwareRealConfig']
         | components['schemas']['ReplayRealConfig']
+        | components['schemas']['PartsRealConfig']
+        | components['schemas']['LocalMediaRealConfig']
+      /**
+       * Allow Restart
+       * @default false
+       */
+      allow_restart: boolean
+    }
+    /** BenchSimulationEnvelope */
+    BenchSimulationEnvelope: {
+      data: components['schemas']['BenchSimulationOut']
+    }
+    /** BenchSimulationOut */
+    BenchSimulationOut: {
+      /** Runner */
+      runner: boolean
+      /**
+       * Companion
+       * @enum {string}
+       */
+      companion: 'connected' | 'not_connected' | 'timed_out'
+      /** Simulators */
+      simulators: components['schemas']['SimulatorRow'][]
+      /** Scenes */
+      scenes: components['schemas']['SceneRow'][]
+      /** Scenes More */
+      scenes_more: number
+      /** Files */
+      files: components['schemas']['SceneFileRow'][]
+      /** Files More */
+      files_more: number
+      /** Files Dropped */
+      files_dropped: number
+      /** Roots */
+      roots: number | null
+      owned_world: components['schemas']['OwnedWorld'] | null
     }
     /** BoardHead */
     BoardHead: {
@@ -4576,6 +5274,56 @@ export interface components {
       source_entity_id: string
       /** Expected Revision */
       expected_revision: string
+    }
+    /** CadLinkOut */
+    CadLinkOut: {
+      /**
+       * State
+       * @enum {string}
+       */
+      state: 'live' | 'broken'
+      /**
+       * Cad Node Id
+       * Format: uuid
+       */
+      cad_node_id: string
+      /** Name */
+      name: string
+      /** Reason */
+      reason?: ('removed_from_cad' | 'link_retracted') | null
+      /** Broken At */
+      broken_at?: string | null
+    }
+    /** CadNodeRow */
+    CadNodeRow: {
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Name */
+      name: string
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: 'assembly' | 'part'
+      /** Source Name */
+      source_name: string
+    }
+    /** CadNodesEnvelope */
+    CadNodesEnvelope: {
+      data: components['schemas']['CadNodesOut']
+    }
+    /** CadNodesOut */
+    CadNodesOut: {
+      /** Nodes */
+      nodes?: components['schemas']['CadNodeRow'][]
+      /**
+       * More
+       * @default false
+       */
+      more: boolean
     }
     /**
      * CalibrationMode
@@ -4836,8 +5584,8 @@ export interface components {
      */
     DeviceNotice: {
       /**
-       * Kind
-       * @constant
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
        */
       kind: 'device'
       /** Device Ref */
@@ -5761,6 +6509,29 @@ export interface components {
        */
       tool: 'kicad' | 'altium' | 'vscode' | 'system'
     }
+    /**
+     * LocalMediaRealConfig
+     * @description Real-mode config of the `local_media` provider (P5): the camera parts whose video and
+     *     measures this computer streams, one to `MAX_SESSION_STREAMS`, no duplicates.
+     */
+    LocalMediaRealConfig: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      provider: 'local_media'
+      /** Part Ids */
+      part_ids: string[]
+    }
+    /**
+     * LookSettingsIn
+     * @description `PUT .../bench/sessions/{session_id}/looks`: how often SOL looks while a test runs, in
+     *     seconds; 0 is off.
+     */
+    LookSettingsIn: {
+      /** Cadence S */
+      cadence_s: number
+    }
     /** MachineIn */
     MachineIn: {
       /** Hostname */
@@ -5827,6 +6598,24 @@ export interface components {
        */
       artifact_id: string
     }
+    /** MeshRequestEnvelope */
+    MeshRequestEnvelope: {
+      data: components['schemas']['MeshRequestOut']
+    }
+    /** MeshRequestIn */
+    MeshRequestIn: {
+      /** Cad Node Ids */
+      cad_node_ids: string[]
+    }
+    /** MeshRequestOut */
+    MeshRequestOut: {
+      /** Queued */
+      queued: number
+      /** Ready */
+      ready: number
+      /** Refused */
+      refused: number
+    }
     /** MessageCreate */
     MessageCreate: {
       /** Content */
@@ -5834,7 +6623,12 @@ export interface components {
       /** Resume Confirmation Id */
       resume_confirmation_id?: string | null
       process_prompt?: components['schemas']['ProcessPrompt'] | null
-      notice?: components['schemas']['DeviceNotice'] | null
+      /** Notice */
+      notice?: (components['schemas']['DeviceNotice'] | components['schemas']['BenchNotice']) | null
+      /** Surface */
+      surface?: 'bench' | null
+      /** Scene */
+      scene?: string | null
       answer?: components['schemas']['QuestionAnswer'] | null
       /** @default guide */
       action_mode: components['schemas']['ActionMode']
@@ -5900,6 +6694,81 @@ export interface components {
       kind: 'new'
       /** Name */
       name?: string | null
+    }
+    /** NodeSyncEnvelope */
+    NodeSyncEnvelope: {
+      data: components['schemas']['NodeSyncOut']
+    }
+    /** NodeSyncIn */
+    NodeSyncIn: {
+      /**
+       * Scope
+       * @enum {string}
+       */
+      scope: 'unit' | 'source'
+    }
+    /** NodeSyncOut */
+    NodeSyncOut: {
+      /**
+       * Job Id
+       * Format: uuid
+       */
+      job_id: string
+      /** Unit Key */
+      unit_key: string
+      /**
+       * Status
+       * @default queued
+       * @constant
+       */
+      status: 'queued'
+    }
+    /**
+     * NodeSyncSectionOut
+     * @description `SyncSectionOut` (1.22) and A12's `spend_refusal`: why `can_spend` is false.
+     */
+    NodeSyncSectionOut: {
+      /**
+       * Entity Id
+       * Format: uuid
+       */
+      entity_id: string
+      /**
+       * Source Id
+       * Format: uuid
+       */
+      source_id: string
+      /** Source Name */
+      source_name: string
+      /** Provider Label */
+      provider_label?: string | null
+      unit: components['schemas']['SyncUnitOut']
+      /** Synced At */
+      synced_at?: string | null
+      /** Checked */
+      checked: boolean
+      /** Commit */
+      commit?: string | null
+      source_changed?: components['schemas']['SourceChangedOut'] | null
+      /**
+       * Sync Policy
+       * @enum {string}
+       */
+      sync_policy: 'tell_me' | 'automatic' | 'nothing'
+      /** Policy Default */
+      policy_default: boolean
+      cost?: components['schemas']['SyncCostOut'] | null
+      /** Can Spend */
+      can_spend: boolean
+      /** Owner Name */
+      owner_name?: string | null
+      used_by: components['schemas']['UsedByOut']
+      /** Review Id */
+      review_id?: string | null
+      /** Spend Refusal */
+      spend_refusal?:
+        | ('role' | 'not_connected' | 'not_owner' | 'older_connection' | 'revision')
+        | null
     }
     /** NoteBody */
     NoteBody: {
@@ -6028,6 +6897,16 @@ export interface components {
       created_at: string
     }
     /**
+     * OwnedWorld
+     * @description A live world SOL owns in this project; `yours` when the caller started it.
+     */
+    OwnedWorld: {
+      /** Provider */
+      provider: string
+      /** Yours */
+      yours: boolean
+    }
+    /**
      * PageMeta
      * @description The §1.4 meta block `page_meta` builds, as the response model typed routes share.
      */
@@ -6109,6 +6988,180 @@ export interface components {
       values?: {
         [key: string]: number
       }
+    }
+    /**
+     * PartViewBound
+     * @description One bound of a part: a limit or warn (`limits`), a nominal band or a rate (`bands`).
+     */
+    PartViewBound: {
+      /**
+       * Slot
+       * @enum {string}
+       */
+      slot: 'nominal' | 'warn' | 'limit' | 'rate'
+      /** Quantity */
+      quantity?: string | null
+      /** Channel */
+      channel?: string | null
+      /** Lo */
+      lo?: number | null
+      /** Hi */
+      hi?: number | null
+      /** Hz */
+      hz?: number | null
+      /** Unit */
+      unit?: string | null
+      /** Source */
+      source: string
+    }
+    /**
+     * PartViewChannel
+     * @description One channel of a part: declared in its config, or seen live on a session.
+     */
+    PartViewChannel: {
+      /** Name */
+      name: string
+      /** Unit */
+      unit?: string | null
+      /**
+       * Display
+       * @default plot
+       * @enum {string}
+       */
+      display: 'plot' | 'angle' | 'orientation' | 'video' | 'scan' | 'points' | 'state' | 'text'
+      range?: components['schemas']['ChannelRange'] | null
+      /** Role */
+      role?: ('primary' | 'diagnostic') | null
+      /**
+       * Declared
+       * @default true
+       */
+      declared: boolean
+      /**
+       * Live
+       * @default false
+       */
+      live: boolean
+    }
+    /**
+     * PartViewGroup
+     * @description The sub-assembly a part sits in (the nearest assembly below the top one).
+     */
+    PartViewGroup: {
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Name */
+      name: string
+    }
+    /**
+     * PartViewRow
+     * @description One hardware part the caller can see, or (`plain`) a Physical Robot holding no part.
+     */
+    PartViewRow: {
+      /**
+       * Entity Id
+       * Format: uuid
+       */
+      entity_id: string
+      /** Name */
+      name: string
+      /** Model */
+      model?: string | null
+      /**
+       * Root Id
+       * Format: uuid
+       */
+      root_id: string
+      /** Robot Id */
+      robot_id?: string | null
+      /** Robot Name */
+      robot_name?: string | null
+      /** Robot In Graph */
+      robot_in_graph?: boolean | null
+      /**
+       * In Graph
+       * @default true
+       */
+      in_graph: boolean
+      /**
+       * Plain
+       * @default false
+       */
+      plain: boolean
+      /** Device Keys */
+      device_keys?: string[]
+      /** Channels */
+      channels?: components['schemas']['PartViewChannel'][]
+      /** Limits */
+      limits?: components['schemas']['PartViewBound'][]
+      /** Bands */
+      bands?: components['schemas']['PartViewBound'][]
+      status: components['schemas']['PartViewStatus']
+      subassembly?: components['schemas']['PartViewGroup'] | null
+      /** Cad Node Id */
+      cad_node_id?: string | null
+      /**
+       * Truncated
+       * @default false
+       */
+      truncated: boolean
+      cad_link?: components['schemas']['CadLinkOut'] | null
+    }
+    /**
+     * PartViewStatus
+     * @description The part's one status, by the Hardware page's rule, as this caller may read it.
+     */
+    PartViewStatus: {
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: 'connected' | 'not_connected' | 'identifying' | 'last_seen' | 'streaming'
+      /** At */
+      at?: string | null
+      /** Session Id */
+      session_id?: string | null
+    }
+    /**
+     * PartViewsEnvelope
+     * @description `{data: PartViewsOut}`: the success envelope, so the schema names the row shape.
+     */
+    PartViewsEnvelope: {
+      data: components['schemas']['PartViewsOut']
+    }
+    /**
+     * PartViewsOut
+     * @description What `GET /bench/part-views` answers in `data`.
+     */
+    PartViewsOut: {
+      /** Parts */
+      parts?: components['schemas']['PartViewRow'][]
+      /**
+       * Complete
+       * @default true
+       */
+      complete: boolean
+    }
+    /**
+     * PartsRealConfig
+     * @description Real-mode config of the `parts` provider: the picked parts, no duplicates.
+     */
+    PartsRealConfig: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      provider: 'parts'
+      /** Part Ids */
+      part_ids: string[]
+      /**
+       * Window Seconds
+       * @default 1
+       */
+      window_seconds: number
     }
     /** PhysicalRobotCreate */
     PhysicalRobotCreate: {
@@ -6536,6 +7589,116 @@ export interface components {
       /** Fixed By Edge Id */
       fixed_by_edge_id: string | null
     }
+    /** ReviewApplyEnvelope */
+    ReviewApplyEnvelope: {
+      data: components['schemas']['ReviewApplyOut']
+    }
+    /**
+     * ReviewApplyJobOut
+     * @description The newest Apply of a review: its job, how it stands (a cancelled job reads `failed`) and,
+     *     once failed, the job's code (`review_stale`, `sync_error`, `timeout`, `sync_cancelled`,
+     *     `interrupted`).
+     */
+    ReviewApplyJobOut: {
+      /**
+       * Job Id
+       * Format: uuid
+       */
+      job_id: string
+      /**
+       * State
+       * @enum {string}
+       */
+      state: 'queued' | 'running' | 'succeeded' | 'failed'
+      /** Reason */
+      reason?: string | null
+    }
+    /** ReviewApplyOut */
+    ReviewApplyOut: {
+      /**
+       * Job Id
+       * Format: uuid
+       */
+      job_id: string
+    }
+    /** ReviewChangesOut */
+    ReviewChangesOut: {
+      /** Used By */
+      used_by?: components['schemas']['ReviewUsedByOut'][]
+      /** Created */
+      created: number
+      /** Updated */
+      updated: number
+      /** Deleted */
+      deleted: number
+      /** Relations Changed */
+      relations_changed: number
+    }
+    /** ReviewEnvelope */
+    ReviewEnvelope: {
+      data: components['schemas']['ReviewOut']
+    }
+    /** ReviewOut */
+    ReviewOut: {
+      /**
+       * Review Id
+       * Format: uuid
+       */
+      review_id: string
+      /**
+       * State
+       * @enum {string}
+       */
+      state: 'queued' | 'running' | 'ready' | 'failed' | 'expired' | 'applied'
+      /**
+       * Entity Id
+       * Format: uuid
+       */
+      entity_id: string
+      /** Unit Key */
+      unit_key: string
+      /** Expires At */
+      expires_at?: string | null
+      /** Calls */
+      calls?: number | null
+      /** Reason */
+      reason?: string | null
+      changes?: components['schemas']['ReviewChangesOut'] | null
+      apply?: components['schemas']['ReviewApplyJobOut'] | null
+    }
+    /** ReviewStartEnvelope */
+    ReviewStartEnvelope: {
+      data: components['schemas']['ReviewStartOut']
+    }
+    /** ReviewStartOut */
+    ReviewStartOut: {
+      /**
+       * Review Id
+       * Format: uuid
+       */
+      review_id: string
+      /**
+       * State
+       * @default queued
+       * @constant
+       */
+      state: 'queued'
+    }
+    /** ReviewUsedByOut */
+    ReviewUsedByOut: {
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Name */
+      name: string
+      /**
+       * Change
+       * @enum {string}
+       */
+      change: 'added' | 'renamed' | 'moved' | 'geometry' | 'removed' | 'unchanged'
+    }
     /** RevisionsEnvelope */
     RevisionsEnvelope: {
       data: components['schemas']['RevisionsResponse']
@@ -6600,6 +7763,39 @@ export interface components {
      * @enum {string}
      */
     RouteType: 'code' | 'visual_log' | 'long_context' | 'general'
+    /**
+     * SceneFileRow
+     * @description A world file in the caller's sim folders, by its root-relative path; it has no `Run`.
+     */
+    SceneFileRow: {
+      /** Provider */
+      provider: string
+      /** Ref */
+      ref: string
+    }
+    /**
+     * SceneRow
+     * @description A stored scene node (a `simulation_model`) the caller may see; names are data.
+     */
+    SceneRow: {
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Name */
+      name: string
+      /** Robot Id */
+      robot_id: string | null
+      /** Robot Name */
+      robot_name: string | null
+      /** Parts */
+      parts: number
+      /** Joints */
+      joints: number
+      /** Compiled */
+      compiled: boolean
+    }
     /**
      * ScreenshotIn
      * @description SOLUSDEV-252 S3 (sol-window.md §8): one screenshot on this turn.
@@ -6744,6 +7940,32 @@ export interface components {
       model: components['schemas']['SimulationModel']
     }
     /**
+     * SimulatorRow
+     * @description One `sim.available` row that can run a scene, its `capabilities` dropped. `on_server` is
+     *     True for a provider this deployment runs itself, False for one read off the person's machine;
+     *     the panel words a row from it, never from the provider's name.
+     */
+    SimulatorRow: {
+      /** Provider */
+      provider: string
+      /** On Server */
+      on_server: boolean
+      /** Installed */
+      installed: boolean | null
+      /** Version */
+      version: string | null
+      /** Connected */
+      connected: boolean
+      /** Runnable */
+      runnable: boolean
+      /** Owned Running */
+      owned_running: number
+      /** Attached Running */
+      attached_running: number
+      /** Reason */
+      reason: string | null
+    }
+    /**
      * SolusConfigEntryIn
      * @description SOLUSDEV-252: `{kind: "config", payload}` — a code environment document, validated
      *     by the section's model (`validate_config_payload`). Lives beside the route rather than
@@ -6824,6 +8046,23 @@ export interface components {
        * @enum {string}
        */
       why: 'name_match' | 'text_match' | 'ref_match'
+    }
+    /** SourceChangedOut */
+    SourceChangedOut: {
+      /**
+       * At
+       * Format: date-time
+       */
+      at: string
+      /**
+       * Via
+       * @enum {string}
+       */
+      via: 'webhook' | 'push' | 'companion' | 'sweep'
+      /** Verified */
+      verified: boolean
+      /** Parts */
+      parts: number
     }
     /**
      * SourceCreate
@@ -6919,20 +8158,21 @@ export interface components {
        */
       preferred_suppliers: string[]
     }
-    /** StartIn */
+    /**
+     * StartIn
+     * @description One capture over the named active sessions (SOLUSDEV-330 P1): `session_ids`, or the one
+     *     `session_id` of an older client, never both. `robot_id` is optional: the sessions say what
+     *     the run is of, and a `robot_id` that is not their root is refused.
+     */
     StartIn: {
-      /**
-       * Robot Id
-       * Format: uuid
-       */
-      robot_id: string
-      /**
-       * Session Id
-       * Format: uuid
-       */
-      session_id: string
+      /** Session Ids */
+      session_ids?: string[] | null
+      /** Session Id */
+      session_id?: string | null
       /** Name */
       name: string
+      /** Robot Id */
+      robot_id?: string | null
     }
     /** SubjectOut */
     SubjectOut: {
@@ -6952,6 +8192,107 @@ export interface components {
      */
     SubscriptionUpdate: {
       plan: components['schemas']['PlanType']
+    }
+    /** SyncCostOut */
+    SyncCostOut: {
+      /** Estimate */
+      estimate: number
+      /** Used */
+      used?: number | null
+      /** Allowance */
+      allowance?: number | null
+      /**
+       * Band
+       * @enum {string}
+       */
+      band: 'ok' | 'degraded' | 'exhausted'
+      /** Notices Free */
+      notices_free: boolean
+      /** Counted */
+      counted: boolean
+    }
+    /** SyncMarkOut */
+    SyncMarkOut: {
+      /**
+       * Source Id
+       * Format: uuid
+       */
+      source_id: string
+      /** Unit Key */
+      unit_key: string
+      /**
+       * At
+       * Format: date-time
+       */
+      at: string
+      /**
+       * Via
+       * @enum {string}
+       */
+      via: 'webhook' | 'push' | 'companion' | 'sweep'
+      /**
+       * Policy
+       * @enum {string}
+       */
+      policy: 'tell_me' | 'automatic' | 'nothing'
+    }
+    /** SyncMarksEnvelope */
+    SyncMarksEnvelope: {
+      data: components['schemas']['SyncMarksOut']
+    }
+    /** SyncMarksOut */
+    SyncMarksOut: {
+      /** Units */
+      units?: components['schemas']['SyncMarkOut'][]
+      /** Entity Ids */
+      entity_ids?: string[]
+      /**
+       * More
+       * @default false
+       */
+      more: boolean
+    }
+    /** SyncPolicyEnvelope */
+    SyncPolicyEnvelope: {
+      data: components['schemas']['SyncPolicyOut']
+    }
+    /** SyncPolicyIn */
+    SyncPolicyIn: {
+      /**
+       * Policy
+       * @enum {string}
+       */
+      policy: 'tell_me' | 'automatic' | 'nothing'
+    }
+    /** SyncPolicyOut */
+    SyncPolicyOut: {
+      /**
+       * Policy
+       * @enum {string}
+       */
+      policy: 'tell_me' | 'automatic' | 'nothing'
+      /**
+       * Policy Default
+       * @default false
+       * @constant
+       */
+      policy_default: false
+    }
+    /** SyncSectionEnvelope */
+    SyncSectionEnvelope: {
+      data: components['schemas']['NodeSyncSectionOut']
+    }
+    /** SyncUnitOut */
+    SyncUnitOut: {
+      /** Key */
+      key: string
+      /**
+       * Scope
+       * @enum {string}
+       */
+      scope: 'document' | 'source'
+      /** Label */
+      label: string
     }
     /** TeamCreate */
     TeamCreate: {
@@ -7189,6 +8530,222 @@ export interface components {
       | 'ros2'
       | 'ssh'
       | 'usb_video'
+    /** TwinBinding */
+    TwinBinding: {
+      /**
+       * Part Id
+       * Format: uuid
+       */
+      part_id: string
+      /**
+       * Cad Node Id
+       * Format: uuid
+       */
+      cad_node_id: string
+      /** Joint Id */
+      joint_id?: string | null
+      /** Channel */
+      channel?: string | null
+      /**
+       * Zero
+       * @default 0
+       */
+      zero: number
+      /**
+       * Direction
+       * @default 1
+       * @enum {integer}
+       */
+      direction: 1 | -1
+      /**
+       * Zero State
+       * @default not_confirmed
+       * @enum {string}
+       */
+      zero_state: 'not_confirmed' | 'set' | 'out_of_range'
+      /** Lower */
+      lower?: number | null
+      /** Upper */
+      upper?: number | null
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: 'bound' | 'not_moved'
+      /** Reason */
+      reason?:
+        | (
+            | 'no_joint_frame'
+            | 'two_joints'
+            | 'no_position_channel'
+            | 'two_position_channels'
+            | 'shared_joint'
+            | 'two_cad_links'
+            | 'zero_out_of_range'
+          )
+        | null
+    }
+    /** TwinBody */
+    TwinBody: {
+      /**
+       * Cad Node Id
+       * Format: uuid
+       */
+      cad_node_id: string
+      /** Name */
+      name: string
+      /**
+       * Root Id
+       * Format: uuid
+       */
+      root_id: string
+      /** Group Id */
+      group_id?: string | null
+      /** Parent Body */
+      parent_body?: string | null
+      /** Joint Id */
+      joint_id?: string | null
+      /** Matrix */
+      matrix: number[]
+      /** Bbox Min M */
+      bbox_min_m?: number[] | null
+      /** Bbox Max M */
+      bbox_max_m?: number[] | null
+      mesh?: components['schemas']['TwinMeshRef'] | null
+      /** Reason */
+      reason?:
+        | (
+            | 'no_stored_geometry'
+            | 'too_large'
+            | 'too_detailed'
+            | 'unreadable'
+            | 'preparing'
+            | 'connection_revoked'
+            | 'no_geometry_here'
+            | 'over_twin_cap'
+            | 'not_in_workspace'
+            | 'no_size'
+          )
+        | null
+      /** Linked Part Id */
+      linked_part_id?: string | null
+    }
+    /**
+     * TwinEnvelope
+     * @description `{data: TwinOut}`: the success envelope, so the schema names the twin's shape.
+     */
+    TwinEnvelope: {
+      data: components['schemas']['TwinOut']
+    }
+    /** TwinGroup */
+    TwinGroup: {
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Name */
+      name: string
+    }
+    /** TwinJoint */
+    TwinJoint: {
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: 'revolute' | 'prismatic'
+      /**
+       * Parent Body
+       * Format: uuid
+       */
+      parent_body: string
+      /**
+       * Child Body
+       * Format: uuid
+       */
+      child_body: string
+      /** Axis */
+      axis: number[]
+      /** Origin M */
+      origin_m: number[]
+      /** From Mate Order */
+      from_mate_order: boolean
+    }
+    /** TwinMeshRef */
+    TwinMeshRef: {
+      /**
+       * Mesh Id
+       * Format: uuid
+       */
+      mesh_id: string
+      /** Key */
+      key: string
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: 'queued' | 'ready' | 'refused'
+      /** Triangles */
+      triangles?: number | null
+    }
+    /** TwinOut */
+    TwinOut: {
+      /** Roots */
+      roots?: components['schemas']['TwinRootOut'][]
+      /** Bodies */
+      bodies?: components['schemas']['TwinBody'][]
+      /** Joints */
+      joints?: components['schemas']['TwinJoint'][]
+      /** Groups */
+      groups?: components['schemas']['TwinGroup'][]
+      /** Bindings */
+      bindings?: components['schemas']['TwinBinding'][]
+      /** Links */
+      links?: components['schemas']['CadLinkOut'][]
+      /** Synced At */
+      synced_at?: string | null
+      /**
+       * Cut
+       * @default 0
+       */
+      cut: number
+      /**
+       * Pinned
+       * @default false
+       */
+      pinned: boolean
+    }
+    /** TwinPinIn */
+    TwinPinIn: {
+      /** Roots */
+      roots?: string[]
+      /** Parts */
+      parts?: string[]
+    }
+    /** TwinRootOut */
+    TwinRootOut: {
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Name */
+      name: string
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: 'cad' | 'auto' | 'scene_model'
+      /** Robot Id */
+      robot_id?: string | null
+      /** Scene Model Id */
+      scene_model_id?: string | null
+    }
     /**
      * UiSurface
      * @description Where in the tool's UI the control lives.
@@ -7233,6 +8790,30 @@ export interface components {
       tokens_in: number | null
       /** Tokens Out */
       tokens_out: number | null
+    }
+    /** UsedByOut */
+    UsedByOut: {
+      /** Twin */
+      twin: boolean
+      /** Parts */
+      parts?: components['schemas']['UsedByPartOut'][]
+      /** More */
+      more: number
+    }
+    /** UsedByPartOut */
+    UsedByPartOut: {
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Name */
+      name: string
+      /**
+       * Link
+       * @enum {string}
+       */
+      link: 'live' | 'broken'
     }
     /** UserUpdate */
     UserUpdate: {
@@ -9498,6 +11079,238 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['SourceViewEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_node_sync_api_v1_projects__project_id__entities__entity_id__sync_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        entity_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['SyncSectionEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  sync_node_api_v1_projects__project_id__entities__entity_id__sync_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        entity_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['NodeSyncIn']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['NodeSyncEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_sync_marks_api_v1_projects__project_id__sources_sync_marks_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['SyncMarksEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  set_unit_policy_api_v1_projects__project_id__sources__source_id__sync_units__unit__policy_put: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        source_id: string
+        unit: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['SyncPolicyIn']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['SyncPolicyEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  review_node_sync_api_v1_projects__project_id__entities__entity_id__sync_review_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        entity_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ReviewStartEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_node_review_api_v1_projects__project_id__sync_reviews__review_id__get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        review_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ReviewEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  apply_node_review_api_v1_projects__project_id__sync_reviews__review_id__apply_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        review_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ReviewApplyEnvelope']
         }
       }
       /** @description Validation Error */
@@ -13893,6 +15706,13 @@ export interface operations {
       }
     }
     responses: {
+      /** @description Attached to a session the caller already has; nothing opened */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
       /** @description Successful Response */
       201: {
         headers: {
@@ -13903,6 +15723,13 @@ export interface operations {
             [key: string]: unknown
           }
         }
+      }
+      /** @description Refused: `restart_required` (send `allow_restart`) or a busy source */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
       }
       /** @description Validation Error */
       422: {
@@ -14020,11 +15847,79 @@ export interface operations {
       }
     }
   }
+  read_session_checks_api_v1_projects__project_id__bench_sessions__session_id__checks_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        session_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_part_views_api_v1_projects__project_id__bench_part_views_get: {
+    parameters: {
+      query?: {
+        root_id?: string[] | null
+      }
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['PartViewsEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
   list_runs_api_v1_projects__project_id__bench_runs_get: {
     parameters: {
       query?: {
         limit?: number
         cursor?: string | null
+        subject?: string | null
       }
       header?: never
       path: {
@@ -14371,6 +16266,422 @@ export interface operations {
       }
     }
   }
+  upload_recording_api_v1_projects__project_id__bench_recordings_post: {
+    parameters: {
+      query: {
+        name: string
+        robot_id?: string | null
+      }
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': unknown
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_import_job_api_v1_projects__project_id__bench_recordings__import_id__get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        import_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  run_recording_topics_api_v1_projects__project_id__bench_runs__run_id__topics_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        run_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  set_session_looks_api_v1_projects__project_id__bench_sessions__session_id__looks_put: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        session_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['LookSettingsIn']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  get_look_note_api_v1_projects__project_id__bench_looks__finding_id__get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        finding_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  get_look_still_api_v1_projects__project_id__bench_looks__finding_id__stills__artifact_id__get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        finding_id: string
+        artifact_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': unknown
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  run_window_api_v1_projects__project_id__bench_runs__run_id__window_get: {
+    parameters: {
+      query: {
+        part_ids: string[]
+        signals?: string[] | null
+        from_ms?: number | null
+        to_ms?: number | null
+        points?: number
+      }
+      header?: never
+      path: {
+        run_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  export_recording_api_v1_projects__project_id__bench_runs__run_id__recording_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        run_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': unknown
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  download_manifest_api_v1_projects__project_id__bench_runs__run_id__manifest_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        run_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': unknown
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  run_sensor_file_api_v1_projects__project_id__bench_runs__run_id__sensors__artifact_id__get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        run_id: string
+        artifact_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': unknown
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  run_sensor_frames_api_v1_projects__project_id__bench_runs__run_id__sensors__artifact_id__frames_get: {
+    parameters: {
+      query: {
+        from_ms: number
+        to_ms?: number | null
+      }
+      header?: never
+      path: {
+        run_id: string
+        artifact_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': unknown
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  run_sensor_scans_api_v1_projects__project_id__bench_runs__run_id__sensors__artifact_id__scans_get: {
+    parameters: {
+      query: {
+        from_ms: number
+        to_ms?: number | null
+      }
+      header?: never
+      path: {
+        run_id: string
+        artifact_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': unknown
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
   list_models_api_v1_projects__project_id__bench_scene_models_get: {
     parameters: {
       query?: never
@@ -14648,6 +16959,378 @@ export interface operations {
           'application/json': {
             [key: string]: unknown
           }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  list_robot_recordings_api_v1_projects__project_id__bench_sessions__session_id__robot_recordings_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        session_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  pull_robot_recording_api_v1_projects__project_id__bench_runs__run_id__robot_recording_pull_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        run_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  cancel_robot_pull_api_v1_projects__project_id__bench_runs__run_id__robot_recording_cancel_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        run_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  delete_robot_recording_api_v1_projects__project_id__bench_runs__run_id__robot_recording_delete: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        run_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': {
+            [key: string]: unknown
+          }
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_bench_simulation_api_v1_projects__project_id__bench_simulation_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['BenchSimulationEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_twin_api_v1_projects__project_id__bench_twin_get: {
+    parameters: {
+      query?: {
+        root?: string[] | null
+        part?: string[] | null
+      }
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['TwinEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  ask_twin_meshes_api_v1_projects__project_id__bench_twin_meshes_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MeshRequestIn']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['MeshRequestEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_twin_mesh_api_v1_projects__project_id__bench_twin_meshes__mesh_id__get: {
+    parameters: {
+      query: {
+        node: string
+        run?: string | null
+      }
+      header?: never
+      path: {
+        mesh_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': unknown
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_cad_nodes_api_v1_projects__project_id__bench_cad_nodes_get: {
+    parameters: {
+      query?: {
+        q?: string
+      }
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['CadNodesEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  read_run_twin_api_v1_projects__project_id__bench_runs__run_id__twin_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        run_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['TwinEnvelope']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+    }
+  }
+  pin_run_twin_api_v1_projects__project_id__bench_runs__run_id__twin_put: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        run_id: string
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TwinPinIn']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['TwinEnvelope']
         }
       }
       /** @description Validation Error */

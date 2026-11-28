@@ -25,6 +25,7 @@ from solus_api.graph.packet import TelemetryPacket
 from livebench.sim.gazebo_family import FamilyName, identifier_or_raise
 from livebench.sim.gazebo_source import (
     GazeboTopicSource,
+    LatestPerDevice,
     joint_packet,
     log_time_ns,
     stdout_lines,
@@ -199,7 +200,7 @@ class ClassicTopicSource(GazeboTopicSource):
             raise ValueError("no world/model to poll")
         return [self._exe, "model", "-w", self._world, "-m", self._model, "-i"]
 
-    def _pumps(self, queue: asyncio.Queue[TelemetryPacket | None]) -> list[asyncio.Task[None]]:
+    def _pumps(self, queue: LatestPerDevice) -> list[asyncio.Task[None]]:
         pumps = super()._pumps(queue)
         if self._world is not None:
             pumps.append(asyncio.create_task(self._pump(self._poll_packets(), queue, "joint poll")))

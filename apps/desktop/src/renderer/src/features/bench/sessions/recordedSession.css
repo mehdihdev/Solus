@@ -1,0 +1,369 @@
+/* SOLUSDEV-330 P4-10 — the session view (live-bench.md §11a). A grid of 6 tracks, as the bench:
+   a span-6 session line, a span-2 left column and a span-4 timeline; under the bench column's
+   720 px band everything stacks full width. The timeline: a 150 px label column, mono ticks in
+   --mut, F tags on the axis, a 1.5 px --err playhead with its time label, hatched gap ranges and
+   one-line rows; a finding's range is tinted --err on its row. Tokens only. */
+.recorded-session {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+  color: var(--tx);
+  font-family: var(--font-ui);
+}
+/* A converted recording (P6): This recording (span 2) and Raw channels (span 4), a bench-grid row
+   above the session line. */
+.recorded-session__recording {
+  grid-column: 1 / -1;
+  padding: 0;
+}
+/* The replay scrubber of a converted recording (P6-25, V14): span 6 under the windows, --sur,
+   radius 6; a round play button, a 3 px track with a 12 px thumb at the playhead, F marks at the
+   findings, the playhead and the length under the track's end. */
+.run-scrubber {
+  grid-column: span 6;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  background: var(--sur);
+}
+.run-scrubber__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+.run-scrubber__play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--bd);
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--tx);
+  cursor: pointer;
+}
+.run-scrubber__play:focus-visible,
+.run-scrubber__track:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+.run-scrubber__icon {
+  width: 0;
+  height: 0;
+  margin-left: 2px;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 8px solid currentColor;
+}
+.run-scrubber__icon[data-playing] {
+  width: 8px;
+  height: 10px;
+  margin-left: 0;
+  border: 0;
+  border-left: 3px solid currentColor;
+  border-right: 3px solid currentColor;
+}
+.run-scrubber__label {
+  font-weight: 600;
+}
+.run-scrubber__legend {
+  margin-left: auto;
+  color: var(--mut);
+  font-size: 11px;
+}
+.run-scrubber__bar {
+  position: relative;
+  min-width: 0;
+  height: 22px;
+}
+.run-scrubber__track {
+  position: absolute;
+  inset: 8px 0 auto;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--bd);
+  cursor: pointer;
+  touch-action: none;
+}
+.run-scrubber__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+  background: var(--acc);
+  transition: width 100ms linear;
+}
+.run-scrubber__thumb {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--acc);
+  transform: translate(-50%, -50%);
+  transition: left 100ms linear;
+}
+.run-scrubber__mark {
+  position: absolute;
+  top: -6px;
+  transform: translateX(-50%);
+}
+.run-scrubber__mark .finding-tag {
+  color: var(--err);
+}
+.run-scrubber__times {
+  align-self: flex-end;
+  color: var(--mut);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.recorded-session__line {
+  grid-column: span 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.recorded-session__notes {
+  grid-column: span 6;
+  margin: 0;
+  color: var(--mut);
+  font-size: 12px;
+}
+.recorded-session__left {
+  grid-column: span 2;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.recorded-session__timeline {
+  grid-column: span 4;
+  min-width: 0;
+}
+.recorded-session__block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  background: var(--sur);
+}
+.recorded-session__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.recorded-session__sub {
+  color: var(--mut);
+  font-size: 11px;
+  font-weight: 400;
+}
+.recorded-session__heading {
+  color: var(--mut);
+  font: 600 10px/1.4 var(--font-mono);
+  letter-spacing: 0.04em;
+}
+.recorded-session__finding {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.recorded-session__time {
+  color: var(--err);
+  font: 11px/1.4 var(--font-mono);
+}
+.recorded-session__downloads {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.recorded-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  background: var(--sur);
+  min-width: 0;
+}
+.recorded-timeline__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.recorded-timeline__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.recorded-timeline__sub {
+  color: var(--mut);
+  font-size: 11px;
+}
+.recorded-timeline__axis,
+.recorded-timeline__row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
+}
+.recorded-timeline__axis .recorded-timeline__track {
+  height: 34px;
+  border-bottom: 1px solid var(--bd);
+}
+.recorded-timeline__track {
+  position: relative;
+  min-width: 0;
+}
+.recorded-timeline__label {
+  overflow: hidden;
+  padding: 0 8px 0 0;
+  border: 0;
+  background: none;
+  color: var(--tx);
+  font: 11px/18px var(--font-ui);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.recorded-timeline__label {
+  cursor: pointer;
+}
+button.recorded-timeline__label:focus-visible {
+  outline: 1px solid var(--acc);
+  outline-offset: -1px;
+}
+.recorded-timeline__row:not(.recorded-timeline__row--group) .recorded-timeline__label {
+  padding-left: 12px;
+}
+.recorded-timeline__group-label {
+  color: var(--mut);
+  font-weight: 600;
+}
+.recorded-timeline__tick {
+  position: absolute;
+  bottom: 2px;
+  transform: translateX(-50%);
+  color: var(--mut);
+  font: 9px/1 var(--font-mono);
+  white-space: nowrap;
+}
+.recorded-timeline__tag {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  z-index: 2;
+}
+.recorded-timeline__gap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--warn) 35%, transparent) 0 3px,
+    transparent 3px 6px
+  );
+}
+/* P5 RV2, RV4: the strip slot nearest a finding, and a range the recorded video does not hold. */
+.recorded-strip__slot--finding {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--err);
+}
+.recorded-timeline__video-gap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  background: repeating-linear-gradient(
+    45deg,
+    color-mix(in srgb, var(--err) 35%, transparent) 0 3px,
+    transparent 3px 6px
+  );
+}
+.recorded-timeline__playhead {
+  position: absolute;
+  top: 0;
+  bottom: -1px;
+  width: 1.5px;
+  background: var(--err);
+  z-index: 3;
+  transition: left 200ms ease-out;
+}
+.recorded-timeline__playhead-time {
+  position: absolute;
+  top: 18px;
+  left: 4px;
+  color: var(--err);
+  font: 600 9px/1 var(--font-mono);
+  white-space: nowrap;
+}
+.recorded-timeline__finding {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--err) 12%, transparent);
+}
+.recorded-timeline__trace {
+  display: block;
+  position: relative;
+  width: 100%;
+  overflow: visible;
+}
+.recorded-timeline__line {
+  fill: none;
+  stroke: var(--sw);
+  stroke-width: 1.2;
+}
+.recorded-timeline__row--group .recorded-timeline__line {
+  stroke: var(--mut);
+}
+.recorded-timeline__band {
+  fill: color-mix(in srgb, var(--sw) 15%, transparent);
+  stroke: none;
+}
+.recorded-timeline__hint {
+  margin: 6px 0 0;
+  color: var(--mut);
+  font-size: 11px;
+}
+
+@container bench (width < 720px) {
+  .recorded-session__left,
+  .recorded-session__timeline {
+    grid-column: span 6;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recorded-timeline__playhead,
+  .run-scrubber__fill,
+  .run-scrubber__thumb {
+    transition: none;
+  }
+}

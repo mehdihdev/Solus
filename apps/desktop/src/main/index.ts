@@ -13,6 +13,7 @@ import {
   powerMonitor,
   protocol,
   screen,
+  session,
   systemPreferences,
   Tray,
   type NativeImage
@@ -91,6 +92,8 @@ import {
   staticCapabilities
 } from './platform/capabilities'
 import { enableShortcutPortal } from './hotkeys/globalHotkeys'
+import { installBenchMedia } from './media/benchMedia'
+import { applyFakeCapture, isRegularFile } from './media/fakeCapture'
 import { startHotkeys, type HotkeysHandle, type HotkeyStatus, type KeyHookLoad } from './hotkeys'
 import { watchHotkeyRecovery } from './hotkeys/recovery'
 import { realExtensionFs } from './extensions/extensionFs'
@@ -137,6 +140,11 @@ enableShortcutPortal(
   app.commandLine,
   detectPlatformBasics(process.env, process.platform, process.arch)
 )
+applyFakeCapture(app.commandLine, {
+  isPackaged: app.isPackaged,
+  env: process.env,
+  isFile: isRegularFile
+})
 
 // Extensions (SOLUSDEV-235 / ADR-035 §1): the read-only solus-ext:// origin the
 // sandboxed frames load their bundles from. A privileged scheme MUST be declared
@@ -646,6 +654,10 @@ if (!app.requestSingleInstanceLock()) {
     // icon — resources/icon.png only feeds Linux windows and packaged builds
     // (which get theirs from build/icon.png via electron-builder).
     if (process.platform === 'darwin') app.dock?.setIcon(dockIcon)
+    installBenchMedia(session.defaultSession, ipcMain, {
+      mainContents: () => mainWindow?.webContents ?? null,
+      rendererBase
+    })
 
     // Default open or close DevTools by F12 in development
     // and ignore CommandOrControl + R in production.

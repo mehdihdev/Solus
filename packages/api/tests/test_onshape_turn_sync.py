@@ -1,6 +1,7 @@
 """Turn bookkeeping cannot authorize writes and releases only its own holds."""
 
 import uuid
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -151,13 +152,25 @@ async def test_fallback_enqueue_survives_caller_cancellation_and_runs_once(monke
 
     ready, release = asyncio.Event(), asyncio.Event()
     runs = []
+    after_writes = []
 
     async def background():
         runs.append(True)
         ready.set()
         await release.wait()
 
-    async def enqueue(session, ctx, source, request, tasks, settings, response):
+    async def enqueue(
+        session: Any,
+        ctx: Any,
+        source: Any,
+        request: Any,
+        tasks: Any,
+        settings: Any,
+        response: Any,
+        *,
+        after_write: bool = False,
+    ) -> uuid.UUID:
+        after_writes.append(after_write)
         tasks.add_task(background)
         return uuid.uuid4()
 
@@ -177,6 +190,7 @@ async def test_fallback_enqueue_survives_caller_cancellation_and_runs_once(monke
         await caller()
     await asyncio.wait_for(ready.wait(), 1)
     assert len(runs) == 1 and len(_FALLBACK_TASKS) == 1
+    assert after_writes == [True]  # a sync after SOL's own write: the spend check is skipped
     task = next(iter(_FALLBACK_TASKS))
     release.set()
     await task

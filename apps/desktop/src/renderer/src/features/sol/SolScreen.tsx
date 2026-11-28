@@ -90,8 +90,9 @@ export function SolScreen({
 }
 
 /** A verified citation chip's surface (SOLUSDEV-321 P7): a finding opens the Live Bench's Findings
- *  pane ON that finding (the shell carries it; the Bench takes it on mount); an entity focuses its
- *  node in the Workspace, and a `.solus` entry its own graph node, whose sidebar shows the entry. An
+ *  dialog with that finding expanded (the shell carries it; the Bench takes it on mount); an
+ *  entity focuses its node in the Workspace, and a `.solus` entry its own graph node, whose
+ *  sidebar shows the entry. An
  *  entry this project's `.solus` does not hold opens the Workspace, where `.solus` lives, focusing
  *  nothing. */
 export function openCitation(

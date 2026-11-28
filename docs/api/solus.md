@@ -12,7 +12,7 @@ text is data). Upload semantics: [artifacts.md](artifacts.md). **Wireflow:** `do
 ## 1. What it is
 
 Every project gets a `.solus` at creation: one `graph_entity` (`kind="solus_config"`,
-`domain="project"`, `origin="manual"`, name `.solus`) and seven sections of entries, each with
+`domain="project"`, `origin="manual"`, name `.solus`) and eight sections of entries, each with
 an optional subsection:
 
 | key             | label         | subsections (`subsection` column, String(32))                            |
@@ -24,6 +24,7 @@ an optional subsection:
 | `environment`   | Environment   | `spec` · `hardware` · `software` · `divergences`                         |
 | `members`       | Members       | `<user id>` as 32-hex (`uuid.hex`)                                       |
 | `history`       | History       | none — a view over `activities` (§9); owns no rows                       |
+| `tests`         | Tests         | none — saved bench tests (SOLUSDEV-330 P9, "The `tests` section" below)  |
 
 Until SOLUSDEV-320 the sections were `hardware`, `details`, `errors`, `docs`, `code`. Migration
 `a32000000003` moves every row: `hardware → environment/hardware`, `code → environment/software`,
@@ -38,7 +39,7 @@ traversal.
 
 ### Graph identities (SOLUSDEV-242, extended by 320)
 
-Each project has seven `solus_section` entities (`domain="project"`, `origin="manual"`,
+Each project has eight `solus_section` entities (`domain="project"`, `origin="manual"`,
 `attrs.section` = the key) under a `.solus → section` `contains` edge, created lazily by
 `services/solus_graph.py:SolusGraph.ensure()` from `SECTION_TREE`. A section with fixed
 subsections gets one `solus_subsection` node per subsection (`attrs {section, subsection}`),
@@ -52,7 +53,8 @@ else off the section node. The 2026-10-17 data migration soft-deletes the four r
 nodes and their `contains` edges; `ensure()` rebuilds the tree on the next read.
 
 Delete removes the entry's graph identity and edges for every entry kind; only an
-artifact entry deletes stored bytes. Deleting any entry cannot remove its section or
+artifact entry deletes stored bytes, and never those of an artifact with an owner (§5).
+Deleting any entry cannot remove its section or
 another entry. The renderer reuses W1 handlers on section/subsection/entry context menus,
 refreshes the graph after all mutations, and removes the panel implementation completely.
 
@@ -67,10 +69,49 @@ resolvable project; writes need the `member` role (viewer/share-only → `403`).
 | PATCH  | `/api/v1/projects/{project_id}/solus/entries/{entry_id}/payload` | Set a TEXT entry's typed metadata (§3.2)          | `200`   |
 | DELETE | `/api/v1/projects/{project_id}/solus/entries/{entry_id}`         | Remove an entry (and its document node)           | `204`   |
 
+### The `tests` section (SOLUSDEV-330 P9)
+
+`tests` (label `Tests`, no subsections) holds the project's saved bench tests, the tests of the
+Workspace's Simulation node ([simulation.md](simulation.md), "The Simulation node"). A test is a
+saved routine with a pass rule over findings; it is data, never code (§2.1).
+
+- **The entry.** Kind `sol`, `author: "sol"`, `created_by` the member who approved the card.
+  Only the card `bench.save_test` ([bench-tools.md](bench-tools.md)) creates one; POST into the
+  section is refused (§3). `text` is the test's name; `payload` is the stored test,
+  `StoredBenchTest` (§2.1).
+- **The name rule.** A test's name is one printable line of 1 to 120 characters after
+  `clean_text` (`TEST_NAME_MAX_CHARS`, the bound of a simulation model's name). A text edit that
+  breaks it is refused (§4).
+- **The cap.** The 500-live-entries cap of a section (`MAX_ENTRIES_PER_SECTION`) holds: at most
+  500 tests a project.
+- **The graph node.** A test's node is a `solus_note` under the `Tests` section node.
+  `SolusGraph.ensure` creates the section node in every project on its next call.
+- **Names are not unique.** A rename (§4) may give a test the name another test already has: the
+  name rule checks the shape only. Two tests then share a name, the Simulation panel lists both
+  by entry id, and `bench.save_test`'s save-by-name replaces the OLDEST of them (`created_at`,
+  then id).
+- **Edit and delete.** Any member renames (§4), edits (§3.2) or deletes (§5) a test with no card.
+  A test deleted while it runs: its judge answers `Test not found.`; its session and recording
+  stay with the person who started them, who stops them on the bench as any session.
+
+**Who sees a test.** A test names parts by id only, never by name, device or port. Every member
+of the project reads its name, notes, rule ids, part ids and last result (the failing rule ids,
+part ids, severities, times and finding ids, and the ids of its session and runs) through the
+`.solus` reads (§2), the search ([search.md](search.md)) and the Workspace's `.solus` tree. When
+a message matches a test, SOL reads its name and the matching window (its notes or rule ids) as
+a relevant-entry hit, as `.solus` data inside the `<<<SOLUS-DATA ...>>>` fence, redacted and
+capped like every `.solus` note; a test is not in SOL's context on a turn whose message matches
+nothing of it. Part names are resolved per viewer by the
+Simulation panel and the bench tools: a part the viewer cannot see reads `a part you cannot
+see`, and a test with such a part does not run for them. A name is free text, so a test named
+after hidden hardware shows that name (the card shows it before it is saved). This is the choice
+of decision 40 (`docs/qa/INTERIM_SOLUSDEV-330-live-bench.md` §1): a test does not hide hidden
+hardware's ids from a teammate.
+
 ## 2. GET — read
 
 Also **self-heals**: a project created before this ticket has no node; the first read creates it.
-`sections` is keyed by the seven section keys; every entry carries `subsection` (null when the
+`sections` is keyed by the eight section keys; every entry carries `subsection` (null when the
 section has none) and `payload` (null unless the entry carries typed metadata or a config).
 
 ```json
@@ -126,13 +167,15 @@ section has none) and `payload` (null unless the entry carries typed metadata or
       "errors": [],
       "environment": [],
       "members": [],
-      "history": []
+      "history": [],
+      "tests": []
     }
   }
 }
 ```
 
-`kind` is `text` (typed by a person), `sol` (filed by SOL via `add_solus_entry`, `author: "sol"`),
+`kind` is `text` (typed by a person), `sol` (filed by SOL via `add_solus_entry`, or in `tests` saved
+by SOL's card `bench.save_test`; `author: "sol"`),
 `artifact` (an imported file), or `config` (a validated document, §2.2). Entries are in creation order.
 
 ### 2.1 Payload models per (section, subsection)
@@ -152,6 +195,7 @@ Every model is `extra="forbid"`; anything else is `422` naming the first failing
 | `goals/*`                              | text     | `GoalMeta`                  | PATCH …/payload                                                                                                                                                                 |
 | `constraints/{rules,compliance,style}` | text     | `ConstraintMeta` (optional) | PATCH …/payload                                                                                                                                                                 |
 | `errors`                               | text/sol | `ErrorMeta`                 | `agent/errors_filing.py`, `resolve_finding`, PATCH                                                                                                                              |
+| `tests`                                | sol      | `StoredBenchTest`           | `bench.save_test`'s approval (a fresh test), `bench.run_test` (the running mark and the result), PATCH …/payload with a `BenchTestSpec` (§3.2)                                  |
 
 ```text
 GoalMeta        {status: open|met|dropped = open, owner: UUID|null, linked_conversation_ids: [UUID], linked_entity_ids: [UUID], linked_run_ids: [UUID]}
@@ -210,6 +254,85 @@ rail's supplies or the `.solus` root); a repeat counts it, a later `ok` never re
 Recomputed 5 s (debounced per project) after any published `graph.changed` frame — the ARQ
 job `recompute_budgets` when a queue exists, inline otherwise — and stored as the one
 `constraints/budgets` CONFIG bound to that cell's `solus_subsection` node.
+
+**A test's payload** (`tests`, SOLUSDEV-330 P9; `livebench/sim_tests/sim_test_types.py`). A PATCH
+takes `BenchTestSpec`, the editable part (`PAYLOAD_MODELS[("tests", None)]`); the entry stores
+`StoredBenchTest`. Every model is frozen and `extra="forbid"`. Strictness is per field: every
+float is strict and finite (an int or a float, never `"1"`, `true`, `NaN` or `inf`), every int and
+bool strict; a UUID is a UUID or its canonical text (never `"1"`, an int or a braced UUID); every
+time is an aware UTC ISO string.
+
+```text
+PartTarget      {part_id: UUID, rad: float, |rad| ≤ 1000}
+SimWaypoint     {t_s: float 0..60, targets: [PartTarget] 1..16, unique part_id}
+SimSweep        {part_id: UUID, lower_rad: float, upper_rad: float (|x| ≤ 1000, lower < upper), speed_rad_s: float, 0 < x ≤ 1000}
+SimRoutine      {kind: joint_trajectory|sweep, duration_s: float 1..60, waypoints: [SimWaypoint] ≤ 16 | null (t_s strictly increasing, each ≤ duration_s), sweep: SimSweep|null}
+                # joint_trajectory: waypoints and no sweep; sweep: a sweep and no waypoints
+PassClause      {rule_ids: [str] 1..18 (each ^[a-z][a-z0-9_]{0,63}$, unique, sorted), part_ids: [UUID] ≤ 16 unique (empty: every part of the test), severity_at_least: info|warning|critical = warning}
+BenchTestSpec   {schema_version: 1, part_ids: [UUID] 1..16 unique, routine: SimRoutine, pass_rule: [PassClause] 1..8, notes: str ≤ 1000 (printable apart from newlines) | null}
+                # part_ids are every part of the test: the parts the routine DRIVES (its waypoint targets, or its sweep part) and
+                # parts it only WATCHES (named in a clause). Every waypoint target and the sweep part is in part_ids; every clause's part_ids is a subset.
+FailingFinding  {finding_id: UUID, rule_id: str (the rule id pattern), part_id: UUID, severity: info|warning|critical, at}
+JudgedResult    {verdict: passed|failed|not_judged, where: sim|hardware, at, fingerprint: 64 hex, session_id: UUID|null, run_id: UUID|null, sim_run_id: UUID|null,
+                 failing: [FailingFinding] ≤ 8, failing_count: int ≥ 0,
+                 reason: no_part_checked|rules_not_checkable|other_routine|not_finished|test_changed|not_started|routine_ended|routine_limited|not_in_graph|null,
+                 routine_end: ^[a-z][a-z0-9_]{0,31}$ (strict) | null = null (never written when null)}
+                # reason set exactly when verdict is not_judged; failing empty unless failed
+                # P9H: routine_end only when where is hardware; sim_run_id null when where is hardware;
+                # not_started, routine_ended, routine_limited, not_in_graph only when where is hardware;
+                # a not_in_graph result has session_id, run_id and routine_end null
+RunningMark     {session_id: UUID, run_id: UUID|null, started_by: UUID, started_at, expires_at, fingerprint: 64 hex, routed_digest: 64 hex,
+                 provider: ^[a-z][a-z0-9_]{0,31}$, opened_session: bool, opened_recording: bool,
+                 scene_ref: str 1..512|null = null, where: sim|hardware = sim, robot_id: UUID|null = null}
+                # P9H: where is hardware exactly when robot_id is set; a hardware mark has provider "hardware", run_id null,
+                # opened_session false, opened_recording false, scene_ref null; a sim mark never has provider "hardware"
+StoredBenchTest {schema_version: 1, spec: BenchTestSpec, fingerprint: 64 hex, last_result: JudgedResult|null = null, running: RunningMark|null = null}
+```
+
+- **A test names parts by id only**, never by name, device or port; every reader resolves names
+  in the viewer's scope (§1, "Who sees a test").
+- **A test is data, never code.** Its pass rule is a closed schema: rule ids of the bench's
+  `SIGNAL_RULES`, part ids, a severity from the enum. It is validated at every save (the card,
+  this PATCH) and again at every run. Nothing in a test is evaluated, formatted into a command
+  line, or given to SOL as an instruction; its name and notes are shown as text only.
+- **The fingerprint** is the sha256 hex of the spec without `notes` (the entry's name is not in
+  it either), so renaming or annotating a test keeps its last result.
+- **The last result** (`last_result`) and the running mark (`running`) are written only by Solus
+  code, when `bench.run_test` starts and judges ([simulation.md](simulation.md), "The Simulation
+  node"). A running mark whose `expires_at` (start + `duration_s` + 120 s) has passed is not
+  running anywhere.
+- **A test on hardware** (SOLUSDEV-330 P9H; [simulation.md](simulation.md) §8a, "A test's run on
+  hardware"). Its mark carries `where: "hardware"` and the `robot_id` of the test's robot, with
+  `provider: "hardware"`, no Run, nothing opened and no scene; it expires at start + `duration_s` +
+  300 s (`HARDWARE_GRACE_SECONDS`, time to read and approve the routine's card). A stored mark
+  without the two keys reads as a sim mark; a sim mark is written without them (an entry stored
+  before P9H keeps its bytes) and a hardware mark always with both. Its result carries `where: "hardware"`, `sim_run_id`
+  null, `run_id` the routine's own Run and `routine_end` that Run's end reason (`done`, `stopped`,
+  …; null when none was read: a Run that never closed, or one lost or unreadable without one); a
+  stored result without `routine_end`
+  reads. The four hardware reasons: `not_started` (the routine did not run while the test
+  waited: SOL's call refused, the card rejected, expired or never decided, or the routine closed
+  `not_started`), `routine_ended` (it stopped before it finished), `routine_limited` (the robot's
+  limits changed the routine) and `not_in_graph` (its hardware left the project graph). A
+  hardware result names no session, Run or end reason when it is `not_in_graph` or was written
+  without looking at the graph (`not_finished` from the lazy expiry). A test runs on hardware
+  only when its robot and parts are in the project graph (decision 17), so a hardware result
+  never tells a teammate about hardware outside the graph.
+
+| Bound                     | Value              | Reason                                                                                                        |
+| ------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------- |
+| name                      | 120 characters     | a row; the bound of a simulation model's name                                                                 |
+| notes                     | 1,000 characters   | data on a row's detail, never in a sentence Solus writes for SOL                                              |
+| parts, waypoints          | 16 each            | the routine tool's own bound: one routine moves at most 16 joints                                             |
+| duration                  | 1 to 60 s          | the routine tool's bounds                                                                                     |
+| a target, a sweep's range | ±1000 rad          | a target past ±1000 rad is a typo; inside the routine tool's bound                                            |
+| sweep speed               | at most 1000 rad/s | the routine tool's sweep speed bound                                                                          |
+| clauses                   | 8                  | one card lists every row (42 rows at most, of 50)                                                             |
+| rule ids a clause         | 18                 | the bench's `SIGNAL_RULES` count when tests were added (asserted never to shrink below it)                    |
+| failing findings kept     | 8 (count whole)    | a row and a tool answer stay small                                                                            |
+| stored payload            | 48 KiB of JSON     | the largest test the other bounds allow is about 34 KB; checked on every write, it refuses junk through PATCH |
+| running grace             | 120 s past routine | a turn may take that long to call judge                                                                       |
+| hardware running grace    | 300 s past routine | P9H: time to read and approve the routine's card                                                              |
 
 ### 2.2 CONFIG entries (SOLUSDEV-251; ADR-034 amendment 2026-09-07)
 
@@ -283,7 +406,9 @@ path; a stored record never grants permission to execute an arbitrary path.
 
 Body is one of three shapes, discriminated by `kind`; unknown fields → `422`; unknown or retired
 `{section}` → `404`; `history` and `members` → `422` (history owns no rows; member preferences
-have their own route). Every shape may carry `subsection` (validated per §1; `422` when the
+have their own route); `tests` → `422 validation_error` `Tests are saved by SOL with
+bench.save_test. Edit or delete one here once it exists.` for any body kind, with nothing written
+(a typed text has no routine and no rule, so it cannot be a test; §1). Every shape may carry `subsection` (validated per §1; `422` when the
 section has fixed subsections and the value is not one of them, or when `errors` is given one;
 omitted on a fixed-vocabulary section → `null`, and the entry hangs off the section node;
 defaulted to `general` for goals). Text/artifact shapes may include optional
@@ -306,8 +431,9 @@ defaulted to `general` for goals). Text/artifact shapes may include optional
 
 The client first uploads the bytes through the existing `POST …/artifacts` (artifacts.md §2,
 all its caps and limiters apply), then files the returned `artifact_id` here. The artifact must
-be live, unconsumed, belong to **this** project, and not be a run's or presence plan's document
-the caller may not see (hardware.md §1a) — anything else is `404`. Filing sets
+be live, unconsumed, belong to **this** project, not be a run's or presence plan's document
+the caller may not see, and not be a run's own file (a full-rate segment, a sensor or video
+file; hardware.md §1a) — anything else is `404`. Filing sets
 `artifacts.retained = true`, creates the `document` node (attrs: `artifact_id`, `media_type`,
 `size_bytes`, `filename`, `section`) and the `.solus → document` `references` edge, and returns
 the entry (`201`). `name` (≤255) is the node's display name; the `ArtifactRef` carries none.
@@ -351,11 +477,36 @@ in the inspector composer; no hidden provider content edit occurs.
 
 ### 3.2 PATCH `/entries/{entry_id}/payload` — typed metadata (member+)
 
-`{payload: object}` for a TEXT/SOL entry in `goals`, `constraints/{rules,compliance,style}` or
-`errors`, validated by the model in §2.1 (`422` otherwise, including a cell whose model is system-written such as
+`{payload: object}` for a TEXT/SOL entry in `goals`, `constraints/{rules,compliance,style}`,
+`errors` or `tests`, validated by the model in §2.1 (`422` otherwise, including a cell whose model is system-written such as
 `constraints/budgets`; config and artifact entries → `409`). Replaces the whole payload. Goal link
 changes rewrite the goal's `verified_by` edges (P5-T5). Every successful patch publishes a
 `graph.changed` frame, so a mass/cost limit edit recomputes `constraints/budgets` (P5-T6).
+
+**A test** (`tests`, SOLUSDEV-330 P9): any member, no card. The body's `payload` is validated as
+`BenchTestSpec`, the editable part, so `fingerprint`, `last_result` and `running` are refused as
+unknown keys (`422`). Then `livebench/sim_tests/sim_test_edit.edited_test_payload` runs, in
+order; each refusal is `422 validation_error` with one fixed sentence that names nothing, and
+writes nothing:
+
+1. The stored payload must parse as `StoredBenchTest`, else `This test cannot be read; ask SOL
+to save it again.`
+2. Every rule id must be one of the bench's `SIGNAL_RULES`, else `A pass rule names a rule the
+bench does not have.`
+3. Every part id that is NOT in the stored spec must be a live part of this project that the
+   editor may see (the editor's bound scope), else `Unknown part in this project.` An id the
+   stored spec already names is kept even when the editor cannot see it: a teammate can edit the
+   rule of a test whose hidden part they cannot see, and learns nothing new about it.
+4. The parts must share one robot (a lone part is its own; a part id with no live entity is
+   skipped), else `A test's parts belong to one robot.`
+5. The merged test must fit in 48 KiB of JSON, else `This test is too large.`
+
+The merged test replaces the payload: the edited spec and its fingerprint; `last_result` kept
+only when the fingerprint is equal (an edit of the notes alone keeps it; a routine or rule edit
+clears it); `running` kept as it is. The shapes are asymmetric on purpose: `GET /solus` answers
+the stored `StoredBenchTest` (`spec`, `fingerprint`, `last_result`, `running`); a client that
+edits a test reads `payload.spec`, changes it, and sends that object alone as the PATCH's whole
+`payload`. A test's `.solus` edits emit main's `solus.entry_updated` (§7).
 
 ## 4. PATCH `/entries/{entry_id}` — edit (member+)
 
@@ -365,12 +516,20 @@ changes rewrite the goal's `verified_by` edges (P5-T5). Every successful patch p
 
 Text and SOL entries only. An artifact entry → `409 conflict` (remove and re-import instead).
 
+In `tests` the text is the test's name (§1): one printable line of 1 to 120 characters after
+`clean_text`; anything else is `422 validation_error` `A test's name is one line of at most 120
+characters.` Any member renames a test with no card; the name may equal another test's (§1).
+
 ## 5. DELETE `/entries/{entry_id}` — remove (member+)
 
 Soft-deletes the entry, its graph node and every edge touching it. For an artifact entry,
-it also soft-deletes the artifact row and removes the bytes from the store. For a robot's
+it also soft-deletes the artifact row and removes the bytes from the store, unless the artifact
+has an owner (`OWNED_TOOLS`: a run's saved manifest, segment or sensor file, a presence plan's
+source or binary). That artifact stays, row and bytes, with its run or plan. For a robot's
 hardware CONFIG entry, it also releases the robot computers the config names (§2.2). `204`; a
-second delete → `404`.
+second delete → `404`. An artifact entry whose artifact the caller may not read (a run's saved
+manifest withheld from them, hardware.md §1a) is the `404` of an unknown entry here, in the text
+and payload edits and in SOL's entry tools, so it deletes nothing.
 
 ## 6. The SOL tool — `add_solus_entry`
 
@@ -389,6 +548,12 @@ contract. Graph selection never calls this tool automatically. Explicit inspecto
 existing MessageCreate.mentions/project conversation, Guide/Expert, budgets, action admission
 and concrete confirmations. Automatic error filing (S5) is a later ticket.
 
+**No note in `tests` (SOLUSDEV-330 P9).** The tool's section enum and its description list every
+section but `tests` (built from a tuple that leaves it out), so its text is what it was before
+the eighth section. A handler call naming `tests` is refused (`invalid_args`) `The tests section
+takes no notes; save a test with bench.save_test.`; the enum refuses it first, and the handler
+check stays as defence. `history` and `members` take no notes either.
+
 ### 6.1 SOLUSDEV-252 — gated write tools (`agent/tools/solus_tools.py`)
 
 Registered alongside `add_solus_entry` via `register_solus_write_tools(registry,
@@ -398,12 +563,12 @@ card shows the exact edit (docs/contracts/action-gate.md); nothing runs before a
 preview that changed by decision time is STALE. Scope is bound by Solus code; a foreign or dead id
 is `not_found` (no existence oracle); every failure is `ToolResult(ok=false)`.
 
-| tool                        | params                                              | preview rows                                                                                                                                                                                                                                                                     |
-| --------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `edit_solus_entry`          | `{entry_id, text ≤4000}`                            | `Entry: <current text (≤500)> → <new text>`; artifact/config entry → `invalid_args`                                                                                                                                                                                              |
-| `delete_solus_entry`        | `{entry_id}`                                        | `Entry: <text or file name> → null`; an artifact entry's bytes are removed too. A hardware CONFIG entry that names robot computers adds `Robot computer: <n> connected → disconnected: its sign-in, host key record, approved folders, found code and survey are cleared` (§2.2) |
-| `set_hardware_config_field` | `{robot_entity_id, path (dotted), value (scalar)}`  | `<path>: <current or "(unset)"> → <value>`                                                                                                                                                                                                                                       |
-| `link_environment`          | `{name}` — the workspace environment observed by I3 | observed `type` / `name` / `packages` / `interpreter` / `path` / `python`                                                                                                                                                                                                        |
+| tool                        | params                                              | preview rows                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `edit_solus_entry`          | `{entry_id, text ≤4000}`                            | `Entry: <current text (≤500)> → <new text>`; artifact/config entry → `invalid_args`                                                                                                                                                                                                                                                                           |
+| `delete_solus_entry`        | `{entry_id}`                                        | `Entry: <text or file name> → null`; an artifact entry's bytes are removed too, but not those of an artifact with an owner (a run's or presence plan's, §5). A hardware CONFIG entry that names robot computers adds `Robot computer: <n> connected → disconnected: its sign-in, host key record, approved folders, found code and survey are cleared` (§2.2) |
+| `set_hardware_config_field` | `{robot_entity_id, path (dotted), value (scalar)}`  | `<path>: <current or "(unset)"> → <value>`                                                                                                                                                                                                                                                                                                                    |
+| `link_environment`          | `{name}` — the workspace environment observed by I3 | observed `type` / `name` / `packages` / `interpreter` / `path` / `python`                                                                                                                                                                                                                                                                                     |
 
 `link_environment` records one of this machine's code environments as an
 `environment/software` CONFIG entry (`services/code_env.py`, §2.3) with `author: "sol"`. The model supplies **only the name**:
@@ -599,15 +764,20 @@ Solus code binds it to the project and the requesting user. It is registered in
 `artifact.uploaded`. A CONFIG delete that releases a robot computer also files
 `hardware.host_released {brain_id, reason}` (§2.2).
 
+A test's `.solus` edits keep these events unchanged (`solus.entry_updated` for a rename or a
+payload edit, `solus.entry_deleted` for a delete). A test's own events (`bench.test_saved` when
+the card's approval writes it, `bench.test_started`, `bench.test_judged`, and `bench.scene_picked`
+for a scene turn) are bench events, listed in [API.md](API.md).
+
 ## 8. Error catalogue
 
-| HTTP | `error.code`       | Where                                                                                                                                                                   |
-| ---- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 401  | `unauthorized`     | missing/invalid JWT                                                                                                                                                     |
-| 403  | `forbidden`        | write as viewer / share-only user                                                                                                                                       |
-| 404  | `not_found`        | non-member project; unknown or retired section; unknown/foreign/dead artifact, entry or context                                                                         |
-| 409  | `conflict`         | PATCH on an artifact or config entry; payload PATCH on a config entry                                                                                                   |
-| 422  | `validation_error` | blank/over-long text, unknown fields, wrong fields for `kind`, bad subsection, POST into `history`/`members`, full section, bad or misplaced config payload or metadata |
+| HTTP | `error.code`       | Where                                                                                                                                                                                                                |
+| ---- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 401  | `unauthorized`     | missing/invalid JWT                                                                                                                                                                                                  |
+| 403  | `forbidden`        | write as viewer / share-only user                                                                                                                                                                                    |
+| 404  | `not_found`        | non-member project; unknown or retired section; unknown/foreign/dead artifact, entry or context                                                                                                                      |
+| 409  | `conflict`         | PATCH on an artifact or config entry; payload PATCH on a config entry                                                                                                                                                |
+| 422  | `validation_error` | blank/over-long text, unknown fields, wrong fields for `kind`, bad subsection, POST into `history`/`members`/`tests`, full section, bad or misplaced config payload or metadata, a test's name or payload (§3.2, §4) |
 
 ## 9. History (SOLUSDEV-320)
 
@@ -631,6 +801,7 @@ feed (`/teams/{id}/activity`) serializes the same two new fields. Migration
 | `edge.confirmed` / `edge.declined` | `POST …/edges/{id}/confirm` / `decline`                                                                                                                                                                                                                                 | `[src, dst]`                                                                                                       | —                         | `{edge_id, relation_type, reason}`                                                                                                                                                                                                                                                                |
 | `firmware.flashed`                 | `agent/tools/flash_history.record_tool_history`, called from the runner's post-dispatch hook and `confirmations.decide_confirmation` — an executed `code.arduino_upload` whose result says `device_state: flashed` (a failed, refused or unknown-state flash is no row) | `[part or robot, brain]` from the stored call's `part_entity_id` and `brain_id`, each only when this project's     | —                         | `{tool, device_ref, brain_id, sketch, commit, size_bytes, saved_readback_id}` — from the STORED call's stamps (hardware.md §4): `commit` is the 12-hex head, `-dirty` appended for uncommitted sketch changes, null when not in git; `saved_readback_id` is the chip read the card named, or null |
 | `firmware.read`                    | the same writer and sites — an executed `code.arduino_read_chip` that answered `ok` with a chip signature (a dry run or a failed read is no row)                                                                                                                        | as `firmware.flashed`                                                                                              | —                         | `{tool, device_ref, brain_id, sketch, readback_id, size_bytes, signature, answered_fqbn, match_commit}` — `readback_id` is null when the dump could not be kept, `match_commit` null for an unknown build                                                                                         |
+| `calibration.saved`                | `agent/tools/hardware_calibration.SaveCalibration` via `livebench/robot_link/bus_route.note_saved` (one per save that wrote at least one part, in its transaction)                                                                                                      | the parts written                                                                                                  | —                         | `{routed: bool, versions: {part_id: config_version written}, entries: {part_id: config entry id at that version}}`                                                                                                                                                                                |
 | `config.bumped`                    | `hardware/store.put_entity_config` (every saved version)                                                                                                                                                                                                                | `[subject]`                                                                                                        | —                         | `{entry_id, config_version}`                                                                                                                                                                                                                                                                      |
 | `finding.resolved`                 | `graph/findings.resolve_finding`                                                                                                                                                                                                                                        | `[finding, *subjects]`                                                                                             | the `fix_ref`             | `{finding_id, rule_id, entry_id}`                                                                                                                                                                                                                                                                 |
 | `goal.status_changed`              | `PATCH …/solus/entries/{id}/payload` (§2.1)                                                                                                                                                                                                                             | `[goal node]`                                                                                                      | first linked conversation | `{entry_id, from, to}`                                                                                                                                                                                                                                                                            |

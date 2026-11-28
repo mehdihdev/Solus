@@ -8,9 +8,21 @@
 # one of its fixed candidates, so nothing is PATH-resolved at spawn.
 FROM node:22.22.3-bookworm-slim AS node
 
+# SOLUSDEV-330 P7 (decision 43): Solus's decode-only ffmpeg (LGPL-2.1+, no network code), built
+# for the architecture this image is built for, by the same recipe as on a dev box.
+FROM python:3.12-slim AS look-decoder
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential curl ca-certificates xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+COPY scripts/build-look-decoder.sh /tmp/build-look-decoder.sh
+RUN SOLUS_BENCH_LOOK_DECODER_BIN=/opt/solus/look-decoder/bin/ffmpeg bash /tmp/build-look-decoder.sh
+
 FROM python:3.12-slim
 WORKDIR /app
 RUN pip install --no-cache-dir uv
+# The API's user cannot write the code it runs (see the last stage's note), so Python cannot
+# cache bytecode at run time: uv compiles every package it installs here, while root builds.
+ENV UV_COMPILE_BYTECODE=1
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
@@ -34,6 +46,9 @@ COPY packages/api/migrations ./packages/api/migrations
 
 # Now install the API and its runtime contracts package from the real sources.
 RUN uv sync --frozen --no-dev --package solus-api
+# The two source trees are imported in place (editable installs): compile them too, so the API
+# and every converter or decoder child start from cached bytecode.
+RUN /app/.venv/bin/python -m compileall -q packages/api/src packages/contracts/python
 
 # The bridge allowlists (~250K). Without these the image has no
 # `integrations/` at all, `load_allowlist` finds nothing, and every tool a
@@ -63,6 +78,8 @@ RUN for lock in integrations/mcp/*/package-lock.json; do \
 # - `--no-sync` runs in the already-synced env: no resolver/network at boot,
 #   and no accidental dev-group install (`uv run` would otherwise sync it).
 # - `solus_api.main` is factory-only; uvicorn must be given --factory.
+# - The one-shot steps (migrations, the corpus) go through `uv run`; the server does not: the
+#   entrypoint execs the environment's own uvicorn (`uv sync` above put it in /app/.venv).
 COPY <<'EOF' /app/entrypoint.sh
 #!/bin/sh
 set -eu
@@ -81,7 +98,12 @@ timeout "$CORPUS_TIMEOUT" uv run --no-sync --package solus-api python -m solus_a
     || echo "[solus-api] corpus ingest FAILED — serving the previously applied corpus"
 echo "[solus-api] starting uvicorn"
 cd /app
-exec uv run --no-sync --package solus-api uvicorn --factory solus_api.main:create_app \
+# The server is the process itself, never a child of `uv run` (SOLUSDEV-330): the API marks
+# itself non-dumpable at startup, and a wrapper above it would stay readable by the same user
+# for the life of the container while holding this whole environment. These two variables are
+# what `uv run` would have set for it.
+export VIRTUAL_ENV=/app/.venv PATH="/app/.venv/bin:$PATH"
+exec /app/.venv/bin/uvicorn --factory solus_api.main:create_app \
     --host 0.0.0.0 --port 8000
 EOF
 RUN chmod +x /app/entrypoint.sh
@@ -89,9 +111,20 @@ RUN chmod +x /app/entrypoint.sh
 # The API and TypeScript share these runtime customer-design detection rules.
 COPY packages/shared-types/fixtures/tool-knowledge/customer-shapes.json ./packages/shared-types/fixtures/tool-knowledge/customer-shapes.json
 
+# SOLUSDEV-330 P7 (decision 43): the decode-only ffmpeg, root-owned and 0755 (not writable by
+# the API's user); the setting names it, so recorded H.264 looks decode with Solus's own build.
+COPY --from=look-decoder /opt/solus/look-decoder /opt/solus/look-decoder
+ENV SOLUS_BENCH_LOOK_DECODER_BIN=/opt/solus/look-decoder/bin/ffmpeg
+
 # Least privilege: nothing in the boot sequence needs root (uvicorn binds 8000,
 # migrations only talk to the DB). uv needs a writable cache dir as non-root.
-RUN useradd --create-home --uid 10001 solus && chown -R solus:solus /app
+# SOLUSDEV-330 (the containment security review): /app stays ROOT-OWNED. The API's user can
+# read and run the code and the environment and cannot rewrite them, so a child process taken
+# over by hostile input (a recording, a video) cannot plant code that the API or the next
+# child later imports. Nothing under /app is written at run time: the recording spools
+# default to the system temp directory, artifacts and CAD go to their buckets, uv's cache is
+# below, and bytecode was compiled above.
+RUN useradd --create-home --uid 10001 solus
 USER solus
 ENV UV_CACHE_DIR=/tmp/uv-cache
 

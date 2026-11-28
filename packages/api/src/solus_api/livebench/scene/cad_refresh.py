@@ -178,9 +178,12 @@ class RefreshPlan:
     models: list[ModelCapture]
     force: bool = False
     imports: list[uuid.UUID] = field(default_factory=list)
+    unit_key: str | None = None  # a unit sync's plan: only scenes wholly inside that document
 
 
-async def prepare(session: AsyncSession, source_id: uuid.UUID) -> RefreshPlan:
+async def prepare(
+    session: AsyncSession, source_id: uuid.UUID, *, unit_key: str | None = None
+) -> RefreshPlan:
     source = await session.get(Source, source_id)
     if source is None:
         raise ValueError("Source missing")
@@ -206,6 +209,7 @@ async def prepare(session: AsyncSession, source_id: uuid.UUID) -> RefreshPlan:
             user_id = uuid.UUID(row.attrs["cad_bound_by"])
         except (ValueError, KeyError, TypeError):
             continue
+        own: set[tuple[str, str]] = set()
         for binding in bindings:
             try:
                 identity = uuid.UUID(binding["source_entity_id"])
@@ -224,10 +228,13 @@ async def prepare(session: AsyncSession, source_id: uuid.UUID) -> RefreshPlan:
                     document, element, _, _ = target_of(entity)
                 except APIError:
                     continue
-                targets.add((document, element))
+                own.add((document, element))
+        if unit_key is not None and {document for document, _ in own} != {unit_key}:
+            continue  # a scene of another document stays as it was
+        targets |= own
         models.append(ModelCapture(row.id, row.version, copy.deepcopy(bindings), user_id))
         force = force or row.attrs.get("refresh_status") == "queued"
-    imports = await pending_imports(session, source.project_id, source_id, targets)
+    imports = await pending_imports(session, source.project_id, source_id, targets, unit_key)
     return RefreshPlan(
         source_id,
         source.project_id,
@@ -235,6 +242,7 @@ async def prepare(session: AsyncSession, source_id: uuid.UUID) -> RefreshPlan:
         models,
         force or bool(imports),
         imports,
+        unit_key,
     )
 
 
@@ -243,6 +251,7 @@ async def pending_imports(
     project_id: uuid.UUID,
     source_id: uuid.UUID,
     targets: set[tuple[str, str]],
+    unit_key: str | None = None,
 ) -> list[uuid.UUID]:
     from .cad_import import IMPORT_KIND
 
@@ -262,6 +271,8 @@ async def pending_imports(
     )
     for row in pending:
         root = await session.get(GraphEntity, uuid.UUID(row.attrs["source_entity_id"]))
+        if root is not None and unit_key not in (None, root.attrs.get("document_id")):
+            continue  # another document's import waits for its own sync
         if root is not None and root.source_id == source_id:
             targets.add(
                 (str(root.attrs.get("document_id", "")), str(root.attrs.get("element_id", "")))
@@ -474,6 +485,7 @@ async def complete(
             and sync.source_id == plan.source_id
             and sync.project_id == plan.project_id
             and sync.status == JobStatus.SUCCEEDED
+            and sync.unit_key == plan.unit_key  # a unit's plan completes on that unit's sync
         )
     await complete_imports(maker, store, plan, succeeded)
     for model in plan.models:
@@ -592,3 +604,42 @@ async def output_status(service: SceneService, attrs: dict[str, Any]) -> str:
         except (APIError, ValueError, KeyError):
             return "stale"
     return "current"
+
+
+async def capture_stored(
+    maker: async_sessionmaker[AsyncSession], plan: RefreshPlan, connector: Any, cache: Any
+) -> bool:
+    """SOLUSDEV-330 P8-30b: feed `plan.capture` every target's export as an earlier fetch stored
+    it, through the connector's `stored_export` hook (no client, no credential, no call). False,
+    feeding nothing, when the hook is absent or any target's leaf or export is gone."""
+    from solus_api.services.connections import account_ref_for
+
+    hook, targets = getattr(connector, "stored_export", None), sorted(plan.capture.targets)
+    async with maker() as session:
+        source = await session.get(Source, plan.source_id)
+        read = [await _stored_leaf(session, plan, target) for target in targets]
+    leaves = [leaf for leaf in read if leaf is not None]
+    if hook is None or source is None or len(leaves) != len(targets):
+        return False
+    found = []
+    for (document, element), leaf in zip(targets, leaves, strict=True):
+        text = await hook(cache, account_ref_for(source), dict(leaf.attrs))
+        if not isinstance(text, str) or not text:
+            return False
+        found.append((document, element, str(leaf.attrs.get("observed_microversion")), text))
+    for item in found:
+        plan.capture.observe(*item)
+    return True
+
+
+async def _stored_leaf(
+    session: AsyncSession, plan: RefreshPlan, target: tuple[str, str]
+) -> GraphEntity | None:
+    shape = {"document_id": target[0], "element_id": target[1], "is_assembly": False}
+    found: GraphEntity | None = await session.scalar(
+        select(GraphEntity).where(
+            GraphEntity.project_id == plan.project_id, GraphEntity.source_id == plan.source_id,
+            GraphEntity.deleted_at.is_(None), GraphEntity.attrs.contains(shape),
+        ).order_by(GraphEntity.id).limit(1)
+    )  # fmt: skip
+    return found

@@ -43,7 +43,9 @@ def _seed_project(db: MigrationDatabase) -> uuid.UUID:
 
 def test_the_revision_descends_from_the_previous_head_and_is_the_only_head() -> None:
     script = ScriptDirectory(str(API_DIR / "migrations"))
-    assert script.get_heads() == [REVISION]
+    heads = script.get_heads()
+    assert len(heads) == 1  # one head; a later migration of any phase may sit above REVISION
+    assert REVISION in {rev.revision for rev in script.walk_revisions(base="base", head=heads[0])}
     revision = script.get_revision(REVISION)
     assert revision is not None
     assert revision.down_revision == PREVIOUS

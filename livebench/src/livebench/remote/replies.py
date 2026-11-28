@@ -110,8 +110,8 @@ def _clean_list(reply: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _clean_ping(reply: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
-    robot = reply.get("time_ns")
-    if type(robot) is not int or abs(robot - _now_ns()) > CLOCK_SPAN_NS:
+    robot, mono = reply.get("time_ns", False), reply.get("mono_ns", False)  # >> 63: out of range
+    if {type(robot), type(mono)} != {int} or abs(robot - _now_ns()) > CLOCK_SPAN_NS or mono >> 63:
         raise _bad()
     return reply
 

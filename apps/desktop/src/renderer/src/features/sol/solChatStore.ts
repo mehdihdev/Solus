@@ -42,9 +42,10 @@ import { processIdOf, rememberProcessOwner, resetProcessOwners } from './process
 import type { WakeStart } from './processWake'
 import { attachResearchSources } from './researchSources'
 import { addThought } from './thinking'
+import { attachAskedRows } from './solAskedRows'
 import { foldToolTurns } from './historyFold'
 import { applyContextUsed } from './contextUsed'
-import { notifyAway } from './solAway'
+import { declinedBenchNotice, notifyAway } from './solAway'
 import {
   MAX_TURN_CHARS,
   appendContent,
@@ -364,13 +365,14 @@ const RESUME_PROMPT = 'your approved command'
  *  resumes, once, after that reply. With `conversationId` (a card decided outside the thread) it
  *  opens that conversation first; without, it goes only in the conversation it was decided in —
  *  the person opening another chat meanwhile drops it. `forceConfirmation` given (the Hardware
- *  surface, SOLUSDEV-326) overrides the session's choice. */
+ *  surface, SOLUSDEV-326) overrides the session's choice; `surface` marks a Live Bench resume. */
 export function resumeTurn(
   projectId: string,
   confirmationId: string,
   actionMode: SolActionMode,
   forceConfirmation?: boolean,
-  conversationId?: string
+  conversationId?: string,
+  surface?: 'bench'
 ): Promise<void> {
   const decidedIn = selectSession(useSolChatStore.getState(), projectId).conversationId
   const start = async (): Promise<void> => {
@@ -383,7 +385,8 @@ export function resumeTurn(
       content: '',
       actionMode,
       resumeConfirmationId: confirmationId,
-      ...confirmationOptions({ forceConfirmation: forceConfirmation ?? session.forceConfirmation })
+      ...confirmationOptions({ forceConfirmation: forceConfirmation ?? session.forceConfirmation }),
+      ...(surface ? { surface } : {})
     })
   }
   return afterLiveTurn(projectId, conversationId, start, undefined)
@@ -449,6 +452,7 @@ export async function runTurn(
   }))
   refreshStreaming()
   let failed = false
+  let quiet = false
   try {
     const activeId = await resolveConversationId(projectId, prompt)
     const controller = new AbortController()
@@ -468,6 +472,7 @@ export async function runTurn(
   } catch (error: unknown) {
     failed = !resumeRefusal(projectId, assistantId, patch, error, input.notice !== undefined)
     if (failed) failTurn(projectId, patch, batcher, error)
+    quiet = declinedBenchNotice(input.notice, error)
   } finally {
     // Text still buffered when the stream ends lands before the turn settles
     // (a cancelled turn's batcher is already disposed, so this is inert).
@@ -475,7 +480,8 @@ export async function runTurn(
     if (batchers.get(projectId) === batcher) batchers.delete(projectId)
     // Only the send that still owns the turn cleans up — a cancelled turn
     // settling late must not clobber a newer send's state.
-    if (turnTokens.get(projectId) === turnToken) settleTurn(projectId, prompt, failed)
+    if (turnTokens.get(projectId) === turnToken) settleTurn(projectId, prompt, failed, quiet)
+    void attachAskedRows(useSolChatStore, patchSession, projectId, assistantId, decidedApprovals)
   }
   return !failed
 }
@@ -555,7 +561,7 @@ function failTurn(projectId: string, patch: Patch, batcher: TokenBatcher, error:
 /** End-of-turn bookkeeping for the send that still owns the turn: release the
  *  controller, stop the pulse, mirror the settled transcript to the ~/.solus
  *  cache, and raise the away toast when nobody was watching. */
-function settleTurn(projectId: string, prompt: string, failed: boolean): void {
+function settleTurn(projectId: string, prompt: string, failed: boolean, quiet: boolean): void {
   turnTokens.delete(projectId)
   controllers.delete(projectId)
   patchSession(projectId, (s) => ({ ...s, streaming: false }))
@@ -564,7 +570,7 @@ function settleTurn(projectId: string, prompt: string, failed: boolean): void {
   if (session.conversationId !== null) {
     writeCachedChat(projectId, session.conversationId, session.items)
   }
-  notifyAway(projectId, prompt, failed)
+  if (!quiet) notifyAway(projectId, prompt, failed)
 }
 
 /** Drop the decided card from whichever message carries it. `null` is a refusal: the card goes
@@ -645,7 +651,7 @@ export async function decideConfirmation(
   projectId: string,
   confirmationId: string,
   decision: 'approve' | 'reject',
-  options?: { actionMode?: SolActionMode; forceConfirmation?: boolean }
+  options?: { actionMode?: SolActionMode; forceConfirmation?: boolean; surface?: 'bench' }
 ): Promise<void> {
   // Clear ONLY on success — ConfirmationCard owns the failure state (CTR-03).
   const generation = identityGeneration
@@ -654,9 +660,9 @@ export async function decideConfirmation(
   const approving = decision === 'approve' && tool !== null
   const tracked = approving && hasCommandOutput(tool)
   const resume = (): void => {
-    if (options?.actionMode) {
-      void resumeTurn(projectId, confirmationId, options.actionMode, options.forceConfirmation)
-    }
+    const { actionMode, forceConfirmation, surface } = options ?? {}
+    if (!actionMode) return
+    void resumeTurn(projectId, confirmationId, actionMode, forceConfirmation, undefined, surface)
   }
   if (tracked) runs.begin(projectId, confirmationId, tool)
   const args = [projectId, confirmationId, decision, tracked, generation] as const

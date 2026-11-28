@@ -102,6 +102,7 @@ def create_turn_sync(request: Any, settings: Any, ctx: Any, maker: Any) -> Onsha
             background,
             settings.model_copy(update={"sync_inline": False}),
             Response(),
+            after_write=True,
         )
         launch_background(background)
         return job

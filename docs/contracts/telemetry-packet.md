@@ -41,14 +41,14 @@ that mechanically one layer up.
 `packages/api/src/solus_api/graph/packet.py` · `TelemetryPacket` (Pydantic v2, `frozen=True`,
 `extra="forbid"`).
 
-| field            | type                 | required            | meaning                                                                                            |
-| ---------------- | -------------------- | ------------------- | -------------------------------------------------------------------------------------------------- |
-| `device_id`      | `str`, 1–512         | yes                 | Identity of the device **or topic**. Resolved against `graph_entity.external_ref`, project-scoped. |
-| `timestamp`      | `datetime`, tz-aware | yes                 | Wall-clock instant of the reading. Naive datetimes are rejected.                                   |
-| `values`         | `dict[str, float]`   | yes                 | Signal name → finite value. 1–256 entries, names ≤128 chars.                                       |
-| `schema_version` | `int` ≥ 1            | no (default `1`)    | Wire-format version (§4).                                                                          |
-| `seq`            | `int` ≥ 0 \| `None`  | no (default `None`) | Monotonic per-device counter (§3).                                                                 |
-| `units`          | `dict[str, str]`     | no (default `{}`)   | Unit symbol per signal, ≤32 chars. Keys must be a subset of `values`.                              |
+| field            | type                 | required            | meaning                                                                                                                                                                                                                                                                                      |
+| ---------------- | -------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `device_id`      | `str`, 1–512         | yes                 | Identity of the device **or topic**. Resolved against `graph_entity.external_ref`, project-scoped.                                                                                                                                                                                           |
+| `timestamp`      | `datetime`, tz-aware | yes                 | Instant of the reading as the producer stamped it. Wall clock when the producer has one. A producer without one (a board sending time since boot) or a recorded stream may send another clock; that is valid and is placed on the session axis at ingest (§3). Naive datetimes are rejected. |
+| `values`         | `dict[str, float]`   | yes                 | Signal name → finite value. 1–256 entries, names ≤128 chars.                                                                                                                                                                                                                                 |
+| `schema_version` | `int` ≥ 1            | no (default `1`)    | Wire-format version (§4).                                                                                                                                                                                                                                                                    |
+| `seq`            | `int` ≥ 0 \| `None`  | no (default `None`) | Monotonic per-device counter (§3).                                                                                                                                                                                                                                                           |
+| `units`          | `dict[str, str]`     | no (default `{}`)   | Unit symbol per signal, ≤32 chars. Keys must be a subset of `values`.                                                                                                                                                                                                                        |
 
 **One identity key, deliberately.** The ticket says "device/topic id"; `device_id` carries both. A
 ROS topic name _is_ the `device_id` for a ROS source. A second field would force every consumer to
@@ -85,7 +85,7 @@ packet carries neither field, and no packet field is added.
 
 ## 3. Two clocks, and why
 
-`timestamp` is wall-clock; `seq` is monotonic. They are not redundant.
+`timestamp` is the producer's clock (wall clock when it has one); `seq` is monotonic. They are not redundant.
 
 Windows bucket by `timestamp`, and correlating a telemetry event with a commit or a CAD edit needs
 real time. But a real robot's clock drifts and gets NTP-corrected _backwards_, which reorders
@@ -105,8 +105,36 @@ part's data is derived from the topology by `hardware.topology.clock_source`:
 - A part behind two brains needs the endpoint its data came through.
 - Anything ambiguous or unrecorded is unknown, never guessed.
 
-Recording the offset is the only part done here. Applying it to `timestamp` at ingest belongs to
-the Live Bench branch. `timestamp` keeps its meaning and no packet field changes.
+**The session time axis (SOLUSDEV-330 P3).** Recording a brain's offset is done by onboarding;
+applying an offset is done by Live Bench, and only to packets that arrive through a bench session.
+The session tap stamps each packet's host arrival time once. Per device it decides the basis from
+the first packet: within 5 s of arrival is `wall` and is left as sent; before 2001-01-01 is
+`since_boot`; any other is `recorded`. A `since_boot` or `recorded` stream is placed: placed =
+producer timestamp (unwrapped) + offset, where the offset is first the minimum of arrival − producer
+time over the first packets (at least 8 packets and 0.5 s; at most 2 s), and then follows the lower
+envelope of the last 10 s at no more than 10 ms per second. A placed time is never later than its
+arrival and, between host steps, never earlier than the device's previous placed time. A producer time that falls back
+while `seq` keeps counting, by a power of two of microseconds (2^32 for `micros()`), is a wrap and is
+unwrapped; one whose `seq` falls back below 16, or falls back with its producer time more than 1 s
+back, is a producer restart, and the offset is estimated again (a `seq` that falls back a little with
+its time is a late packet). After a host suspend or clock step of more than 1 s the session's axis
+follows the host's wall clock, and every placed stream estimates its offset again.
+`TelemetryPlumbing.ingest` writes the placed time to the buffers; the recording keeps the producer's
+own time beside it (`producer_at`). A packet that arrives without a session, and every packet of a
+simulator session, is stored as sent. No packet field is added and `SCHEMA_VERSION` does not change.
+
+**A robot link (SOLUSDEV-330 P10).** A packet that arrives over a robot computer's link (ADR-044
+item 5) is placed with the link's measured offset instead of an estimate: placed = producer
+timestamp (unwrapped) + the link's offset, where the offset is laptop time minus robot time,
+measured over the SSH control channel when the link opens (the minimum round trip of 8 pings) and
+then refined from the link's echoes along the minimum round trip of the last 10 s, moving at no more
+than 10 ms per second. Such a packet is never held, keeps its basis word (`wall` within 5 s of
+arrival, else `recorded`), reads stamped by the device, and its clock method is `ssh-rtt8`, then
+`udp-echo`. A placed time is never later than its arrival nor earlier than the device's previous
+placed time. The link releases each channel's packets in order and drops, before the session sees
+it, a packet whose per-channel sequence is at or below one already released (counted as late, never
+placed), so the late-packet rule above does not apply to a robot link's sources. Nothing is written
+to the brain's recorded offset, and nothing is seeded from it.
 
 ## 4. Versioning — the load-bearing property
 
@@ -233,6 +261,7 @@ implementation.
 | Drop/reorder detection _using_ `seq`                           | LB-02 edge observers — the field is specified here, the detector is theirs                   |
 | Compression                                                    | Not contract material (transport-level concern)                                              |
 | Per-sample durable history / S3 offload                        | Out of scope — the buffer is live ephemeral values (LNK-06 decision 3)                       |
+| Clock offset applied at ingest                                 | SOLUSDEV-330 P3: session-side, no wire change                                                |
 
 ## 9. Cross-references
 

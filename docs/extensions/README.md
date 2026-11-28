@@ -1,7 +1,8 @@
 # Solus extensions — developer documentation
 
-Extensions add views to a Solus project: a **widget** on the Live Bench canvas, a **page** in the
-rail, and/or a detached **window**. Each view is plain HTML/JS/CSS that Solus loads inside a
+Extensions add views to a Solus project: a **widget** on the widget canvas (the widgets view,
+opened from the Live Bench card in the Workspace), a **page** in the rail, and/or a detached
+**window**. Each view is plain HTML/JS/CSS that Solus loads inside a
 sandboxed `<iframe>`; the only way out of that sandbox is a small, permission-checked
 `postMessage` API (the _bridge_) that the host executes on the extension's behalf with the signed-in
 user's session and the open project's scope.
@@ -29,7 +30,8 @@ Authority: the manifest is a contract (`docs/contracts/extension-manifest.md`, T
   JS, CSS, images, fonts and Markdown it needs. Nothing in a bundle is ever executed by Solus itself;
   files are served verbatim to the frame.
 - **One to three views**, declared in the manifest:
-  - `widget` — a slot on the Live Bench canvas; sized by a coarse hint (`compact | standard | wide | full`).
+  - `widget` — a slot on the widget canvas (the widgets view); sized by a coarse hint
+    (`compact | standard | wide | full`).
   - `page` — a full screen with an entry in the rail; needs a monochrome SVG icon and a label.
   - `window` — the same kind of frame in a second OS window, sized from the manifest.
 - **A sandbox**: `<iframe sandbox="allow-scripts">` served from `solus-ext://<id>/<version>/…`.

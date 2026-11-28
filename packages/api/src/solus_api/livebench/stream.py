@@ -21,6 +21,7 @@ from solus_api.core.security import decode_token
 from solus_api.deps import get_project_context
 from solus_api.graph.read_scope import resolve_scope
 from solus_api.graph.telemetry import TelemetryPlumbing
+from solus_api.livebench.bench_subjects import raw_devices_of_others, session_hidden
 from solus_api.livebench.sessions import SessionManager, SessionNotFoundError
 from solus_api.models import GraphEntity, User
 
@@ -60,6 +61,11 @@ async def authorize(
         try:
             await get_project_context(auth.project_id, user, db)
             session = state.bench_sessions.get(auth.project_id, identity)
+            # SOLUSDEV-330 P1: a session follows the hardware it listens to; one the caller may
+            # not see closes like one that does not exist.
+            owner = state.bench_sessions.owner_of(auth.project_id, identity)
+            if await session_hidden(db, auth.project_id, user.id, session, owner):
+                raise StreamClosedError(4404)
             scope = await resolve_scope(db, auth.project_id, user.id)
         except (APIError, SessionNotFoundError):
             raise StreamClosedError(4404) from None
@@ -89,13 +95,28 @@ async def authorize(
     return user_id, visible, expires
 
 
+def _shown_to(entity_id: uuid.UUID | None, visible: set[uuid.UUID], theirs: bool) -> bool:
+    """Whether a device reaches this viewer: a resolved one by its entity's visibility, an
+    unresolved one unless it is another member's (`theirs`; SOLUSDEV-330 P1)."""
+    return not theirs if entity_id is None else entity_id in visible
+
+
 async def snapshot(
     plumbing: TelemetryPlumbing,
     manager: SessionManager,
     project: uuid.UUID,
     identity: uuid.UUID,
     visible: set[uuid.UUID],
+    *,
+    viewer_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
+    """One frame of the session's devices. A resolved device is shown when its entity is in
+    `visible`. One that resolves to nothing has no visibility of its own: it is left out only
+    where it is another member's, by the one rule the REST reads use (`raw_devices_of_others`:
+    an unresolved device of a real session someone other than `viewer_id` owns). A sim or a
+    recording session's unresolved devices reach every viewer. With no `viewer_id` (the
+    default) none is left out. The rule is asked after each device's read, which waits: a
+    device that stopped resolving while the frame was built is judged as it is now."""
     session = manager.get(project, identity)
     if session.status == "ended":
         raise StreamClosedError(1000)
@@ -104,7 +125,12 @@ async def snapshot(
     devices = []
     for device_id in session.device_ids[:64]:
         view = await plumbing.snapshot_device(project, device_id)
-        if view.resolved_entity_id is not None and view.resolved_entity_id not in visible:
+        theirs = (
+            viewer_id is not None
+            and view.resolved_entity_id is None
+            and device_id in raw_devices_of_others(manager, project, viewer_id)
+        )
+        if not _shown_to(view.resolved_entity_id, visible, theirs):
             continue
         view = view.model_copy(update={"signals": view.signals[:64]})
         device = view.model_dump(mode="json")
@@ -150,8 +176,16 @@ def encode_snapshot(frame: dict[str, Any]) -> str:
 
 
 async def send_snapshots(
-    ws: WebSocket, auth: Authenticate, identity: uuid.UUID, visible: set[uuid.UUID], expires: float
+    ws: WebSocket,
+    auth: Authenticate,
+    identity: uuid.UUID,
+    visible: set[uuid.UUID],
+    expires: float,
+    *,
+    viewer_id: uuid.UUID | None = None,
 ) -> None:
+    """Stream frames until the socket, the token or the session ends. `viewer_id` is the member
+    on the socket: every frame leaves out another member's unresolved devices (`snapshot`)."""
     state = ws.app.state
     previous = None
     last_sent = time.monotonic()
@@ -173,7 +207,12 @@ async def send_snapshots(
             observed = current
             next_auth = time.monotonic() + REAUTHORIZE_SECONDS
         frame = await snapshot(
-            state.telemetry_plumbing, state.bench_sessions, auth.project_id, identity, visible
+            state.telemetry_plumbing,
+            state.bench_sessions,
+            auth.project_id,
+            identity,
+            visible,
+            viewer_id=viewer_id,
         )
         encoded = encode_snapshot(frame)
         payload = encoded if encoded != previous else None
@@ -214,7 +253,8 @@ async def connected(ws: WebSocket, identity: uuid.UUID) -> None:
         raise StreamClosedError(4429)
     counts[user] = counts.get(user, 0) + 1
     tasks = [
-        asyncio.create_task(send_snapshots(ws, auth, identity, visible, expires)),
+        # SOLUSDEV-330 P1: each frame asks which unresolved devices are another member's.
+        asyncio.create_task(send_snapshots(ws, auth, identity, visible, expires, viewer_id=user)),
         asyncio.create_task(reject_input(ws)),
     ]
     try:

@@ -38,11 +38,17 @@ class UploadBudget:
         self._redis = redis
         self._fallback = FixedWindowLimiter(window_seconds=window_seconds)
 
-    async def bump(self, key: str, amount: int = 1) -> int:
-        """Add `amount` to `key`'s current-window total and return the new total."""
+    def window(self) -> int:
+        """The index of the current window (wall clock). A caller that may give an amount back
+        later keeps it: a refund belongs to the window it was spent in, never to a later one."""
+        return int(time.time()) // self._window_seconds
+
+    async def bump(self, key: str, amount: int = 1, *, window: int | None = None) -> int:
+        """Add `amount` to `key`'s current-window total (`window`: that window's, read by the
+        caller, so a charge and its refund address the same key) and return the new total."""
         if self._redis is None:
             return self._fallback.bump(key, amount)
-        window = int(time.time()) // self._window_seconds
+        window = self.window() if window is None else window
         redis_key = f"{_KEY_PREFIX}:{self._name}:{window}:{key}"
         try:
             async with asyncio.timeout(_REDIS_CALL_TIMEOUT_SECONDS):

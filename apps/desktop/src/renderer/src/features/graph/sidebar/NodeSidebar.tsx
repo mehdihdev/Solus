@@ -29,8 +29,12 @@ import { BoardBrainPanel } from './BoardBrainPanel'
 import { useBoardBrain } from './useBoardBrain'
 import { ConnectionsPanel } from './ConnectionsPanel'
 import { EdgePanel } from './EdgePanel'
+import { SIMULATION_ANCHOR_TYPE } from '../simulationAnchor'
 import { openSolSubject } from './openSolSubject'
 import { NodePanelFooter, NodePanelHeader, panelLabel, type NodePanelMeta } from './PanelChrome'
+import { SimulationSidebar, type SimulationSidebarProps } from './SimulationSidebar'
+import { isCadNode, type CadNodeSidebarApi } from '../cadnode/useCadNodeSidebar'
+import { SyncSection } from '../sync/SyncSection'
 import './sidebar.css'
 
 export type RobotsSidebarApi = Pick<ReturnType<typeof usePhysicalRobots>, 'renderSidebar'>
@@ -45,6 +49,9 @@ export interface NodeSidebarProps {
   nodes: SolusSidebarApi
   /** Synthetic account anchors (P5); absent while the screen is not wired for them. */
   account?: AccountSidebarApi
+  simulation?: SimulationSidebarProps
+  /** The CAD node panel (SOLUSDEV-330 P8-19); absent → a CAD node takes the generic rail. */
+  cad?: CadNodeSidebarApi
   /** A selected canvas edge (SOLUSDEV-320 P4-T2); takes priority over the entity. */
   edge?: EdgeSelection | null
   onEdgeDecided?: () => void
@@ -112,22 +119,27 @@ function BoardRail({
   )
 }
 
-function route(
+/** The panel of a node that is an anchor of its own: the Simulation node and an integration
+ *  account, each null while its panel's data is not there. `undefined`: not such a node. */
+function anchorPanel(
   entity: Entity,
-  {
-    robots,
-    nodes,
-    account,
-    projectId,
-    onReveal
-  }: Pick<NodeSidebarProps, 'robots' | 'nodes' | 'account' | 'projectId' | 'onReveal'>,
-  onAskSol: () => void
-): ReactNode {
+  { simulation, account }: Pick<NodeSidebarProps, 'simulation' | 'account'>
+): ReactNode | undefined {
+  if (entity.type === SIMULATION_ANCHOR_TYPE)
+    return simulation ? <SimulationSidebar {...simulation} /> : null
+  if (entity.type === 'integration_account')
+    return account ? <AccountSidebar entity={entity} {...account} /> : null
+  return undefined
+}
+
+function route(entity: Entity, props: NodeSidebarProps, onAskSol: () => void): ReactNode {
+  const { robots, nodes, cad, projectId, onReveal } = props
   if (projectId && isBoardPart(entity))
     return <BoardRail projectId={projectId} entity={entity} onReveal={onReveal} />
   if (ROBOT_TYPES.has(entity.type)) return robots.renderSidebar(entity)
-  if (entity.type === 'integration_account')
-    return account ? <AccountSidebar entity={entity} {...account} /> : null
+  const anchor = anchorPanel(entity, props)
+  if (anchor !== undefined) return anchor
+  if (cad && isCadNode(entity)) return cad.renderSidebar(entity)
   if (isSolusNode(entity, nodes)) return nodes.renderSidebar(entity, { onAskSol })
   return null
 }
@@ -156,6 +168,7 @@ function EntityRail({
         {projectId && isLocalEntityKind(entity.type) && (
           <LocalOpenPanel projectId={projectId} entity={entity} />
         )}
+        {entity.source_id && <SyncSection projectId={projectId} entityId={entity.id} />}
         <ConnectionsPanel
           entity={entity}
           findings={findings ?? NO_FINDINGS}
@@ -190,7 +203,7 @@ function askSolFor({ onAskSol }: NodeSidebarProps, entity: Entity): void {
 }
 
 function canAskSol({ entity, projectId }: NodeSidebarProps): boolean {
-  return Boolean(entity && entity.type !== 'integration_account' && projectId)
+  return Boolean(entity && entity.domain !== 'integration' && projectId)
 }
 
 function RepositoryRevision({ entity, projectId }: NodeSidebarProps): React.JSX.Element | null {
@@ -278,8 +291,9 @@ function EntityHeader({
   solus,
   nodes,
   sourceType,
+  cad,
   onClose
-}: Pick<NodeSidebarProps, 'nodes' | 'sourceType' | 'onClose'> & {
+}: Pick<NodeSidebarProps, 'nodes' | 'sourceType' | 'cad' | 'onClose'> & {
   entity: Entity
   owned: boolean
   solus: boolean
@@ -287,7 +301,7 @@ function EntityHeader({
   return (
     <NodePanelHeader
       entity={entity}
-      label={panelLabel(entity, sourceType ?? null)}
+      label={cad?.labelOf(entity) ?? panelLabel(entity, sourceType ?? null)}
       title={owned ? undefined : entity.name}
       meta={solus ? solusMeta(entity, nodes) : undefined}
       onClose={onClose}
@@ -313,6 +327,7 @@ function EntitySidebar(props: NodeSidebarProps): React.JSX.Element {
           solus={solus}
           nodes={nodes}
           sourceType={props.sourceType}
+          cad={props.cad}
           onClose={props.onClose}
         />
       )}

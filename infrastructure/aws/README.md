@@ -82,11 +82,26 @@ only an unreachable database returns 503.
 
 ## Running the worker (when Redis exists)
 
-The worker is a separate process sharing the API codebase and env:
+The worker is a separate process sharing the API image and env. Its ECS container definition
+overrides the image's entry point with the environment's own arq:
 
-```sh
-uv run arq solus_api.worker_main.WorkerSettings
+```text
+"entryPoint": ["/app/.venv/bin/arq"],
+"command": ["solus_api.worker_main.WorkerSettings"]
 ```
+
+with `VIRTUAL_ENV=/app/.venv` and the whole
+`PATH=/app/.venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin` in its
+environment (ECS cannot prepend to the image's PATH: this is the image's own PATH with the
+environment's first). The image's entrypoint is the API's start (migrations, the corpus, then
+the server) and ignores a command, so a worker given only a command would run a second API
+server. The worker runs no migrations (the API's entrypoint does), so a deployment starts or
+updates the API task first, then the worker. Never a `uv` wrapper
+either: the wrapper would stay alive as the worker's parent and hold the whole environment
+readable, which undoes the worker's own guard (SOLUSDEV-330).
+
+On a developer's machine, from the repository root:
+`.venv/bin/arq solus_api.worker_main.WorkerSettings`.
 
 It needs the same runtime env as the API (`SOLUS_DATABASE_URL`,
 `SOLUS_REDIS_URL` — non-empty, `SOLUS_AWS_REGION` for the secret store, GitHub

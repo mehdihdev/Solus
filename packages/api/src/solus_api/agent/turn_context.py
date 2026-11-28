@@ -16,6 +16,10 @@ renders are off this turn, when the scope planner decided they are (connectivity
 come from the graph, never from pixels). It carries the person's `Code style` preference too
 (SOLUSDEV-321 P6, R134), so a tool that writes code reads it from the turn, never from the model.
 
+The mode layer binds the turn's action mode around each call it lets through (SOLUSDEV-330 P1-13:
+`bind_action_mode`, read with `current_action_mode`), so a tool that acts with no card can refuse
+a Guide turn. A call the layer refuses, and anything outside a dispatch, reads None.
+
 The module is neutral: it imports nothing from Solus at run time, so the runtime, the tools and
 the documents layer all read the one variable.
 """
@@ -131,6 +135,28 @@ def with_conversation[T, R](
             _CONVERSATION.reset(token)
 
     return bound
+
+
+#: SOLUSDEV-330 P1-13: the action mode of the turn a call runs in ("guide" or "do"), bound by the
+#: mode layer (`agent/modes.py`) around each call it lets through. A tool that changes something
+#: with no card reads it to refuse a Guide turn itself. A plain string, so this module imports
+#: nothing from Solus.
+_ACTION_MODE: Final[ContextVar[str | None]] = ContextVar("sol_turn_action_mode", default=None)
+
+
+def current_action_mode() -> str | None:
+    """The action mode of the SOL call running now, or None outside a dispatch."""
+    return _ACTION_MODE.get()
+
+
+@contextmanager
+def bind_action_mode(mode: str) -> Iterator[None]:
+    """`mode` bound for the block; the binding before it comes back after, even on a raise."""
+    token = _ACTION_MODE.set(mode)
+    try:
+        yield
+    finally:
+        _ACTION_MODE.reset(token)
 
 
 def current_perception() -> PerceptionTurn | None:

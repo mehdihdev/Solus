@@ -17,6 +17,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Final
 
 from solus_contracts.relations import normalize_domain_pair
@@ -34,6 +35,7 @@ from solus_api.connectors.contracts import (
     SyncResult,
 )
 from solus_api.connectors.github_app import is_installation_ref, resolve_installation_credentials
+from solus_api.connectors.scoped_apply import live_unit_edges, live_unit_entities, scope_sync_result
 from solus_api.connectors.secrets import SecretNotFoundError, SecretStore
 from solus_api.connectors.sync_events import emit_sync_outcome
 from solus_api.graph import kinds
@@ -58,6 +60,8 @@ from solus_api.services.environment_divergence import recompute_divergences_guar
 from solus_api.services.local_links import reconcile_local_links
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from solus_api.connectors.registry import ConnectorRegistry
 
 logger = logging.getLogger("solus.connectors.runtime")
@@ -87,15 +91,18 @@ MISSING_CREDENTIALS_MESSAGE = (
 #: Attrs Solus writes on a connector's own rows, which a re-sync must not wipe (M118/M126/M148):
 #: `expected` (`simulation/sim_facts.py` records a sim result's values), `motifs`
 #: (`checkers/netlist_motifs.py`, recomputed by the triggered matrix run), `motif_labels`
-#: (`agent/tools/label_motifs.py`) and `sim_asked` (`agent/tools/simulate.py`). A key the connector
-#: itself emits still wins — except who sees hardware (`in_graph`, `onboarded_by`; SOLUSDEV-326),
+#: (`agent/tools/label_motifs.py`), `sim_asked` (`agent/tools/simulate.py`) and `measured`
+#: (`livebench/runs/baseline_setting.py`). A key the connector itself emits still wins — except
+#: who sees hardware (`in_graph`, `onboarded_by`; SOLUSDEV-326) and `measured` (SOLUSDEV-330),
 #: which untrusted connector content can neither set nor clear.
 VISIBILITY_ATTR_KEYS: Final = (IN_GRAPH, ONBOARDED_BY)
+CONNECTOR_BLOCKED_ATTR_KEYS: Final = (*VISIBILITY_ATTR_KEYS, "measured")
 SOLUS_OWNED_ATTR_KEYS: Final = (
     "expected",
     "motifs",
     "motif_labels",
     "sim_asked",
+    "measured",
     *VISIBILITY_ATTR_KEYS,
 )
 
@@ -103,7 +110,7 @@ SOLUS_OWNED_ATTR_KEYS: Final = (
 def _with_solus_owned(row: GraphEntity | None, props: dict[str, Any]) -> dict[str, Any]:
     """`props` over the Solus-owned attrs `row` holds (none for a new row)."""
     held = row.attrs if row is not None else {}
-    emitted = {k: v for k, v in props.items() if k not in VISIBILITY_ATTR_KEYS}
+    emitted = {k: v for k, v in props.items() if k not in CONNECTOR_BLOCKED_ATTR_KEYS}
     return {**{k: held[k] for k in SOLUS_OWNED_ATTR_KEYS if k in held}, **emitted}
 
 
@@ -156,14 +163,15 @@ class _Counts:
 
 
 async def apply_sync_result(
-    session: AsyncSession, source: Source, result: SyncResult
+    session: AsyncSession, source: Source, result: SyncResult, *, key_prefix: str | None = None
 ) -> tuple[_Counts, list[dict[str, str]]]:
     """Reconcile a connector's output into the graph for one source.
 
     Entities are upserted by external_ref (== the connector's source_key); stale
     ones are soft-deleted (ADR-027 living documentation). Relations are diffed by
-    (src, dst, type). Returns counts + non-fatal per-item errors.
+    (src, dst, type). Returns counts + non-fatal per-item errors. `key_prefix`: scoped_apply.py.
     """
+    result = scope_sync_result(result, key_prefix, source_id=source.id)
     counts = _Counts()
     errors: list[dict[str, str]] = [dict(e) for e in _as_error_dicts(result)]
 
@@ -181,13 +189,7 @@ async def apply_sync_result(
         select(func.pg_advisory_xact_lock(func.hashtextextended(f"sync:{source.id}", 0)))
     )
 
-    existing = (
-        await session.scalars(
-            select(GraphEntity).where(
-                GraphEntity.source_id == source.id, GraphEntity.deleted_at.is_(None)
-            )
-        )
-    ).all()
+    existing = (await session.scalars(live_unit_entities(source.id, key_prefix))).all()
     by_key: dict[str, GraphEntity] = {e.external_ref: e for e in existing if e.external_ref}
     seen: set[str] = set()
 
@@ -238,7 +240,9 @@ async def apply_sync_result(
     key_to_id = {key: row.id for key, row in by_key.items() if key in seen}
     key_to_domain = {key: row.domain.value for key, row in by_key.items() if key in seen}
 
-    await _reconcile_relations(session, source, result, key_to_id, key_to_domain, counts, errors)
+    await _reconcile_relations(
+        session, source, result, key_to_id, key_to_domain, counts, errors, key_prefix
+    )
 
     # ponytail: soft-deletes THIS source's own stale entities. Cross-source edges
     # (e.g. the fingerprint's same_as links, not built yet) that point at a
@@ -269,21 +273,14 @@ async def _reconcile_relations(
     key_to_domain: dict[str, str],
     counts: _Counts,
     errors: list[dict[str, str]],
+    key_prefix: str | None = None,
 ) -> None:
     # Only CONNECTOR-origin edges are the sync's to reconcile. A `system` edge
     # (SOLUSDEV-249: the local clone's `clone_of` link to its code-host repo)
     # sits under the same source_id but is owned by `services/local_links.py`,
     # which reconciles it after every relevant sync — tombstoning it here would
     # churn it on every pass.
-    existing_rels = (
-        await session.scalars(
-            select(GraphEdge).where(
-                GraphEdge.source_id == source.id,
-                GraphEdge.origin == "connector",
-                GraphEdge.deleted_at.is_(None),
-            )
-        )
-    ).all()
+    existing_rels = (await session.scalars(live_unit_edges(source.id, key_prefix))).all()
     existing_map = {(r.src_id, r.dst_id, r.relation_type): r for r in existing_rels}
 
     desired: dict[tuple[uuid.UUID, uuid.UUID, str], dict[str, object]] = {}
@@ -441,6 +438,18 @@ async def _sync_with_refresh(
     )
 
 
+def unit_view(
+    connector: Any, config: dict[str, Any], cursor: dict[str, Any], key: str | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A unit's config COPY and cursor entries (P8-26); never widened to the whole source."""
+    if key is None:
+        return config, cursor
+    try:
+        return connector.narrow_config(config, key), connector.merge_cursor({}, cursor, key)
+    except (AttributeError, ValueError) as exc:
+        raise ConnectorError("unit_not_tracked", "This source does not track that unit") from exc
+
+
 async def run_sync(
     *,
     source_id: uuid.UUID,
@@ -453,6 +462,7 @@ async def run_sync(
     force: bool = False,
     hub: Any | None = None,
     registry: ConnectorRegistry | None = None,
+    unit_key: str | None = None,
 ) -> uuid.UUID | None:
     """Run one sync end-to-end. Records a Sync row and returns its id; failures
     are recorded on the Sync/Source/Job (never raised) so the caller's 202 stands
@@ -468,7 +478,7 @@ async def run_sync(
     """
     try:
         sync_id, config, cursor, secret_ref = await _begin_sync_cancellable(
-            sessionmaker, source_id, trigger, job_id
+            sessionmaker, source_id, trigger, job_id, unit_key
         )
     except Exception:
         logger.exception("sync setup failed for source=%s (deleted before start?)", source_id)
@@ -480,8 +490,10 @@ async def run_sync(
         sync_id,
     )
 
-    probing = False
+    probing = True  # a stale unit, like a failed probe, leaves the source usable
     try:
+        config, cursor = unit_view(connector, config, cursor, unit_key)
+        probing = False
         if connector.auth_kind is AuthKind.NONE:
             # Committed-export connectors (EDA family) carry no tool credential
             # by design (SOLUSDEV-100) — sync runs with empty credentials.
@@ -508,7 +520,7 @@ async def run_sync(
             )
             probing = False
             if not changed:
-                await _commit_skipped(sessionmaker, source_id, sync_id, job_id)
+                await _commit_skipped(sessionmaker, source_id, sync_id, job_id, unit_key)
                 return sync_id
         result = await _sync_with_refresh(
             connector=connector,
@@ -528,7 +540,9 @@ async def run_sync(
         return sync_id
 
     try:
-        await _commit_success(sessionmaker, source_id, sync_id, job_id, result, hub, registry)
+        await _commit_success(
+            sessionmaker, source_id, sync_id, job_id, result, hub, registry, connector, unit_key
+        )
     except asyncio.CancelledError:
         await _record_cancelled_sync(sessionmaker, source_id, sync_id, job_id)
         raise
@@ -536,6 +550,86 @@ async def run_sync(
         logger.exception("sync apply failed for source=%s", source_id)
         await _record_failure(sessionmaker, source_id, sync_id, job_id, exc)
     return sync_id
+
+
+SyncGuard = Callable[[AsyncSession, Source], Awaitable[None]]  # P8-30b: raises to refuse
+SyncAdmit = Callable[[Source], None]  # P8b U7: a staged begin's check of its locked Source
+
+
+def _admit_any(_source: Source) -> None:
+    """A staged begin with no check of its own."""
+
+
+#: Set only by `commit_staged_sync` around its begin (a context value, so `_begin_sync` keeps the
+#: one signature every sync and every test double calls it with): the staged begin's check of
+#: the locked Source, run before anything is written; None for every other sync.
+_STAGED_ADMIT: ContextVar[SyncAdmit | None] = ContextVar("staged_admit", default=None)
+
+
+async def commit_staged_sync(
+    sessionmaker: async_sessionmaker[AsyncSession], source_id: uuid.UUID, result: SyncResult, *,
+    unit_key: str | None, job_id: uuid.UUID | None, hub: Any | None,
+    registry: ConnectorRegistry | None, connector: Any, guard: SyncGuard | None = None,
+    seconds: float | None = None, marks_before: datetime | None = None,
+    admit: SyncAdmit = _admit_any,
+) -> tuple[uuid.UUID, str | None]:  # fmt: skip
+    """Land a reviewed `SyncResult` with no call (P8-30, P8-30b), its commit under `guard` within
+    `seconds`, clearing marks made up to `marks_before` (when its data was read): the Sync's id
+    and None or the failure's code; a cancel is recorded, re-raised. Its begin runs `admit` on
+    the locked Source (raising refuses it, nothing written) and never moves a source in ERROR:
+    no call is made, so whether the source reads as in error is never this commit's to change."""
+    token = _STAGED_ADMIT.set(admit)
+    try:
+        begin = _begin_sync_cancellable(
+            sessionmaker, source_id, SyncTrigger.MANUAL, job_id, unit_key
+        )
+        sync_id, *_ = await begin
+    finally:
+        _STAGED_ADMIT.reset(token)
+    try:
+        async with asyncio.timeout(seconds):
+            await _commit_success(
+                sessionmaker, source_id, sync_id, job_id, result, hub, registry, connector,
+                unit_key, guard=guard, marks_before=marks_before,
+            )  # fmt: skip
+    except asyncio.CancelledError:
+        await _record_cancelled_sync(sessionmaker, source_id, sync_id, job_id)
+        raise
+    except Exception as exc:  # a stale base, a graph-write failure, the bound: the Sync's failure
+        return sync_id, await _record_staged_failure(sessionmaker, source_id, sync_id, job_id, exc)
+    return sync_id, None
+
+
+async def _record_staged_failure(
+    sessionmaker: async_sessionmaker[AsyncSession], source_id: uuid.UUID, sync_id: uuid.UUID,
+    job_id: uuid.UUID | None, exc: Exception,
+) -> str | None:  # fmt: skip
+    """The failure's code (past the bound: `timeout`) on the Sync and the Job; the Source, which a
+    staged commit never wrote, is freed and keeps `last_error`: the review stays applicable. None,
+    changing nothing, when the commit had landed (the end came in the work after it, A23 b)."""
+    late = ConnectorError("timeout", "The apply ran past its bound")
+    payload = connector_error_payload(late if isinstance(exc, TimeoutError) else exc)
+    code, error = payload["code"], type(exc).__name__  # the type, never the text (CAD values)
+    async with sessionmaker() as session:
+        source = await session.get(Source, source_id, with_for_update=True)
+        if (sync := await session.get(Sync, sync_id)) is not None:
+            if sync.status is JobStatus.SUCCEEDED:
+                logger.warning("staged sync landed: sync=%s late_error=%s", sync_id, error)
+                return None
+            sync.status, sync.finished_at = JobStatus.FAILED, utcnow()
+            sync.errors = [*sync.errors, {"item": "sync", "message": payload["message"]}]
+        if source is not None and source.status is SourceStatus.SYNCING:
+            source.status = SourceStatus.CONNECTED
+        await _mark_job(session, job_id, JobStatus.FAILED, error=dict(payload))
+        if source is not None and sync is not None:
+            await emit_sync_outcome(
+                session, job_id=job_id, source=source, sync=sync, error_code=code
+            )
+        await session.commit()
+    logger.warning(
+        "staged sync failed: source=%s sync=%s code=%s error=%s", source_id, sync_id, code, error
+    )
+    return code
 
 
 async def _unchanged(
@@ -621,6 +715,7 @@ async def _commit_skipped(
     source_id: uuid.UUID,
     sync_id: uuid.UUID,
     job_id: uuid.UUID | None,
+    unit_key: str | None = None,
 ) -> None:
     """Close out a sync that was not needed.
 
@@ -640,7 +735,11 @@ async def _commit_skipped(
         source.last_synced_at = utcnow()
         source.last_error = None
         sync.status = JobStatus.SUCCEEDED
+        sync.unchanged = True  # read as `checked` (SOLUSDEV-330 P8)
         sync.finished_at = utcnow()
+        from solus_api.services.node_sync.sync_units import clear_mark
+
+        await clear_mark(session, source_id, unit_key, before=sync.started_at)  # P8-28: A18
         await _mark_job(session, job_id, JobStatus.SUCCEEDED, progress=100)
         await session.commit()
     logger.info("sync skipped (unchanged) source=%s sync=%s", source_id, sync_id)
@@ -651,8 +750,9 @@ async def _begin_sync_cancellable(
     source_id: uuid.UUID,
     trigger: SyncTrigger,
     job_id: uuid.UUID | None,
+    unit_key: str | None = None,
 ) -> tuple[uuid.UUID, dict[str, object], dict[str, object], str | None]:
-    setup = asyncio.create_task(_begin_sync(sessionmaker, source_id, trigger, job_id))
+    setup = asyncio.create_task(_begin_sync(sessionmaker, source_id, trigger, job_id, unit_key))
     try:
         return await asyncio.shield(setup)
     except asyncio.CancelledError:
@@ -672,11 +772,14 @@ async def _begin_sync(
     source_id: uuid.UUID,
     trigger: SyncTrigger,
     job_id: uuid.UUID | None,
+    unit_key: str | None = None,
 ) -> tuple[uuid.UUID, dict[str, object], dict[str, object], str | None]:
     async with sessionmaker() as session:
         source = await session.get(Source, source_id, with_for_update=True)
         if source is None:
             raise ValueError(f"source {source_id} not found")
+        if (admit := _STAGED_ADMIT.get()) is not None:
+            admit(source)  # a staged begin: refused before anything is written
         sync = Sync(
             source_id=source.id,
             project_id=source.project_id,
@@ -684,8 +787,10 @@ async def _begin_sync(
             trigger=trigger,
             status=JobStatus.RUNNING,
             started_at=utcnow(),
+            unit_key=unit_key,
         )
-        source.status = SourceStatus.SYNCING
+        if admit is None or source.status is not SourceStatus.ERROR:  # no call: an error stays
+            source.status = SourceStatus.SYNCING
         session.add(sync)
         await _mark_job(session, job_id, JobStatus.RUNNING)
         await session.commit()
@@ -739,14 +844,28 @@ async def _commit_success(
     result: SyncResult,
     hub: Any | None = None,
     registry: ConnectorRegistry | None = None,
+    connector: Any = None,
+    unit_key: str | None = None,
+    *,
+    guard: SyncGuard | None = None,
+    marks_before: datetime | None = None,
 ) -> None:
     async with sessionmaker() as session:
         source = await session.get(Source, source_id)
         sync = await session.get(Sync, sync_id)
         if source is None or sync is None:
             raise ValueError("source/sync vanished mid-run")
-        counts, errors = await apply_sync_result(session, source, result)
-        source.cursor = dict(result.cursor)
+        # P8 A23: EVERY commit re-reads its Source under apply_sync_result's own lock, so a unit's
+        # cursor merge never writes back another commit's entry it read before that lock.
+        key = func.hashtextextended(f"sync:{source_id}", 0)
+        await session.execute(select(func.pg_advisory_xact_lock(key)))
+        await session.refresh(source)
+        if guard is not None:  # P8-30b: a staged commit's compare-and-swap, under the sync lock
+            await guard(session, source)
+        prefix = None if unit_key is None else connector.unit_key_prefix(unit_key)
+        counts, errors = await apply_sync_result(session, source, result, key_prefix=prefix)
+        new = dict(result.cursor)  # a unit sync keeps the other units' cursor entries
+        source.cursor = connector.merge_cursor(source.cursor, new, unit_key) if prefix else new
         # SOLUSDEV-249: a local clone's `clone_of` edge to its code-host repo is
         # derived from BOTH sides — reconcile it whenever either side moved.
         if source.type in _LINKABLE_TYPES:
@@ -766,8 +885,8 @@ async def _commit_success(
         # graph; guarded the same way, never failing the sync.
         await recompute_divergences_guarded(session, source.project_id)
         source.last_synced_at = utcnow()
-        source.status = SourceStatus.CONNECTED
-        source.last_error = None
+        if guard is None or source.status is not SourceStatus.ERROR:  # a staged commit: no call
+            source.status, source.last_error = SourceStatus.CONNECTED, None
         sync.status = JobStatus.SUCCEEDED
         sync.entities_created = counts.entities_created
         sync.entities_updated = counts.entities_updated
@@ -775,6 +894,10 @@ async def _commit_success(
         sync.relations_deleted = counts.relations_deleted
         sync.errors = errors
         sync.finished_at = utcnow()
+        from solus_api.services.node_sync.sync_units import clear_mark
+
+        before = marks_before or sync.started_at  # a staged commit's data: its review's fetch
+        await clear_mark(session, source_id, unit_key, before=before)  # P8-27, A18, A23
         # SOLUSDEV-320 P5-T7 (solus.md §9): one history row per completed sync, naming the
         # source's root entity when the graph has one.
         root_id = await _source_root_entity(session, source)

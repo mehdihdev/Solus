@@ -30,7 +30,7 @@ export function EntryDelete({
         entry.kind === 'config'
           ? 'from .solus, including its graph node and links. The environment remains on your computer.'
           : entry.kind === 'artifact'
-            ? 'from .solus — its graph node and stored bytes go with it'
+            ? 'from .solus — its graph node goes with it, and so do its stored bytes, unless the file belongs to a run or a presence plan'
             : 'from .solus, including its graph node and links'
       }
       onClose={onClose}

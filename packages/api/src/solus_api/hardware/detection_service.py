@@ -545,6 +545,8 @@ async def start_robot_session(
             # SOLUSDEV-321 P2-T3: the robot's session runs its window evaluator as this member
             robot_entity_id=robot.id,
             owner_user_id=account_id,
+            started_via="hardware",
+            device_refs=frozenset(ref for _, ref, _ in opener.documents),
         )
     except APIError as exc:
         return None, exc.message

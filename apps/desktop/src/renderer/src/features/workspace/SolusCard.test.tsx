@@ -68,7 +68,7 @@ function solusNoteEditingTests(): void {
     expect(screen.getByRole('note')).toHaveTextContent("can't reach its API")
   })
 
-  it('lists the seven sections with honest counts and opens one in place', async () => {
+  it('lists the eight sections with honest counts and opens one in place', async () => {
     state.current = ready([
       entry({ id: 'a', section: 'errors', author: 'sol', text: 'pytest exited 1' }),
       entry({ id: 'b', section: 'goals' })
@@ -83,7 +83,8 @@ function solusNoteEditingTests(): void {
       'Error logging',
       'Environment',
       'Members',
-      'History'
+      'History',
+      'Tests'
     ]) {
       expect(row(label)).toHaveAttribute('aria-expanded', 'false')
     }

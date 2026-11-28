@@ -272,7 +272,8 @@ async def test_on_end_failure_is_logged_not_raised(rig: Any) -> None:
 def test_end_reasons_match_the_route_plan() -> None:
     assert END_REASONS == frozenset(
         {"done", "stopped", "finding", "stream_gap", "tracking", "uncertain", "prepare_failed",
-         "session_ended", "timeout", "restart", "conversation_deleted", "start_drift"}
+         "session_ended", "timeout", "restart", "conversation_deleted", "start_drift",
+         "slow_link"}
     )  # fmt: skip
 
 

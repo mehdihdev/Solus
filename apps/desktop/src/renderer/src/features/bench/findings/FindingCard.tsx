@@ -6,6 +6,8 @@ import { useState } from 'react'
 import type { Finding } from '../../../lib/api/findings'
 import { relativeTime } from '../../../lib/relativeTime'
 import { useSettingsStore } from '../../../store/settingsStore'
+import { SOL_LOOK_RULE, withoutLookIds } from '../looks/lookApi'
+import { LookStrip } from '../looks/LookStrip'
 import {
   dismissBenchFinding,
   explainFinding,
@@ -22,6 +24,9 @@ interface FindingCardProps {
   finding: Finding
   /** A finding a signal marker opened starts expanded. */
   defaultOpen?: boolean
+  /** The card sits on the Live Bench: Explain more and Propose a fix are the bench's turns, read
+   *  in the docked sidebar (SOLUSDEV-330). */
+  surface?: 'bench'
   /** The finding changed status here (dismissed/resolved): re-read the pane. */
   onChanged: () => void
 }
@@ -30,6 +35,7 @@ export function FindingCard({
   projectId,
   finding,
   defaultOpen = false,
+  surface,
   onChanged
 }: FindingCardProps): React.JSX.Element {
   const [open, setOpen] = useState(defaultOpen)
@@ -51,11 +57,15 @@ export function FindingCard({
         </time>
       </p>
       {guide && finding.explanation && <p>{finding.explanation}</p>}
+      {finding.rule_id === SOL_LOOK_RULE && (
+        <LookStrip projectId={projectId} findingId={finding.id} />
+      )}
       {open && <FindingDetail finding={finding} guide={guide} />}
       <FindingActionBar
         projectId={projectId}
         finding={finding}
         site={findingCodeSite(finding)}
+        surface={surface}
         onChanged={onChanged}
       />
     </article>
@@ -80,7 +90,7 @@ function FindingDetail({
         .map((line, index) => (
           <p key={index}>{line}</p>
         ))}
-      <EvidenceList evidence={finding.evidence} />
+      <EvidenceList evidence={withoutLookIds(finding)} />
       <CauseList finding={finding} />
       {site && (
         <p>
@@ -188,17 +198,23 @@ interface ActionSpec {
   run: () => Promise<string>
 }
 
-const asked = (sent: boolean): string =>
-  sent ? 'SOL answered in the SOL window.' : 'SOL could not take this now — see the SOL window.'
+/** Where the answer is: the sidebar for a turn asked from the bench, else the SOL window. */
+const asked = (sent: boolean, surface?: 'bench'): string => {
+  const where = surface === 'bench' ? 'the sidebar' : 'the SOL window'
+  return sent ? `SOL answered in ${where}.` : `SOL could not take this now — see ${where}.`
+}
 
 function actionSpecs(
   projectId: string,
   finding: Finding,
   site: CodeSite | null,
-  onChanged: () => void
+  onChanged: () => void,
+  surface?: 'bench'
 ): ActionSpec[] {
-  const explain = async (): Promise<string> => asked(await explainFinding(projectId, finding))
-  const fix = async (): Promise<string> => asked(await proposeFindingFix(projectId, finding))
+  const explain = async (): Promise<string> =>
+    asked(await explainFinding(projectId, finding, surface), surface)
+  const fix = async (): Promise<string> =>
+    asked(await proposeFindingFix(projectId, finding, surface), surface)
   const launch = async (code: CodeSite): Promise<string> => {
     const result = await openFindingCodeSite(projectId, code)
     return result.launched ? 'Opened on this machine.' : (result.reason ?? 'The tool did not open.')
@@ -227,11 +243,13 @@ function FindingActionBar({
   projectId,
   finding,
   site,
+  surface,
   onChanged
 }: {
   projectId: string
   finding: Finding
   site: CodeSite | null
+  surface?: 'bench'
   onChanged: () => void
 }): React.JSX.Element {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
@@ -255,7 +273,7 @@ function FindingActionBar({
     })
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
-      {actionSpecs(projectId, finding, site, onChanged).map((spec) => (
+      {actionSpecs(projectId, finding, site, onChanged, surface).map((spec) => (
         <button
           key={spec.key}
           type="button"

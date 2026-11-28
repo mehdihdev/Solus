@@ -85,7 +85,8 @@ solus/
 ├── CLAUDE.md                  ← this file (root authority)
 ├── DECISIONS.md               ← locked architectural decisions (ADRs)
 ├── Makefile / package.json / pnpm-workspace.yaml / .npmrc
-├── tsconfig.base.json / eslint.config.mjs / .prettierrc.json   ← the JS law H7/H8/H10 enforce
+├── tsconfig.base.json / eslint.config.mjs / .prettierignore   ← the JS law H7/H8/H10 enforce
+│                                (prettier's config lives in apps/desktop/.prettierrc.yaml)
 ├── pyproject.toml             ← uv workspace + ruff/mypy law  ·  .python-version (3.12)
 ├── docker-compose.dev.yml / .gitlab-ci.yml   ← parked until Docker/GitLab setup
 ├── .claude/                   ← agent harness: settings.json + hooks (H1–H14), agents/,

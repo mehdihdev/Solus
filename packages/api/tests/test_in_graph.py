@@ -1666,7 +1666,7 @@ async def test_a_hidden_robots_runs_and_their_filings_reach_its_onboarder_only(
             select(SolusEntry).where(SolusEntry.artifact_id == info.artifact_id)
         )
     }
-    assert len(filing) == 1
+    assert len(filing) == 0  # SOLUSDEV-330 P4 (decision 22): a finished run is not filed
     runs = team.url("bench", "runs")
     manifest = str(info.artifact_id)  # the run's saved manifest, as an artifact
 
@@ -1708,8 +1708,8 @@ async def test_a_hidden_robots_runs_and_their_filings_reach_its_onboarder_only(
     seen = {
         "listed": True,
         "entity": True,
-        "filed": True,
-        "searched": True,
+        "filed": False,
+        "searched": False,
         "detail": 200,
         "findings": 200,
         "pin": 200,
@@ -1809,7 +1809,7 @@ async def test_a_capture_keeps_its_runs_keys_in_any_view(
     db: AsyncSession,
 ) -> None:
     """A capture's checkpoints run in the system view, whoever's request started it, and a
-    checkpoint or the final save keeps the run (and its filing) with its robot's visibility."""
+    checkpoint or the final save keeps the run with its robot's visibility (it is not filed)."""
     team = await _team(client, alice_headers, bob_headers)
     result = await _onboard(db, team)
     info = await _hidden_run(db, app, team, result.robot.id, final=False)
@@ -1827,9 +1827,5 @@ async def test_a_capture_keeps_its_runs_keys_in_any_view(
     assert saved.status == "completed" and saved.artifact_id is not None
     (record,) = await _fresh(db, [info.id])
     assert _flags(record) == hidden
-    (document,) = await db.scalars(
-        select(GraphEntity)
-        .join(SolusEntry, SolusEntry.entity_id == GraphEntity.id)
-        .where(SolusEntry.artifact_id == saved.artifact_id)
-    )
-    assert _flags(document) == hidden
+    filed = await db.scalars(select(SolusEntry).where(SolusEntry.artifact_id == saved.artifact_id))
+    assert filed.first() is None  # SOLUSDEV-330 P4 (decision 22): the record's flags only

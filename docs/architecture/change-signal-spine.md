@@ -20,13 +20,22 @@ cheap change signal says something actually moved.
 ## The one path
 
 ```
-PRODUCERS (all untrusted)                    GATE                      CONSUMER CHAIN (one)
+PRODUCERS (all untrusted)                    CHOKE POINT (SOLUSDEV-330 P8)
  1 cloud webhook   POST /webhooks/{p}/{tok} ─┐
-   (per-source URL IS the credential)        │
- 2 cheap-signal sweep  worker.run_change_    ┼──► execute_source_sync ──► run_sync
-   detection (ARQ cron, hourly safety net)   │      worker.py             runtime.py
- 3 bridge `change` frame  routers/bridge.py ─┘                              │
-   (companion, unsolicited, coalesced)                                      │
+   (per-source URL IS the credential)        │   on_change_notice   services/node_sync/
+ 2 cheap-signal sweep  worker.run_change_    ┼──► mark the unit (source_sync_units), then
+   detection (ARQ cron, hourly safety net)   │   the unit's policy decides; queue one
+ 3 bridge `change` frame  routers/bridge.py ─┤   graph.changed frame of zero counts
+   (companion, unsolicited, coalesced)       │        │                    │
+ 4 code-host app `push`                     ─┘        │ automatic          │ tell_me / nothing
+                                                      │                    ▼
+                                                      │           no enqueue: the badge waits
+                                                      ▼           for a person (Workspace)
+                                             GATE                      CONSUMER CHAIN (one)
+                                             (enqueue only the units in `sync`)
+                                             ──► execute_source_sync ──► run_sync
+                                                   worker.py             runtime.py
+                                                                            │
                                               detect_changes(ctx) ◄─────────┤  the quota gate
                                                 unchanged → _commit_skipped │
                                                                             ▼
@@ -39,6 +48,26 @@ PRODUCERS (all untrusted)                    GATE                      CONSUMER 
                                                       SSE  GET /projects/{id}/events
                                                            → every open session
 ```
+
+**The choke point (SOLUSDEV-330 P8, ADR-044 item 6).** Every automatic starter calls one
+function between the producer and the enqueue:
+`services/node_sync/change_notices.py:on_change_notice(session, source, unit_keys, via, *, token,
+verified) -> NoticeOutcome(marked, sync)`. It marks each changed unit in `source_sync_units` (a
+unit is one CAD document, or the whole source where the connector has no smaller unit; a unit
+the source does not track is dropped), then the unit's policy decides: `automatic` puts it in
+`sync`; `tell_me` and `nothing` do not. By default a source with no call cost is `automatic` and
+a metered one (`sync_call_budget()` True; connector contract, Edit 9) is
+`tell_me`. It queues one `graph.changed` frame of zero counts through
+`graph/live_publisher.queue_frame`, published only after the caller's commit, so open canvases
+re-read the marks with no new frame type. It never enqueues, never calls a connector over the
+network and commits nothing. **Each producer then enqueues only the units the policy lets sync**,
+in its own way (quiet period, single flight, its trigger); a unit sync narrows the connector's
+config to the unit and applies its result only under the unit's `external_ref` prefix. The six
+starters are the webhook accept, the code host's push, the companion's change frame and connect
+scan, the sweep's hit, the sweep's `dirty` disposition and the connector's own hint recovery. A
+person's Sync now, a node sync and the reconcile after an approved write are not notices: they
+go straight to the enqueue (`routers/sources.py:enqueue_sync`, where a metered source's calls are
+checked to be the connection owner's). Plan: `docs/api/workspace.md` "Sync per node".
 
 **No producer payload ever carries scope.** `execute_source_sync` re-derives `project_id`, `team_id`
 and the acting user from the `Source` row itself. That single property is what makes it safe to
@@ -65,13 +94,13 @@ paths funnel through.
 
 ## Per modality
 
-| Modality | Change signal | Real-time via | Honest latency |
-| --- | --- | --- | --- |
-| **Cloud API — Onshape** | document microversion | per-source webhook (notifications are **free**, uncounted) | seconds |
-| **Cloud API — GitHub** | commit SHA + **ETag** | `If-None-Match`: a 304 costs **zero** rate limit — better than a webhook | hourly sweep, free |
-| **Cloud API — GitLab** | commit SHA | hourly sweep (ETag caching is a server-side allowlist a client cannot extend) | hourly |
-| **Local bridge — KiCad** | `st_mtime_ns` over the workspace | companion `change` frame, unsolicited + coalesced | ~30 s |
-| **Local bridge — Altium** | `proj_get_stats` (saved changes only) | same frame, polled | ~30 s, **saved edits only** |
+| Modality                  | Change signal                         | Real-time via                                                                 | Honest latency              |
+| ------------------------- | ------------------------------------- | ----------------------------------------------------------------------------- | --------------------------- |
+| **Cloud API — Onshape**   | document microversion                 | per-source webhook (notifications are **free**, uncounted)                    | seconds                     |
+| **Cloud API — GitHub**    | commit SHA + **ETag**                 | `If-None-Match`: a 304 costs **zero** rate limit — better than a webhook      | hourly sweep, free          |
+| **Cloud API — GitLab**    | commit SHA                            | hourly sweep (ETag caching is a server-side allowlist a client cannot extend) | hourly                      |
+| **Local bridge — KiCad**  | `st_mtime_ns` over the workspace      | companion `change` frame, unsolicited + coalesced                             | ~30 s                       |
+| **Local bridge — Altium** | `proj_get_stats` (saved changes only) | same frame, polled                                                            | ~30 s, **saved edits only** |
 
 **Altium cannot be truly real-time and the codebase explains why.** The fork never reads a design
 file — the netlist export sources entirely from live IPC — and Solus deliberately pins
@@ -156,11 +185,11 @@ belong to several projects on one grant, and their fetches share one cache.
 a project or a source, for the reasons the section above records — and a hit is only ever served to
 a caller that resolved that account's credentials (`services/connections.account_ref_for`).
 
-| Entry | Key | Moves when |
-| --- | --- | --- |
-| **listing** — the picker's documents/repositories | `…:listing` | an explicit `refresh=true` (at most one walk per cooldown window per ACCOUNT, however many members share the grant; each refresh is a logged data event), or a webhook doorbell for any source on the account. **Never a timer** — the TTL is storage hygiene. |
-| **signal** — a document's microversion + the workspace fetched to read it | `…:signal:{document}` | every probe that actually asked. Readers say how old a recorded one may be: a human's sync trusts it for the sweep interval (the sweep is what moves it); the sweep trusts one a few minutes old (two projects on one document → one probe per sweep); a **webhook never trusts it** — a doorbell means "it changed". |
-| **payload** — the element list, a STEP export, part metadata | `…:{kind}:{document}:{microversion}[:{element}]` | never invalidated: a change makes the key unreachable. Payloads above 8 MiB are used but not stored. |
+| Entry                                                                     | Key                                              | Moves when                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **listing** — the picker's documents/repositories                         | `…:listing`                                      | an explicit `refresh=true` (at most one walk per cooldown window per ACCOUNT, however many members share the grant; each refresh is a logged data event), or a webhook doorbell for any source on the account. **Never a timer** — the TTL is storage hygiene.                                                        |
+| **signal** — a document's microversion + the workspace fetched to read it | `…:signal:{document}`                            | every probe that actually asked. Readers say how old a recorded one may be: a human's sync trusts it for the sweep interval (the sweep is what moves it); the sweep trusts one a few minutes old (two projects on one document → one probe per sweep); a **webhook never trusts it** — a doorbell means "it changed". |
+| **payload** — the element list, a STEP export, part metadata              | `…:{kind}:{document}:{microversion}[:{element}]` | never invalidated: a change makes the key unreachable. Payloads above 8 MiB are used but not stored.                                                                                                                                                                                                                  |
 
 So "sync on first select, then ONLY when the change signal moves" holds literally: a manual sync
 reads the recorded signal (zero calls); the hourly sweep and the doorbell are the only things that
@@ -185,8 +214,8 @@ is an unconstrained string column. **No migration** — for the spine. I1 adds o
 (`account_connections`, `sources.connection_id`, nullable `oauth_states.source_id`) because the
 account is a new scoping anchor, not new freshness state.
 
-The workspace id in particular belongs in the cursor rather than the cache: it is fetched *in order
-to build* the microversion URL, so there is no version to key it on, and a TTL'd entry would be
+The workspace id in particular belongs in the cursor rather than the cache: it is fetched _in order
+to build_ the microversion URL, so there is no version to key it on, and a TTL'd entry would be
 exactly the unversioned-staleness hole the version-keyed design exists to avoid. In the cursor it is
 durable, cross-process, and free — and it halves the probe's cost permanently.
 
@@ -348,7 +377,6 @@ streams re-verify access every 30 s and immediately on a revocation hint, and
 changes reach clients as `sources.changed` / `job.updated` without any new
 producer code — they are derived from the same `Source`/`Job` row writes the
 worker already commits. The contract is `docs/contracts/live-events.md`.
-
 
 ## The Onshape mirror — ADR-038 (SOLUSDEV-312)
 

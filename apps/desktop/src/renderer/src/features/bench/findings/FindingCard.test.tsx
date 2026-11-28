@@ -5,8 +5,16 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Finding } from '../../../lib/api/findings'
 import { useSettingsStore } from '../../../store/settingsStore'
+import { BENCH_COPY } from '../benchCopy.constants'
+import * as lookApi from '../looks/lookApi'
 import * as actions from './findingActions'
 import { FindingCard } from './FindingCard'
+
+vi.mock('../looks/lookApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../looks/lookApi')>()),
+  getLookNote: vi.fn(),
+  fetchLookStill: vi.fn()
+}))
 
 vi.mock('./findingActions', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./findingActions')>()),
@@ -154,5 +162,113 @@ describe('FindingCard resolve', () => {
     expect(screen.queryByRole('button', { name: 'Open the tool' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Resolve with note' }))
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+  })
+})
+
+// SOLUSDEV-330 P7-18: a look's finding carries the look's strip; its id keys stay out of the
+// generic evidence list. Every other finding is unchanged.
+describe('FindingCard for a look', () => {
+  const LOOK_EVIDENCE = {
+    look_id: 'l1',
+    camera_id: 'c1',
+    still_ids: ['a1'],
+    note_id: 'n1',
+    trigger: 'finding',
+    window_start: '2026-11-22T10:00:04Z'
+  }
+  const lookFinding = finding({
+    rule_id: 'sol_look',
+    severity: 'warning',
+    source: 'sol',
+    headline: 'SOL’s look found something to check',
+    explanation: '',
+    detail: null,
+    evidence: LOOK_EVIDENCE
+  })
+
+  beforeEach(() => {
+    vi.mocked(lookApi.getLookNote).mockResolvedValue({
+      findingId: 'f1',
+      lookId: 'l1',
+      cameraId: 'c1',
+      trigger: 'finding',
+      at: '2026-11-22T10:00:05Z',
+      sees: 'The gripper is open.',
+      what: 'Check the gripper servo.',
+      stills: []
+    })
+  })
+
+  it('shows the label and the strip and leaves the look ids out of the evidence', async () => {
+    render(<FindingCard projectId="p1" finding={lookFinding} defaultOpen onChanged={vi.fn()} />)
+    expect(screen.getByText(BENCH_COPY.look.finding.label)).toBeInTheDocument()
+    expect(await screen.findByText('The gripper is open.')).toBeInTheDocument()
+    expect(lookApi.getLookNote).toHaveBeenCalledExactlyOnceWith('p1', 'f1')
+    const evidence = screen.getByRole('list', { name: 'Evidence' })
+    for (const key of ['look id', 'camera id', 'still ids', 'note id']) {
+      expect(within(evidence).queryByText(key)).not.toBeInTheDocument()
+    }
+    expect(within(evidence).queryByText('l1')).not.toBeInTheDocument()
+    expect(within(evidence).getByText('trigger')).toBeInTheDocument()
+    expect(within(evidence).getByText('window start')).toBeInTheDocument()
+  })
+
+  it('any other finding has no strip and keeps every evidence key', () => {
+    const other = finding({ evidence: { look_id: 'l1', note_id: 'n1', current_a: 2.4 } })
+    render(<FindingCard projectId="p1" finding={other} defaultOpen onChanged={vi.fn()} />)
+    expect(screen.queryByText(BENCH_COPY.look.finding.label)).not.toBeInTheDocument()
+    expect(lookApi.getLookNote).not.toHaveBeenCalled()
+    const evidence = screen.getByRole('list', { name: 'Evidence' })
+    expect(within(evidence).getByText('look id')).toBeInTheDocument()
+    expect(within(evidence).getByText('note id')).toBeInTheDocument()
+    expect(within(evidence).getByText('current a')).toBeInTheDocument()
+  })
+})
+
+// SOLUSDEV-330 P2: on the bench the card's two SOL actions are the bench's turns.
+describe('FindingCard asking SOL', () => {
+  const ask = async (label: string): Promise<void> => {
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    await waitFor(() => expect(screen.getByRole('button', { name: label })).toBeEnabled())
+  }
+
+  beforeEach(() => {
+    vi.mocked(actions.explainFinding).mockResolvedValue(true)
+    vi.mocked(actions.proposeFindingFix).mockResolvedValue(true)
+  })
+
+  it('on the bench passes the bench surface to Explain more and Propose a fix', async () => {
+    render(<FindingCard projectId="p1" finding={finding()} surface="bench" onChanged={vi.fn()} />)
+    await ask('Explain more')
+    await ask('Propose a fix')
+    const asked = expect.objectContaining({ id: 'f1' })
+    expect(actions.explainFinding).toHaveBeenCalledExactlyOnceWith('p1', asked, 'bench')
+    expect(actions.proposeFindingFix).toHaveBeenCalledExactlyOnceWith('p1', asked, 'bench')
+  })
+
+  it('on the bench says the answer is in the sidebar, where the bench turn runs', async () => {
+    render(<FindingCard projectId="p1" finding={finding()} surface="bench" onChanged={vi.fn()} />)
+    await ask('Explain more')
+    expect(screen.getByText('SOL answered in the sidebar.')).toBeInTheDocument()
+    expect(screen.queryByText(/SOL window/)).not.toBeInTheDocument()
+    vi.mocked(actions.proposeFindingFix).mockResolvedValue(false)
+    await ask('Propose a fix')
+    expect(screen.getByText('SOL could not take this now — see the sidebar.')).toBeInTheDocument()
+  })
+
+  it('with no surface says the answer is in the SOL window', async () => {
+    render(<FindingCard projectId="p1" finding={finding()} onChanged={vi.fn()} />)
+    await ask('Explain more')
+    expect(screen.getByText('SOL answered in the SOL window.')).toBeInTheDocument()
+  })
+
+  it('with no surface passes none', async () => {
+    render(<FindingCard projectId="p1" finding={finding()} onChanged={vi.fn()} />)
+    await ask('Explain more')
+    await ask('Propose a fix')
+    expect(vi.mocked(actions.explainFinding).mock.calls).toHaveLength(1)
+    expect(vi.mocked(actions.explainFinding).mock.calls[0]?.[2]).toBeUndefined()
+    expect(vi.mocked(actions.proposeFindingFix).mock.calls).toHaveLength(1)
+    expect(vi.mocked(actions.proposeFindingFix).mock.calls[0]?.[2]).toBeUndefined()
   })
 })

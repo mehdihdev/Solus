@@ -904,6 +904,8 @@ class Relay:
 
     def op_write(self, req: dict[str, Any]) -> dict[str, Any]:
         port, data = self.port(req), arg_data(req, "data", MAX_IO)
+        if "until" in req and time.monotonic_ns() > arg_int(req, "until", 0, 1 << 62):
+            raise RequestError("late")  # SOLUSDEV-330 P12: a write the link held up is dropped
         end, sent = time.monotonic() + MAX_WAIT, 0
         while sent < len(data):
             left = end - time.monotonic()

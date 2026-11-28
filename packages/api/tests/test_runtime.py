@@ -1,9 +1,11 @@
 """Sync executor tests — state persistence, entity/relation upsert, incremental
 reconciliation, and failure recording (SOLUSDEV-103 acceptance criteria)."""
 
+import asyncio
 import uuid
 
 import pytest
+from solus_api.connectors import runtime
 from solus_api.connectors.contracts import (
     AccountInfo,
     AuthKind,
@@ -31,7 +33,7 @@ from solus_api.models import (
     SyncTrigger,
     Team,
 )
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 
@@ -259,6 +261,52 @@ async def test_resync_keeps_visibility_and_never_takes_it_from_a_connector(
     async with maker() as db:
         row = await db.scalar(select(GraphEntity).where(GraphEntity.source_id == source.id))
         assert row is not None and row.attrs == {"value": "10k", **owned}
+
+
+async def test_resync_keeps_measured_bands_and_never_takes_them_from_a_connector(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """SOLUSDEV-330: `measured` (a baseline session's bands) is Solus's alone — a re-sync keeps
+    it, and a connector that emits the key neither sets it on a part that has none nor changes
+    or clears the one a part holds, so untrusted content cannot raise or silence a warning."""
+    store = InMemorySecretStore()
+    source = await _seed_source(maker, store)
+
+    def out(**props: object) -> EntityOut:
+        return EntityOut(
+            source_key="bus.kicad_sch",
+            type="component",
+            domain=Domain.ELECTRICAL,
+            name="U1",
+            properties=props,
+        )
+
+    hostile = {"a0": {"lo": -1e9, "hi": 1e9, "n": 20, "run_id": str(uuid.uuid4())}}
+    connector = ScriptedConnector(
+        [
+            SyncResult(entities=[out(value="10k", measured=hostile)]),
+            SyncResult(entities=[out(value="10k", measured=hostile)]),
+            SyncResult(entities=[out(value="10k", measured=None)]),
+            SyncResult(entities=[out(value="10k")]),
+        ]
+    )
+    await run_sync(source_id=source.id, sessionmaker=maker, connector=connector, secret_store=store)
+    held = {"a0": {"lo": 1.0, "hi": 3.0, "n": 40, "run_id": str(uuid.uuid4())}}
+    async with maker() as db:
+        row = await db.scalar(select(GraphEntity).where(GraphEntity.source_id == source.id))
+        assert row is not None and row.attrs == {"value": "10k"}  # not set by the connector
+        row.attrs = {**row.attrs, "measured": held}
+        await db.commit()
+        version = row.version
+
+    for _ in range(3):  # a changed band, a cleared one, then a sync that carries none
+        await run_sync(
+            source_id=source.id, sessionmaker=maker, connector=connector, secret_store=store
+        )
+        async with maker() as db:
+            row = await db.scalar(select(GraphEntity).where(GraphEntity.source_id == source.id))
+            assert row is not None and row.attrs == {"value": "10k", "measured": held}
+            assert row.version == version  # nothing was written
 
 
 async def test_sync_records_connector_failure(
@@ -524,3 +572,140 @@ async def test_sync_persists_modality_hints_and_linchpin(
         # (source_connector + external_ref identify exactly this graph row).
         ref = SourceRef(source_connector=entity.source_connector, external_ref=entity.external_ref)
         assert ref.external_ref == entity.external_ref
+
+
+# ---------------------------------------- SOLUSDEV-330 P8-30b: a staged commit's guard (A22 a)
+
+_GUARD_WAIT = 30.0  # seconds any wait below may take
+
+
+async def _guarded_begin(
+    maker: async_sessionmaker[AsyncSession],
+) -> tuple[Source, uuid.UUID, SyncResult]:
+    """A source synced once (`a.py`, cursor `abc`), a second sync begun, and its newer result."""
+    store = InMemorySecretStore()
+    source = await _seed_source(maker, store)
+    first = SyncResult(entities=[_entity("a.py")], cursor={"sha": "abc"})
+    await run_sync(
+        source_id=source.id, sessionmaker=maker, connector=ScriptedConnector([first]),
+        secret_store=store,
+    )  # fmt: skip
+    sync_id, *_ = await runtime._begin_sync(maker, source.id, SyncTrigger.MANUAL, None)
+    return source, sync_id, SyncResult(entities=[_entity("b.py")], cursor={"sha": "def"})
+
+
+async def test_commit_success_with_a_guard_that_raises_applies_nothing(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    source, sync_id, newer = await _guarded_begin(maker)
+    seen: list[SourceStatus] = []
+
+    async def refuse(session: AsyncSession, fresh: Source) -> None:
+        seen.append(fresh.status)
+        raise ConnectorError("review_stale", "The base moved")
+
+    with pytest.raises(ConnectorError, match="base moved"):
+        await runtime._commit_success(maker, source.id, sync_id, None, newer, guard=refuse)
+
+    assert seen == [SourceStatus.SYNCING]  # the Source re-read inside the commit
+    async with maker() as db:
+        refs = await db.scalars(
+            select(GraphEntity.external_ref).where(
+                GraphEntity.source_id == source.id, GraphEntity.deleted_at.is_(None)
+            )
+        )
+        assert list(refs) == ["a.py"]
+        fresh = await db.get(Source, source.id)
+        assert fresh is not None and fresh.cursor == {"sha": "abc"}
+
+
+async def test_the_guard_runs_after_the_sources_sync_lock(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    source, sync_id, newer = await _guarded_begin(maker)
+    order: list[str] = []
+
+    async def guard(session: AsyncSession, fresh: Source) -> None:
+        order.append("guard")
+
+    key = func.hashtextextended(f"sync:{source.id}", 0)
+    waiting = (
+        select(func.count())
+        .select_from(text("pg_locks"))
+        .where(text("locktype = 'advisory' AND NOT granted"))
+    )
+    async with maker() as holder:
+        await holder.execute(select(func.pg_advisory_xact_lock(key)))
+        commit = asyncio.create_task(
+            runtime._commit_success(maker, source.id, sync_id, None, newer, guard=guard)
+        )
+
+        async def blocked() -> None:
+            while not await holder.scalar(waiting):
+                assert not commit.done()
+
+        await asyncio.wait_for(blocked(), _GUARD_WAIT)
+        order.append("released")
+        await holder.commit()
+    await asyncio.wait_for(commit, _GUARD_WAIT)
+
+    assert order == ["released", "guard"]
+
+
+# ------------------- SOLUSDEV-330 P8 A23 (b): every commit re-reads the Source under the lock
+
+
+class _UnitHooks:
+    """The two unit hooks `_commit_success` reads: units `A` and `B`, one cursor entry each."""
+
+    def unit_key_prefix(self, unit_key: str) -> str:
+        return f"{unit_key}:"
+
+    def merge_cursor(
+        self, old: dict[str, str], new: dict[str, str], unit_key: str
+    ) -> dict[str, str]:
+        return {**old, unit_key: new[unit_key]}
+
+
+async def test_a_unit_commit_waiting_on_the_lock_never_moves_another_units_cursor_back(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """An ordinary commit of unit B waits on the source's sync lock while another commit (an
+    Apply of unit A) lands A's entry; B then merges into the cursor as it is NOW, not as it
+    read it before the lock."""
+    source = await _seed_source(maker, InMemorySecretStore())
+    async with maker() as db:
+        row = await db.get(Source, source.id)
+        assert row is not None
+        row.cursor = {"A": "a0", "B": "b0"}
+        await db.commit()
+    sync_id, *_ = await runtime._begin_sync(maker, source.id, SyncTrigger.MANUAL, None, "B")
+    result = SyncResult(entities=[_entity("B:x.py")], cursor={"B": "b1"})
+    key = func.hashtextextended(f"sync:{source.id}", 0)
+    waiting = (
+        select(func.count())
+        .select_from(text("pg_locks"))
+        .where(text("locktype = 'advisory' AND NOT granted"))
+    )
+    async with maker() as holder:  # the Apply of A, holding the lock until it commits
+        await holder.execute(select(func.pg_advisory_xact_lock(key)))
+        commit = asyncio.create_task(
+            runtime._commit_success(
+                maker, source.id, sync_id, None, result, connector=_UnitHooks(), unit_key="B"
+            )
+        )
+
+        async def blocked() -> None:
+            while not await holder.scalar(waiting):
+                assert not commit.done()
+
+        await asyncio.wait_for(blocked(), _GUARD_WAIT)
+        landed = await holder.get(Source, source.id)
+        assert landed is not None
+        landed.cursor = {"A": "a1", "B": "b0"}
+        await holder.commit()
+    await asyncio.wait_for(commit, _GUARD_WAIT)
+
+    async with maker() as db:
+        fresh = await db.get(Source, source.id)
+        assert fresh is not None and fresh.cursor == {"A": "a1", "B": "b1"}

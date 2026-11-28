@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from conftest import BOB, add_member, me
+from fastapi import FastAPI
 from fixtures.fake_arm import DEVICE_REF, seed_fake_arm
 from httpx import AsyncClient
 from pydantic import ValidationError
@@ -943,12 +944,18 @@ async def _pins(db: AsyncSession, *rows: GraphEntity) -> list[Any]:
 
 @pytest.mark.asyncio
 async def test_pin_route_marks_and_is_idempotent(
-    client: AsyncClient, db: AsyncSession, alice_headers: dict[str, str]
+    client: AsyncClient,
+    app: FastAPI,
+    db: AsyncSession,
+    alice_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project, _ = await _hw_project(client, alice_headers)
     run, other, live = _run_row(project), _run_row(project), _run_row(project, status="running")
     db.add_all([run, other, live])
     await db.commit()
+    # a capture holds `live` (a lost run is pinned: test_run_lost_capture_routes)
+    monkeypatch.setitem(app.state.bench_runs.active, live.id, object())
 
     done = await client.post(_pin_url(project, run), headers=alice_headers)
     assert done.status_code == 200, done.text

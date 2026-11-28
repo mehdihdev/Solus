@@ -23,6 +23,13 @@ SWEEP_GLOBS: Final = (  # not hardware/definitions/ (the seed)
     "simulation/providers/*.py",
     "software/*.py",
     "agent/tools/hardware_*.py",
+    "agent/tools/bench_*.py",
+    "livebench/runs/*.py",
+    "livebench/looks/*.py",
+    "agent/vision/*.py",
+    "livebench/recordings/*.py",
+    "livebench/recordings/ros2/*.py",
+    "livebench/sim_tests/*.py",
 )
 VENDOR_WORDS: Final = re.compile(
     r"\b(feetech|dynamixel|lerobot|sts3215|sts3250|scs0009|so-?10[01]|px4|pixhawk|odrive"
@@ -107,6 +114,61 @@ def test_sols_hardware_tools_are_under_the_ratchet() -> None:
         "agent/tools/hardware_routine_running.py",
         "agent/tools/hardware_board.py",
         "agent/tools/hardware_board_card.py",
+    } <= swept
+
+
+def test_sols_bench_tools_and_the_runs_package_are_under_the_ratchet() -> None:
+    """SOL's bench tools (SOLUSDEV-330 P1) speak of sessions, parts and runs by structure, and the
+    runs package reads recordings by structure: a vendor named there fails here, not in review."""
+    swept = {p.relative_to(SRC_ROOT).as_posix() for p in _swept_files()}
+    assert {
+        "agent/tools/bench_session_tools.py",
+        "agent/tools/bench_run_tools.py",
+        "agent/tools/bench_baseline_card.py",
+        "agent/tools/bench_registration.py",
+        "agent/tools/bench_tool_types.py",
+        "agent/tools/bench_scene.py",
+        "livebench/runs/models.py",
+    } <= swept
+
+
+def test_sols_looks_and_the_vision_package_are_under_the_ratchet() -> None:
+    """SOL's looks at a camera (SOLUSDEV-330 P7) and the vision path they ride speak of cameras,
+    stills and parts by structure: a vendor named there fails here, not in review."""
+    swept = {p.relative_to(SRC_ROOT).as_posix() for p in _swept_files()}
+    assert {"livebench/looks/*.py", "agent/vision/*.py"} <= set(SWEEP_GLOBS)
+    assert {
+        "livebench/looks/look_scheduler.py",
+        "livebench/looks/look_types.py",
+        "agent/vision/bench_look.py",
+        "agent/vision/render_view.py",
+    } <= swept
+
+
+def test_recordings_from_a_file_and_the_ros_adapter_are_under_the_ratchet() -> None:
+    """A recording read from a file (SOLUSDEV-330 P6) and its ROS adapter speak of channels, types
+    and parts by structure: a vendor named there fails here, not in review."""
+    swept = {p.relative_to(SRC_ROOT).as_posix() for p in _swept_files()}
+    assert {"livebench/recordings/*.py", "livebench/recordings/ros2/*.py"} <= set(SWEEP_GLOBS)
+    assert {
+        "livebench/recordings/converter.py",
+        "livebench/recordings/import_jobs.py",
+        "livebench/recordings/ros2/ros2_bag.py",
+        "livebench/recordings/ros2/ros2_decode.py",
+    } <= swept
+
+
+def test_the_sim_tests_package_is_under_the_ratchet() -> None:
+    """A saved test (SOLUSDEV-330 P9) speaks of parts, routines and rule ids by structure: a
+    vendor named in `livebench/sim_tests/` fails here, not in review."""
+    swept = {p.relative_to(SRC_ROOT).as_posix() for p in _swept_files()}
+    assert "livebench/sim_tests/*.py" in SWEEP_GLOBS
+    assert {
+        "livebench/sim_tests/__init__.py",
+        "livebench/sim_tests/sim_test_types.py",
+        "livebench/sim_tests/sim_test_runner.py",
+        "livebench/sim_tests/sim_test_store.py",
+        "livebench/sim_tests/look_cadence.py",
     } <= swept
 
 

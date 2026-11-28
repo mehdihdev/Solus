@@ -398,7 +398,9 @@ async def test_no_card_tool_can_auto_run() -> None:
     assert type(registered_tool(registry, CHIP_READ)) is ChipReadTool
     carded = (*HARDWARE_CARDS, BOARD_FLASH, CHIP_READ)
     lists = (AUTO_TOOLS, _ONSHAPE, set(_BRIDGE_SCHEMAS), DIRECT_WRITE_TOOLS, COMMAND_TOOLS)
-    assert not any(set(carded) & set(names) for names in lists)
+    from solus_api.agent.tools.bench_tool_types import BENCH_CARDS  # SOLUSDEV-330 P1-18
+
+    assert not any((set(carded) | set(BENCH_CARDS)) & set(names) for names in lists)
     policy = BuildExecutionPolicy(registry, ActionMode.DO)
     for name in carded:
         tool = registered_tool(registry, name)

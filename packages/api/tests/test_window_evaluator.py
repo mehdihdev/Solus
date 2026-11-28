@@ -13,12 +13,13 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Final
 
 import pytest
 from conftest import create_project, create_team, me
 from fastapi import FastAPI
-from fixtures.fake_arm import DEVICE_REF, FakeArm, seed_fake_arm
+from fixtures.fake_arm import CHANNELS, DEVICE_REF, LIMITS, FakeArm, seed_fake_arm
 from httpx import AsyncClient
 from pydantic import ValidationError
 from solus_api.checkers.interface import Severity
@@ -27,25 +28,34 @@ from solus_api.core.config import Settings
 from solus_api.graph import kinds
 from solus_api.graph.buffer import InMemoryTelemetryBuffer
 from solus_api.graph.codec import to_wire
+from solus_api.graph.findings import list_findings
 from solus_api.graph.packet import RecentSample, TelemetryPacket
-from solus_api.hardware.config import part_ref
+from solus_api.hardware.config import (
+    EntityHardwareConfig,
+    FieldProvenance,
+    PartConfig,
+    PartLimits,
+    ProvenanceRecord,
+    TelemetryChannel,
+    part_ref,
+)
+from solus_api.hardware.store import put_entity_config
 from solus_api.livebench.bench_router import BenchEventRing, ObserverEventIn
 from solus_api.livebench.findings.envelopes import EnvelopeCache
+from solus_api.livebench.findings.measured_bands import MeasuredBand, write_measured
 from solus_api.livebench.findings.rules import SIGNAL_RULES
 from solus_api.livebench.findings.rules.rule_base import Needs, RuleHit, SignalRule, WindowContext
 from solus_api.livebench.findings.rules.sensor_rules import StreamGap
-from solus_api.livebench.findings.window_evaluator import (
-    PRECEDENCE,
-    WindowEvaluator,
-    coalesce,
-    window_ends,
-)
+from solus_api.livebench.findings.window_evaluator import WindowEvaluator
+from solus_api.livebench.findings.window_folding import PRECEDENCE, coalesce, window_ends
+from solus_api.livebench.runs import store as run_store
 from solus_api.livebench.sessions import SessionView
 from solus_api.main import create_app
 from solus_api.models import Domain, GraphEntity, Project, Source, SourceType
 from solus_api.orchestration.config import ObserverConfig
 from solus_api.orchestration.gateway import default_orchestration_config
 from solus_api.services.solus_graph import lock_project
+from solus_api.storage import LocalArtifactStore
 from solus_contracts.relations import MatrixCell
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -106,6 +116,7 @@ class _Counted:
 
     matrix_cell: MatrixCell | None = None
     needs = Needs()
+    judges: tuple[str, ...] = ()
 
     def __init__(self, rule_id: str, cost: float = 0.0, *, breaks: bool = False) -> None:
         self.rule_id, self.cost, self.breaks, self.runs = rule_id, cost, breaks, 0
@@ -202,7 +213,7 @@ async def _findings(maker: Maker, project: uuid.UUID) -> list[GraphEntity]:
         return list(rows)
 
 
-async def _bare_part(maker: Maker, project: uuid.UUID) -> uuid.UUID:
+async def _bare_part(maker: Maker, project: uuid.UUID, name: str = "bare servo") -> uuid.UUID:
     """A part with no limits anywhere: no config, definition, scene or baseline."""
     async with maker() as db:
         bare = GraphEntity(
@@ -210,7 +221,7 @@ async def _bare_part(maker: Maker, project: uuid.UUID) -> uuid.UUID:
             kind=kinds.PART,
             domain=Domain.ELECTRICAL,
             origin="manual",
-            name="bare servo",
+            name=name,
         )
         db.add(bare)
         await db.commit()
@@ -872,8 +883,8 @@ async def test_unmet_needs_record_missing_signals_once_and_raise_nothing(
 
 async def test_a_part_is_reassessed_when_its_channels_grow(engine: AsyncEngine) -> None:
     """m4: a config-less part streams its position first and its current from a later packet.
-    What it lacks is reassessed when its channels grow — `missing_signals` drops "current
-    channel" — and the list is written only then, never once per tick."""
+    What it lacks is reassessed when its channels grow — the current rules, set aside before
+    (P5b), bring their lines — and the list is written only then, never once per tick."""
     maker = _maker(engine)
     project, arm = await _arm(maker)
     bare = await _bare_part(maker, project)
@@ -892,8 +903,8 @@ async def test_a_part_is_reassessed_when_its_channels_grow(engine: AsyncEngine) 
     await evaluator.tick(view)  # nothing grew
     after = await _entity_row(maker, arm.robot)
 
-    assert "bare servo: current channel" in first.attrs["missing_signals"]
-    assert "bare servo: current channel" not in grown.attrs["missing_signals"]
+    assert not any("bare servo: current.limit" in line for line in first.attrs["missing_signals"])
+    assert any("bare servo: current.limit" in line for line in grown.attrs["missing_signals"])
     assert (grown.version, after.version) == (first.version + 1, first.version + 1)
 
 
@@ -955,3 +966,212 @@ async def test_findings_from_a_sim_session_carry_evidence_sim_true(engine: Async
 
     real = _session_view(project, arm, {servo3: _streams(3)})
     assert real.sim is False
+
+
+# ---------------------------------------------------------------------------- SOLUSDEV-330 P1-07
+
+
+async def _lone_part(maker: Maker, project: uuid.UUID, name: str = "lone board") -> uuid.UUID:
+    """A part on no robot, configured as the fake arm's parts are: channels `lone.<quantity>`
+    and the fake limits (its current rated 2.0 A)."""
+    async with maker() as db:
+        part = GraphEntity(
+            project_id=project,
+            kind=kinds.PART,
+            domain=Domain.ELECTRICAL,
+            origin="manual",
+            name=name,
+        )
+        db.add(part)
+        await db.flush()
+        component = PartConfig(
+            telemetry=[TelemetryChannel(name=f"lone.{q}", unit=unit) for q, unit in CHANNELS],
+            limits=PartLimits(values=dict(LIMITS)),
+        )
+        await put_entity_config(
+            db,
+            project,
+            part,
+            EntityHardwareConfig(
+                entity_id=part.id,
+                component=component,
+                provenance={"component": ProvenanceRecord(by=FieldProvenance.USER)},
+            ),
+            expected_version=0,
+            created_by=None,
+        )
+        await db.commit()
+        return part.id
+
+
+async def _measure(
+    maker: Maker, part: uuid.UUID, channel: str, lo: float, hi: float, unit: str
+) -> uuid.UUID:
+    """A band a baseline session measured on the part's channel, on `attrs.measured`; the run."""
+    band = MeasuredBand(lo=lo, hi=hi, unit=unit, n=40, run_id=uuid.uuid4(), measured_at=T0)
+    async with maker() as db:
+        row = await db.get(GraphEntity, part)
+        assert row is not None and write_measured(row, {channel: band})
+        await db.commit()
+    return band.run_id
+
+
+class _Heard:
+    """An `on_raised` hook that keeps what it is told."""
+
+    def __init__(self) -> None:
+        self.told: list[tuple[uuid.UUID, list[uuid.UUID]]] = []
+
+    async def __call__(self, root: uuid.UUID, finding_ids: list[uuid.UUID]) -> None:
+        self.told.append((root, finding_ids))
+
+
+async def test_a_lone_part_raises_a_finding_under_itself(engine: AsyncEngine) -> None:
+    """A part bound on its own is its own root: drawing past its config limit it raises a
+    finding whose `evidence.robot_id` is the part, the narration is told under the part, the
+    findings of that root list it, and no `missing_signals` is written on a part."""
+    maker = _maker(engine)
+    project = await _project(maker)
+    lone = await _lone_part(maker, project)
+    version = (await _entity_row(maker, lone)).version
+    buffer, heard = _CountingBuffer(), _Heard()
+    await _feed(buffer, project, lone, "lone.current", "A", [2.4] * 30, start=0.0)
+    streams = {"lone.current": _event_time(0)}
+    view = SessionView(project, uuid.uuid4(), lone, None, {lone: streams}, roots={lone: lone})
+
+    raised = await _evaluator(maker, buffer, on_raised=heard).tick(view)
+
+    (over,) = await _findings(maker, project)
+    assert (over.attrs["rule_id"], raised) == ("current_over_rating", [over.id])
+    assert over.attrs["subjects"][0] == str(lone)
+    assert over.attrs["evidence"]["robot_id"] == str(lone)
+    assert over.attrs["evidence"]["session_id"] == str(view.session_id)
+    assert heard.told == [(lone, [over.id])]
+    async with maker() as db:
+        listed, _ = await list_findings(db, project, robot=lone)
+    assert [row.id for row in listed] == [over.id]
+    part = await _entity_row(maker, lone)
+    assert "missing_signals" not in part.attrs and part.version == version
+
+
+async def _session_findings(
+    maker: Maker, project: uuid.UUID, view: SessionView
+) -> list[GraphEntity]:
+    """The findings one session raised (its bucket), oldest first."""
+    session_id = str(view.session_id)
+    rows = await _findings(maker, project)
+    return [row for row in rows if row.attrs["evidence"]["session_id"] == session_id]
+
+
+async def test_a_session_of_two_roots_judges_each_part_under_its_own_root(
+    engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A session streaming parts of two roots — a simulated one of two robots' parts, then a
+    real one of picked parts — judges every part: each finding names its part's own root (and
+    says `sim` in the simulated session), the baseline is asked once per root (the session has
+    an owner and an artifact store: without them it is not asked, P6 review finding 17), and
+    `on_raised` is called once per root with that root's findings."""
+    maker = _maker(engine)
+    project, arm = await _arm(maker)
+    servo2, servo3 = arm.parts[1], arm.parts[2]
+    lone = await _lone_part(maker, project)
+    buffer = _CountingBuffer()
+    await _stall(buffer, project, arm, 3, start=0.0, seconds=1.5)
+    await _stall(buffer, project, arm, 2, start=0.0, seconds=1.5, held=False)
+    await _feed(buffer, project, lone, "lone.current", "A", [2.4] * 30, start=0.0)
+    parts = {servo3: _streams(3), servo2: _streams(2), lone: {"lone.current": _event_time(0)}}
+    roots = {servo3: arm.robot, servo2: arm.robot, lone: lone}
+    asked: list[uuid.UUID] = []
+    baseline_for = run_store.baseline_for
+
+    async def baseline(db: AsyncSession, project_id: uuid.UUID, root: uuid.UUID) -> Any:
+        asked.append(root)
+        return await baseline_for(db, project_id, root)
+
+    monkeypatch.setattr(run_store, "baseline_for", baseline)
+
+    for sim in (True, False):
+        heard = _Heard()
+        asked.clear()
+        owner = uuid.uuid4()
+        view = SessionView(project, uuid.uuid4(), arm.robot, owner, parts, sim=sim, roots=roots)
+        artifacts = LocalArtifactStore(str(tmp_path / "artifacts"))
+
+        raised = await _evaluator(maker, buffer, on_raised=heard, artifacts=artifacts).tick(view)
+
+        found = await _session_findings(maker, project, view)
+        rows = {row.attrs["subjects"][0]: row for row in found}
+        assert set(rows) == {str(servo3), str(servo2), str(lone)} and len(raised) == 3
+        assert rows[str(servo3)].attrs["rule_id"] == "tracking_error_stall"
+        assert rows[str(lone)].attrs["rule_id"] == "current_over_rating"
+        robots = {subject: row.attrs["evidence"]["robot_id"] for subject, row in rows.items()}
+        assert robots == {
+            str(servo3): str(arm.robot),
+            str(servo2): str(arm.robot),
+            str(lone): str(lone),
+        }
+        said_sim = {row.attrs["evidence"].get("sim") for row in rows.values()}
+        assert said_sim == {True if sim else None}
+        assert sorted(asked, key=str) == sorted([arm.robot, lone], key=str)  # once a root
+        told = dict(heard.told)
+        assert len(heard.told) == 2 and set(told) == {arm.robot, lone}
+        assert sorted(told[arm.robot]) == sorted([rows[str(servo3)].id, rows[str(servo2)].id])
+        assert told[lone] == [rows[str(lone)].id]
+
+
+async def test_a_measured_band_survives_a_cache_flush_and_still_loses_to_a_datasheet_limit(
+    engine: AsyncEngine,
+) -> None:
+    """The band a baseline session measured lives on the part (`attrs.measured`), so a session
+    with a fresh envelope cache and no artifact store still has it: the position's nominal is
+    the band, source `measured`, under the config limit; a stretch outside the band and inside
+    the limit raises `outside_baseline_band`. Past the config limit the limit's rule speaks and
+    the band's folds under it (`evidence.also`), never the other way round. An envelope built
+    from a band is stamped with the band's run, so a new baseline's band is read at the next
+    tick through the same cache."""
+    maker = _maker(engine)
+    project, arm = await _arm(maker)
+    servo = arm.parts[2]
+    run = await _measure(maker, servo, "servo3.position", 0.0, 20.0, "deg")
+    buffer, seen = _CountingBuffer(), _Seen()
+    await _feed(buffer, project, servo, "servo3.position", "deg", [60.0] * 30, start=0.0)
+    view = _session_view(project, arm, {servo: {"servo3.position": _event_time(0)}})
+    evaluator = _evaluator(maker, buffer, rules=(*SIGNAL_RULES, seen))  # no cache hit, no store
+
+    raised = await evaluator.tick(view)
+
+    (outside,) = await _findings(maker, project)
+    assert (outside.attrs["rule_id"], raised) == ("outside_baseline_band", [outside.id])
+    evidence = outside.attrs["evidence"]
+    assert (evidence["bounds_source"], evidence["run_id"]) == ("measured", str(run))
+    assert (evidence["band_lo"], evidence["band_hi"], evidence["value"]) == (0.0, 20.0, 60.0)
+    assert "also" not in evidence and evidence["robot_id"] == str(arm.robot)
+    window = seen.windows[-1]
+    position = window.envelopes["position"]
+    assert position.nominal is not None and (position.nominal.lo, position.nominal.hi) == (0, 20)
+    assert position.bounds_source == {"nominal": "measured", "warn": "derived", "limit": "config"}
+    assert window.bands["servo3.position"].run_id == run
+
+    # a later session, past the config limit
+    await _feed(buffer, project, servo, "servo3.position", "deg", [170.0] * 30, start=10.0)
+    later = _session_view(project, arm, {servo: {"servo3.position": _event_time(10.0)}})
+    await _evaluator(maker, buffer).tick(later)
+
+    (past,) = await _session_findings(maker, project, later)
+    assert past.attrs["rule_id"] == "sensor_out_of_range"
+    assert past.attrs["evidence"]["also"] == ["outside_baseline_band"]
+    assert (past.attrs["evidence"]["bounds_source"], past.attrs["evidence"]["bound"]) == (
+        "config",
+        150.0,
+    )
+
+    # a new baseline: the first session's evaluator, its cache still holding the old envelope
+    await _measure(maker, servo, "servo3.position", 0.0, 90.0, "deg")
+    await evaluator.tick(view)
+    renewed = seen.windows[-1].envelopes["position"].nominal
+    assert renewed is not None and (renewed.lo, renewed.hi) == (0.0, 90.0)
+
+
+# The evaluator's two ledger tests — a ledger failure never stops judging; `missing_signals` go
+# to robot roots and the session is handed its checks — are in `test_session_checks.py`, on this
+# file's fixtures, so this file stays inside the 60 s a hook gives it.

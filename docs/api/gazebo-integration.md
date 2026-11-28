@@ -128,8 +128,13 @@ ignition_source,classic_source}.py`) resolves the streaming binary ONLY through 
 (never PATH), takes the newest installed family when none is named, and derives the model's
 joint_state stream: `/world/<w>/model/<m>/joint_state` via `gz`/`ign topic -e --json-output` for
 the new and ignition families; a ≤ 10 Hz `gz model -w <w> -m <m> -i` poll on classic 11, which
-publishes no joint_state topic (`<joint>.position` only — classic reports no velocity). Classic
-`topics` stream protobuf text format, flattened to numeric leaves (depth 16, 64 KiB per message).
+publishes no joint_state topic (`<joint>.position` only — classic reports no velocity). A joint_state axis without `position`
+or `velocity` reads that value as 0.0 (proto3 JSON leaves out zeros), so a joint resting at 0
+streams `0.0`; a joint with no axis object streams nothing. Delivery is real-time: each device
+id holds only its newest packet the session has not yet taken (a newer one replaces it), at
+most 256 devices, the oldest dropped first past that; drops are counted and logged as
+`<family> source dropped stale packets: n=… total=…` at most once every 10 s and once at
+close. Classic `topics` stream protobuf text format, flattened to numeric leaves (depth 16, 64 KiB per message).
 The session label is `Gazebo <world>/<model>` or `Gazebo (<n> topic(s))`.
 
 ## Limits

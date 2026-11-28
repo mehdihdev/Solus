@@ -1,0 +1,21 @@
+{
+  "type": "telemetry",
+  "project_id": "p",
+  "session_id": "s",
+  "links": [{ "source": "serial", "status": "connected", "packets": 12 }],
+  "replay": { "state": "playing", "speed": 1, "epoch": 0 },
+  "devices": [
+    {
+      "device_id": "d",
+      "resolved_entity_id": null,
+      "brain_id": "b",
+      "signals": [
+        {
+          "signal": "position",
+          "clock": "host",
+          "points": [{ "timestamp": "2026-09-16T00:00:00Z", "value": 2, "unit": null }]
+        }
+      ]
+    }
+  ]
+}

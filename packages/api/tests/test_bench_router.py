@@ -242,6 +242,8 @@ async def test_cross_team_isolation(
         ("get", f"/api/v1/projects/{project_id}/bench/recent/{entity_id}"),
         ("get", f"/api/v1/projects/{project_id}/bench/events"),
         ("get", f"/api/v1/projects/{project_id}/bench/summary?duration_seconds=10"),
+        ("get", f"/api/v1/projects/{project_id}/bench/telemetry-devices"),
+        ("get", f"/api/v1/projects/{project_id}/bench/device-recent?device_id={ref}"),
     ]:
         resp = await client.request(method, url, headers=bob_headers)
         assert resp.status_code == 404, url
@@ -387,6 +389,11 @@ def _fake_device(
     )
 
 
+FAKE_SERIAL = "5B42135040"
+FAKE_DEVICE_REF = f"usb:{FAKE_SERIAL}"
+FAKE_DEVICE_PATH = "/dev/ttyACM0"
+
+
 class FakeLocal:
     """Duck-typed stand-in for livebench.local wired onto app.state.bench_local."""
 
@@ -395,6 +402,39 @@ class FakeLocal:
         self.opened: list[dict[str, Any]] = []
         self.serial_error: Exception | None = None
         self.gazebo_error: Exception | None = None
+        #: SOLUSDEV-330 P1: the device refs whose boards an open restarts (none by default)
+        self.restarts: set[str] = set()
+
+    def listen_restarts(self, device_ref: str) -> bool:
+        """Whether listening to the device restarts its board (the restart check asks this)."""
+        return device_ref in self.restarts
+
+    def detect_devices(self) -> list[dict[str, Any]]:
+        """The one fake device as the local enumeration reports it; no port is opened."""
+        identity = _fake_device().identity
+        return [
+            {
+                "transport": "usb_serial",
+                "device_ref": FAKE_DEVICE_REF,
+                "identity": {
+                    "kind": "usb_serial",
+                    "binding": identity.serial,
+                    "vid": identity.vid,
+                    "pid": identity.pid,
+                    "last_seen_path": identity.device,
+                },
+                "level": "transport",
+                "board": identity.board.name,
+                "board_class": identity.board.kind.value,
+                "mcu_known": identity.mcu_known,
+                "confidence": identity.evidence.confidence,
+                "evidence": [],
+                "ambiguous": False,
+                "last_seen_path": identity.device,
+                "vid": identity.vid,
+                "pid": identity.pid,
+            }
+        ]
 
     def available_simulators(self) -> list[Any]:
         return [
@@ -960,3 +1000,177 @@ async def test_gazebo_session_passes_family_world_model_to_the_local_opener(
         "model": "arm",
     }
     assert resp.json()["data"]["label"] == "Gazebo default/arm"
+
+
+# --- SOLUSDEV-330 P1-08: the restart check, attach, started_via, a raw device's owner -----------
+
+RESTART_REQUIRED = "Opening this restarts a running board. Confirm, then send allow_restart."
+
+
+def _serial_body(**fields: Any) -> dict[str, Any]:
+    """A raw serial start by serial number; `fields` are top-level body fields."""
+    return {
+        "mode": "real",
+        "config": {"provider": "serial", "serial_number": FAKE_SERIAL},
+        **fields,
+    }
+
+
+async def test_a_restarting_board_is_refused_until_allow_restart_is_sent(
+    client: AsyncClient, alice_headers: dict[str, str], fake_local: FakeLocal
+) -> None:
+    """docs/api/bench-sessions.md §5: the route refuses unless the caller consents, and the
+    check fails closed for a path no detected device has."""
+    project_id = await _member_project(client, alice_headers)
+    url = f"/api/v1/projects/{project_id}/bench/sessions"
+    fake_local.restarts = {FAKE_DEVICE_REF}
+
+    def by_path(path: str) -> dict[str, Any]:
+        return {"mode": "real", "config": {"provider": "serial", "confirmed_device_path": path}}
+
+    absent = await client.post(url, json=_serial_body(), headers=alice_headers)
+    declined = await client.post(url, json=_serial_body(allow_restart=False), headers=alice_headers)
+    at_path = await client.post(url, json=by_path(FAKE_DEVICE_PATH), headers=alice_headers)
+    nowhere = await client.post(url, json=by_path("/dev/ttyACM9"), headers=alice_headers)
+    not_a_bool = await client.post(
+        url, json=_serial_body(allow_restart="maybe"), headers=alice_headers
+    )
+    assert fake_local.opened == []
+    allowed = await client.post(url, json=_serial_body(allow_restart=True), headers=alice_headers)
+
+    for refused in (absent, declined, at_path):
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"] == {
+            "code": "restart_required",
+            "message": RESTART_REQUIRED,
+            "details": [{"device_ref": FAKE_DEVICE_REF}],
+        }
+    assert nowhere.status_code == 409, nowhere.text
+    assert nowhere.json()["error"]["code"] == "restart_required"
+    assert nowhere.json()["error"]["details"] == [{"device_ref": "/dev/ttyACM9"}]
+    assert not_a_bool.status_code == 422
+    assert allowed.status_code == 201, allowed.text
+    assert allowed.json()["data"]["device"]["restarted"] == [FAKE_DEVICE_REF]
+    assert [opened["kind"] for opened in fake_local.opened] == ["serial"]
+
+
+async def test_a_session_says_how_it_was_started_and_what_it_is_of(
+    client: AsyncClient, alice_headers: dict[str, str], fake_local: FakeLocal
+) -> None:
+    project_id = await _member_project(client, alice_headers)
+    url = f"/api/v1/projects/{project_id}/bench/sessions"
+
+    sim = await client.post(
+        url, json={"mode": "sim", "config": {"provider": "mujoco"}}, headers=alice_headers
+    )
+    real = await client.post(url, json=_serial_body(), headers=alice_headers)
+    listed = (await client.get(url, headers=alice_headers)).json()["data"]
+
+    assert (sim.status_code, real.status_code) == (201, 201), (sim.text, real.text)
+    sim_record, real_record = sim.json()["data"], real.json()["data"]
+    assert (sim_record["started_via"], real_record["started_via"]) == ("sim", "bench")
+    assert sim_record["subject"] == {
+        "kind": "scene",
+        "root_id": None,
+        "name": "MuJoCo demo",
+        "part_ids": [],
+        "recording": None,
+    }
+    assert (real_record["subject"]["kind"], real_record["subject"]["root_id"]) == ("device", None)
+    assert real_record["subject"]["name"] == f"Serial {FAKE_SERIAL}"
+    assert "restarted" not in real_record["device"]  # a board that does not restart says nothing
+    assert [(row["id"], row["mine"]) for row in listed] == [
+        (sim_record["id"], True),
+        (real_record["id"], True),
+    ]
+
+
+async def test_a_second_start_on_a_brain_the_caller_holds_attaches_with_200(
+    client: AsyncClient, alice_headers: dict[str, str], app: FastAPI
+) -> None:
+    """docs/api/bench-sessions.md §4: nothing opens, no restart is asked about, and the answer
+    is the session the caller already has (200, not 201)."""
+    from test_bench_robot_provider import (
+        _configure,
+        _robot_project,
+        _robot_session_body,
+        _RobotLocal,
+    )
+
+    local = app.state.bench_local = _RobotLocal()
+    project_id, robot_id = await _robot_project(client, alice_headers)
+    await _configure(client, alice_headers, project_id, robot_id)
+    url = f"/api/v1/projects/{project_id}/bench/sessions"
+
+    first = await client.post(url, json=_robot_session_body(robot_id), headers=alice_headers)
+    local.restarts = {"usb:5B42134331"}  # it would restart now: an attach never asks
+    second = await client.post(url, json=_robot_session_body(robot_id), headers=alice_headers)
+    active = await client.get(url, params={"status": "active"}, headers=alice_headers)
+
+    assert (first.status_code, second.status_code) == (201, 200), (first.text, second.text)
+    assert second.json()["data"]["id"] == first.json()["data"]["id"]
+    assert first.json()["data"]["subject"]["kind"] == "robot"
+    assert len(local.opened) == 1
+    assert [row["id"] for row in active.json()["data"]] == [first.json()["data"]["id"]]
+
+
+async def test_a_raw_device_session_and_its_device_are_their_openers_alone(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+    fake_local: FakeLocal,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Decision 17 (docs/api/bench-sessions.md §6): a teammate sees neither another member's raw
+    serial session nor the unresolved device it streams, on any read; its opener sees both."""
+    from conftest import BOB, add_member
+    from solus_api.graph.codec import from_wire
+
+    await me(client, alice_headers)
+    team = await create_team(client, alice_headers)
+    project_id = (await create_project(client, alice_headers, team["id"]))["id"]
+    await me(client, bob_headers)
+    await add_member(client, alice_headers, bob_headers, BOB, team["id"])
+    base = f"/api/v1/projects/{project_id}/bench"
+    started = await client.post(f"{base}/sessions", json=_serial_body(), headers=alice_headers)
+    assert started.status_code == 201, started.text
+    session_id = started.json()["data"]["id"]
+    await fake_local.conns[0].tap(from_wire(wire_packet("raw-arm", 0.0, {"qvel": 1.5})))
+    event = {"kind": "stream_gap", "device_id": "raw-arm", "signal": "qvel", "at": T0.isoformat()}
+    posted = await _ingest(
+        client, alice_headers, project_id, [wire_packet("raw-arm", 1.0, {"qvel": 2.0})], [event]
+    )
+    assert posted.status_code == 200, posted.text
+
+    for headers, sees in ((alice_headers, True), (bob_headers, False)):
+        sessions = (await client.get(f"{base}/sessions", headers=headers)).json()["data"]
+        devices = (await client.get(f"{base}/telemetry-devices", headers=headers)).json()["data"]
+        recent = await client.get(
+            f"{base}/device-recent", params={"device_id": ["raw-arm"]}, headers=headers
+        )
+        events = (await client.get(f"{base}/events", headers=headers)).json()["data"]
+        detail = await client.get(f"{base}/sessions/{session_id}", headers=headers)
+
+        assert [row["id"] for row in sessions] == ([session_id] if sees else [])
+        assert ("raw-arm" in devices["device_ids"]) is sees
+        assert recent.status_code == 200, recent.text
+        assert [row["device_id"] for row in recent.json()["data"]["devices"]] == (
+            ["raw-arm"] if sees else []
+        )
+        assert [row["device_id"] for row in events] == (["raw-arm"] if sees else [])
+        assert detail.status_code == (200 if sees else 404)
+
+    async def now_resolved(project: uuid.UUID, device_id: str) -> uuid.UUID | None:
+        return uuid.uuid4()
+
+    # Once the device resolves, its entity's own visibility applies, not the raw-device rule.
+    with monkeypatch.context() as patched:
+        patched.setattr(app.state.telemetry_plumbing, "resolve", now_resolved)
+        resolved = await client.get(f"{base}/telemetry-devices", headers=bob_headers)
+    assert "raw-arm" in resolved.json()["data"]["device_ids"]
+
+    stop = f"{base}/sessions/{session_id}/stop"
+    assert (await client.post(stop, headers=bob_headers)).status_code == 404
+    assert not fake_local.conns[0].closed  # a teammate's stop reached nothing
+    assert (await client.post(stop, headers=alice_headers)).json()["data"]["status"] == "ended"

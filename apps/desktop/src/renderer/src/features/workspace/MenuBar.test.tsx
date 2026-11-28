@@ -1,9 +1,12 @@
 // SOLUSDEV-235 — the project menu bar: Solus · View · Robot · Help + the right cluster.
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MenuBar } from './MenuBar'
 import { MENUS } from './menuBar.constants'
+import { useShellStore } from './shellStore'
+
+beforeEach(() => useShellStore.getState().reset())
 
 function renderBar(over: Partial<React.ComponentProps<typeof MenuBar>> = {}): {
   onNavigate: ReturnType<typeof vi.fn>
@@ -99,6 +102,28 @@ function menuNavigationTests(): void {
     await userEvent.click(screen.getByRole('button', { name: 'Robot' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Connect a device…' }))
     expect(onNavigate).toHaveBeenCalledWith('bench')
+  })
+
+  it('Connect a device… requests the add menu before it navigates to the bench', async () => {
+    const order: string[] = []
+    const onNavigate = vi.fn(() => {
+      order.push(`navigate:${String(useShellStore.getState().benchAddMenu)}`)
+    })
+    renderBar({ onNavigate })
+    await userEvent.click(screen.getByRole('button', { name: 'Robot' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Connect a device…' }))
+    expect(onNavigate).toHaveBeenCalledWith('bench')
+    expect(order).toEqual(['navigate:true'])
+    expect(useShellStore.getState().takeBenchAddMenu()).toBe(true)
+  })
+
+  it('other screen items do not request the add menu', async () => {
+    renderBar()
+    await userEvent.click(screen.getByRole('button', { name: 'View' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Live Bench' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Robot' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Ask SOL' }))
+    expect(useShellStore.getState().benchAddMenu).toBe(false)
   })
 }
 

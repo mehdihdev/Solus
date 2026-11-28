@@ -40,6 +40,7 @@ from solus_api.hardware.guided import (
     StepEnded,
     StepRepeat,
 )
+from solus_api.livebench.robot_link import bus_route
 from solus_api.models import (
     ConfirmationStatus,
     Conversation,
@@ -176,12 +177,13 @@ async def _ended(
     op: GuidedOperation, sessions: async_sessionmaker[AsyncSession], reason: str
 ) -> None:
     done = len(op.plan.steps) if reason == "done" else op.current
+    routed = getattr(op.handle, "routed", False) is True
     await log_event(
         sessions,
         _uid(op.project_id),
         _uid(op.user_id),
         "hardware.guided_ended",
-        {"reason": reason, "steps_done": done},
+        {"reason": reason, "steps_done": done, "routed": routed},
     )
 
 
@@ -318,16 +320,26 @@ class GuidedStepTool:
         if op is None or not isinstance(index, int):
             raise ToolException(OVER_WORDS, code=ToolErrorCode.UNAVAILABLE)
         spec = op.plan.steps[index] if 0 <= index < len(op.plan.steps) else op.step
+        if index == op.current and spec.write is not None:  # its card is an approval (ADR-043)
+            try:
+                await bus_route.step_measured(op.handle)
+            except bus_route.RouteRefusal as slow:
+                logger.info("guided step refused before its write: op=%s step=%s", op.id, index)
+                async with op.lock:  # K10: an operation that ended meanwhile parks nothing
+                    if op.ended is not None:
+                        raise ToolException(OVER_WORDS, code=ToolErrorCode.UNAVAILABLE) from None
+                    await self._park_again(op)  # not consumed: the person may press again
+                raise ToolException(str(slow), code=slow.code) from None
         try:
             outcome = await OPERATIONS.advance(op.id, index, user_id=self.user_id)
         except OperationOver:
             raise ToolException(OVER_WORDS, code=ToolErrorCode.UNAVAILABLE) from None
         except StepEnded as ended:
-            maybe = ended.reason == "uncertain" and spec.write is not None
-            await self._pressed(index, ok=False, wrote=maybe)
+            maybe = ended.wrote or (ended.reason == "uncertain" and spec.write is not None)
+            await self._pressed(op, index, ok=False, wrote=maybe)
             await _ended(op, self.sessions, ended.reason)
             raise ToolException(ended.words, code=ToolErrorCode.UNAVAILABLE) from None
-        await self._pressed(index, ok=True, wrote=spec.write is not None)
+        await self._pressed(op, index, ok=True, wrote=spec.write is not None)
         if spec.write is not None and spec.write.field == "torque_enable":
             await clear_stopped_notice(self.sessions, self.project_id, self.user_id, op.robot_id)
         return await self._answer(op, spec, outcome)
@@ -355,13 +367,14 @@ class GuidedStepTool:
             raise
         OPERATIONS.parked(op.id, op.current, cid, expires)
 
-    async def _pressed(self, index: int, *, ok: bool, wrote: bool) -> None:
+    async def _pressed(self, op: GuidedOperation, index: int, *, ok: bool, wrote: bool) -> None:
+        routed = getattr(op.handle, "routed", False) is True
         await log_event(
             self.sessions,
             self.project_id,
             self.user_id,
             "hardware.guided_step",
-            {"step": index, "ok": ok, "wrote": wrote},
+            {"step": index, "ok": ok, "wrote": wrote, "routed": routed},
         )
 
     async def on_declined(self, args: Mapping[str, Any]) -> dict[str, Any] | None:

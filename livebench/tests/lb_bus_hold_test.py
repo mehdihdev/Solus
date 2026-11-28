@@ -220,7 +220,7 @@ def test_an_absent_or_remote_device_is_refused_with_nothing_opened(env: Env) -> 
         with pytest.raises(BusRefused) as refused:
             env.open(ref)
         assert refused.value.reason == "not_here"
-        assert "Plug the adapter into this computer" in refused.value.words
+        assert refused.value.words == "The adapter is no longer connected."
     assert env.opened == [] and FakeDriver.made == []
 
 

@@ -22,6 +22,7 @@ const chat: SolChat = {
   fileArtifact: vi.fn(),
   working: null,
   sendNotice: vi.fn(),
+  sendBenchNotice: vi.fn(),
   answer: vi.fn(),
   resumeCard: vi.fn(),
   cardDecided: vi.fn()

@@ -31,12 +31,14 @@ from solus_api.livebench.findings.envelopes import (
     Bound,
     Envelope,
     EnvelopeCache,
+    EnvelopeInputs,
     EnvelopeKey,
     build_envelope,
     envelope_line,
     load_envelope_inputs,
     part_envelopes,
 )
+from solus_api.livebench.findings.measured_bands import MeasuredBand
 from solus_api.livebench.runs.models import PartEvidence, RunManifest
 from solus_api.livebench.scene.part_bindings import JointRange
 from solus_api.models import Domain, GraphEntity
@@ -116,6 +118,12 @@ def _baseline(
             for index, value in enumerate(values)
         ],
     )
+
+
+def _measured_band(lo: float, hi: float, *, unit: str | None = "A", **over: Any) -> MeasuredBand:
+    """What a baseline session measured on one channel, as `attrs.measured` holds it."""
+    stated = {"lo": lo, "hi": hi, "unit": unit, "n": 40, "run_id": uuid.uuid4()}
+    return MeasuredBand.model_validate({**stated, "measured_at": _T0, **over})
 
 
 def _scene(project_id: uuid.UUID, part: uuid.UUID, span: float) -> GraphEntity:
@@ -396,6 +404,53 @@ async def test_learned_p1_p99_confidence_0_6(db: AsyncSession) -> None:
     assert await _build(db, "current", config=config, baseline_run=mixed) is None
 
 
+async def test_a_measured_band_is_the_nominal_at_confidence_0_6(db: AsyncSession) -> None:
+    """SOLUSDEV-330: what a baseline session measured on the quantity's channel (`attrs.measured`)
+    is the nominal band and the expected rate, source `measured`, confidence 0.6 — for that
+    channel's quantity only, in the channel's unit, and never from a value that is not a band."""
+    config = _config(None, *_CHANNELS)
+    measured = {"j.current": _measured_band(0.2, 0.8, hz=50.0)}
+    env = await _built(db, "current", config=config, measured=measured)
+    assert (env.nominal, env.limit, env.warn) == (Bound(lo=0.2, hi=0.8), None, None)
+    assert (env.unit, env.confidence, env.expected_hz) == ("A", 0.6, 50.0)
+    assert env.bounds_source == {"nominal": "measured", "expected_hz": "measured"}
+    assert await _build(db, "position", config=config, measured=measured) is None
+    assert await _build(db, "current", config=None, measured=measured) is None  # no channel
+    for absent in (None, {}, {"j.current": {"lo": 0.2, "hi": 0.8}}):  # the last is not a band
+        assert await _build(db, "current", config=config, measured=absent) is None
+    milli = {"j.current": _measured_band(200.0, 800.0, unit="mA")}  # left out, not converted
+    assert await _build(db, "current", config=config, measured=milli) is None
+
+
+async def test_a_measured_nominal_loses_to_config_and_sim_and_beats_learned(
+    db: AsyncSession,
+) -> None:
+    """The measured tier sits between sim and learned. A higher source keeps the nominal; a limit
+    it states stands beside a measured nominal; the learned tier fills only what is left."""
+    bare, measured = _config(None, *_CHANNELS), {"j.current": _measured_band(0.2, 0.8)}
+    stated = _config({"current_a": 1.0}, *_CHANNELS)
+    env = await _built(db, "current", config=stated, measured=measured)
+    assert (env.nominal, env.bounds_source) == (Bound(hi=1.0), {"nominal": "config"})
+    expected = {"current": {"value": 0.7, "unit": "A"}}
+    env = await _built(db, "current", config=bare, expected=expected, measured=measured)
+    assert (env.nominal, env.bounds_source) == (Bound(lo=0.7, hi=0.7), {"nominal": "sim"})
+    assert env.confidence == 0.8
+    limited = _config({"stall_current_a": 2.0}, *_CHANNELS)
+    env = await _built(db, "current", config=limited, measured=measured)
+    assert env.bounds_source == {"nominal": "measured", "warn": "derived", "limit": "config"}
+    assert (env.nominal, env.limit, env.confidence) == (Bound(lo=0.2, hi=0.8), Bound(hi=2.0), 0.6)
+
+    run = _baseline("j.current", [float(n) for n in range(101)], step=0.5)
+    env = await _built(db, "current", config=bare, baseline_run=run, measured=measured)
+    assert (env.nominal, env.bounds_source["nominal"]) == (Bound(lo=0.2, hi=0.8), "measured")
+    # the band states no rate, so the learned tier's still serves, named as its own
+    assert env.expected_hz == pytest.approx(2.0) and env.bounds_source["expected_hz"] == "learned"
+    rated = {"j.current": _measured_band(0.2, 0.8, hz=50.0)}
+    env = await _built(db, "current", config=bare, baseline_run=run, measured=rated)
+    assert (env.expected_hz, env.bounds_source["expected_hz"]) == (50.0, "measured")
+    assert env.confidence == 0.6
+
+
 async def test_no_source_returns_none(db: AsyncSession) -> None:
     """Empty beats invented: nothing stated anywhere is no envelope, whatever the part has."""
     for quantity in QUANTITIES:
@@ -490,6 +545,37 @@ async def test_loader_declines_what_it_cannot_settle(engine: AsyncEngine) -> Non
     inputs = loaded[servo.id]
     assert (inputs.definition, inputs.definition_id, inputs.scene_joint) == (None, None, None)
     assert inputs.config is not None  # the config still serves
+
+
+async def test_loader_and_part_envelopes_read_measured_bands(engine: AsyncEngine) -> None:
+    """SOLUSDEV-330: `attrs.measured` reaches the inputs (an entry that does not read is absent,
+    a part with none has an empty mapping) and, through `part_envelopes`, the envelope: the
+    nominal where no higher source states one, never over the config's."""
+    maker = _maker(engine)
+    project_id = await _project(maker)
+    bands = {"servo3.temperature": _measured_band(20.0, 45.0, unit="degC")}
+    bands["servo3.current"] = _measured_band(0.1, 0.4)
+    stored = {name: band.model_dump(mode="json") for name, band in bands.items()}
+    async with maker() as db:
+        arm = await seed_fake_arm(db, project_id, user_id=None)
+        servo = await db.get(GraphEntity, arm.parts[2])
+        assert servo is not None
+        servo.attrs = {**servo.attrs, "measured": {**stored, "servo3.voltage": "6 to 8 V"}}
+        await db.commit()
+        loaded = await load_envelope_inputs(db, project_id, [servo.id, arm.parts[0]])
+        found = await part_envelopes(db, project_id, [servo.id], envelopes=_CONFIG)
+
+    assert (loaded[servo.id].measured, loaded[arm.parts[0]].measured) == (bands, {})
+    by_quantity = {envelope.quantity: envelope for envelope in found[servo.id]}
+    warm = by_quantity["temperature"]
+    assert (warm.nominal, warm.limit) == (Bound(lo=20.0, hi=45.0), Bound(hi=70))
+    assert warm.confidence == 0.6
+    assert warm.bounds_source == {"nominal": "measured", "warn": "derived", "limit": "config"}
+    current = by_quantity["current"]  # `current_a` keeps the nominal
+    assert (current.nominal, current.bounds_source["nominal"]) == (Bound(hi=1.0), "config")
+    assert by_quantity["voltage"].nominal is None
+    # the field is the last one and empty unless stated
+    assert EnvelopeInputs(None, None, None, None, None, None).measured == {}
 
 
 async def test_expected_from_sim_result(engine: AsyncEngine) -> None:

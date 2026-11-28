@@ -1,5 +1,6 @@
 // SOLUSDEV-321 P2-T7 — the six actions a finding card offers, each on exactly one route:
-// Explain more / Propose a fix → the SOL message API anchored on the finding (`finding_id`);
+// Explain more / Propose a fix → the SOL message API anchored on the finding (`finding_id`),
+// from the Live Bench as the bench's turn, read in the docked sidebar (SOLUSDEV-330);
 // Open the tool → the local-folder launch of the code site; File → one `.solus` errors entry;
 // Dismiss / Resolve → the finding routes (resolve files the one errors entry server-side).
 import { dismissFinding, resolveFinding, type Finding } from '../../../lib/api/findings'
@@ -9,7 +10,9 @@ import {
   type OpenLocalFolderResult
 } from '../../../lib/api/resources.localfolder'
 import { getDesktopSolBridge } from '../../../lib/desktopBridge'
+import { openSidebar } from '../../sol/sidebar/sidebarActions'
 import type { SolActionMode } from '../../sol/solApi'
+import { surfaceField, surfaceSettings } from '../../sol/solCardTurns'
 import { selectSession, sendMessage, useSolChatStore } from '../../sol/solChatStore'
 
 /** Solus-authored turn text. The finding reaches SOL through the `finding_id` anchor, fenced as
@@ -43,27 +46,46 @@ export function findingCodeSite(finding: Finding): CodeSite | null {
   }
 }
 
-/** Opens the SOL window and sends the turn there; false when SOL could not take it now. */
+/** Where the card was asked from, when that changes the turn: the Live Bench (SOLUSDEV-330). */
+type FindingSurface = 'bench'
+
+/** Opens SOL where the answer will be read and sends the turn there; false when SOL could not
+ *  take it now. From the bench that is the docked sidebar, and the turn is the bench's: Build
+ *  with confirmation, marked as coming from the bench. Anywhere else it is the SOL window, in
+ *  the mode asked and with the chat's own "Confirm every change". */
 async function askSol(
   projectId: string,
   finding: Finding,
   content: string,
-  actionMode: SolActionMode
+  actionMode: SolActionMode,
+  surface?: FindingSurface
 ): Promise<boolean> {
-  getDesktopSolBridge()?.open()
+  if (surface === 'bench') openSidebar('bench', 'button')
+  else getDesktopSolBridge()?.open()
   const { forceConfirmation } = selectSession(useSolChatStore.getState(), projectId)
-  return sendMessage(projectId, content, actionMode, [], false, undefined, {
+  const turn = surfaceSettings(surface, actionMode, forceConfirmation === true)
+  const options = {
     findingId: finding.id,
-    forceConfirmation: forceConfirmation === true
-  })
+    forceConfirmation: turn.forceConfirmation === true,
+    ...surfaceField(turn)
+  }
+  return sendMessage(projectId, content, turn.actionMode, [], false, undefined, options)
 }
 
-export function explainFinding(projectId: string, finding: Finding): Promise<boolean> {
-  return askSol(projectId, finding, EXPLAIN_FINDING_PROMPT, 'guide')
+export function explainFinding(
+  projectId: string,
+  finding: Finding,
+  surface?: FindingSurface
+): Promise<boolean> {
+  return askSol(projectId, finding, EXPLAIN_FINDING_PROMPT, 'guide', surface)
 }
 
-export function proposeFindingFix(projectId: string, finding: Finding): Promise<boolean> {
-  return askSol(projectId, finding, FIX_FINDING_PROMPT, 'do')
+export function proposeFindingFix(
+  projectId: string,
+  finding: Finding,
+  surface?: FindingSurface
+): Promise<boolean> {
+  return askSol(projectId, finding, FIX_FINDING_PROMPT, 'do', surface)
 }
 
 /** ponytail: `system` is the one target the route always offers (the OS default app); offer

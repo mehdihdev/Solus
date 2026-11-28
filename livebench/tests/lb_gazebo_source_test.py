@@ -4,18 +4,21 @@ from `SOLUS_GAZEBO_PATH` only; the live subprocess path runs against the recorde
 
 import asyncio
 import json
+import logging
 import sys
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from livebench.sim import gazebo_source
 from livebench.sim.gazebo_family import GazeboNotAvailableError, find_exe
 from livebench.sim.gazebo_source import (
     GazeboTopicSource,
     packets_from_json_lines,
     stdout_lines,
 )
+from solus_api.graph.packet import TelemetryPacket
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 GZ8 = Path(__file__).resolve().parent / "fixtures" / "bin" / "gz8"
@@ -91,10 +94,27 @@ async def test_joint_state_drops_non_finite_and_hostile_joints() -> None:
 
     packets = [p async for p in packets_from_json_lines(JOINT_TOPIC, lines(line), clock=clock)]
 
-    assert len(packets) == 1
-    assert packets[0].device_id == "empty/twolink/ok"
+    assert [p.device_id for p in packets] == ["empty/twolink/ok", "empty/twolink/nan"]
     assert packets[0].values == {"ok.position": 0.5}  # a non-numeric velocity is not a signal
     assert packets[0].units == {"ok.position": "rad"}
+    # A NaN is not a signal; the omitted velocity is proto3's zero (P9 defect 1).
+    assert packets[1].values == {"nan.velocity": 0.0}
+
+
+async def test_a_joint_resting_at_zero_streams_zeros_not_nothing() -> None:
+    # proto3 JSON omits zero values: a joint at rest at 0 rad prints an axis with neither key
+    # (P9 part 2, defect 1). Only a joint with no axis object at all is not a reading.
+    line = (
+        b'{"joint":[{"name":"rest","axis1":{"xyz":{"y":1}}},'
+        b'{"name":"moving","axis1":{"velocity":0.25}},{"name":"bare"}]}'
+    )
+
+    packets = [p async for p in packets_from_json_lines(JOINT_TOPIC, lines(line), clock=clock)]
+
+    assert [p.device_id for p in packets] == ["empty/twolink/rest", "empty/twolink/moving"]
+    assert packets[0].values == {"rest.position": 0.0, "rest.velocity": 0.0}
+    assert packets[0].units == {"rest.position": "rad", "rest.velocity": "rad/s"}
+    assert packets[1].values == {"moving.position": 0.0, "moving.velocity": 0.25}
 
 
 def test_source_refuses_flag_shaped_topics_and_requires_one() -> None:
@@ -154,3 +174,91 @@ async def test_topic_child_never_sees_planted_secrets(monkeypatch: pytest.Monkey
 
     assert child["GZ_PARTITION"] == "bench" and "PATH" in child
     assert not {"SOLUS_DATABASE_URL", "ANTHROPIC_API_KEY"} & set(child)
+
+
+# ------------------------------------------- a publisher faster than the session (P9 defect 2)
+
+
+def _packet(device: str, value: float) -> TelemetryPacket:
+    return TelemetryPacket(device_id=device, timestamp=T0, values={"v": value})
+
+
+class _BurstSource(GazeboTopicSource):
+    """Each topic emits its burst at once (no await between packets, like a 1 kHz pipe read in
+    one chunk), then stays open until the test releases it."""
+
+    def __init__(self, bursts: dict[str, list[TelemetryPacket]]) -> None:
+        super().__init__(list(bursts), exe=GZ8 / "gz")
+        self.bursts, self.release, self.sent = bursts, asyncio.Event(), asyncio.Event()
+        self._unsent = len(bursts)
+
+    async def _topic_packets(self, topic: str) -> AsyncIterator[TelemetryPacket]:
+        for packet in self.bursts[topic]:
+            yield packet
+        self._unsent -= 1
+        if not self._unsent:
+            self.sent.set()
+        await self.release.wait()
+
+
+async def test_a_flooding_publisher_delivers_the_newest_packet_per_device(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(gazebo_source, "_now", lambda: 0.0, raising=False)  # no interval passes
+    burst = 1000
+    source = _BurstSource(
+        {f"/{d}": [_packet(d, float(i)) for i in range(burst)] for d in ("a", "b")}
+    )
+    stream = aiter(source)
+
+    with caplog.at_level(logging.WARNING, logger=gazebo_source.__name__):
+        first = await asyncio.wait_for(anext(stream), 5)  # a waiting session takes the first
+        await asyncio.wait_for(source.sent.wait(), 5)  # ...then is busy while both bursts land
+        later = [await asyncio.wait_for(anext(stream), 5) for _ in range(2)]
+        source.release.set()
+        rest = [p async for p in stream]
+
+    assert (first.device_id, first.values) == ("a", {"v": 0.0})
+    assert {p.device_id: p.values for p in later} == {
+        "a": {"v": burst - 1.0},
+        "b": {"v": burst - 1.0},
+    }  # what the busy session had not taken yet was replaced, not queued behind
+    assert rest == []
+    dropped = 2 * burst - 3  # everything but a's first and each device's newest
+    lines = [r.getMessage() for r in caplog.records if "dropped" in r.getMessage()]
+    assert lines == [f"gz source dropped stale packets: n={dropped} total={dropped}"]
+
+
+async def test_undelivered_devices_are_bounded_oldest_dropped_first() -> None:
+    devices = [f"d{i}" for i in range(gazebo_source.MAX_PENDING_DEVICES + 44)]
+    buffer = gazebo_source.LatestPerDevice("gz")
+
+    for device in devices:
+        buffer.put(_packet(device, 1.0))
+    buffer.put(None)
+    out = []
+    while (packet := await asyncio.wait_for(buffer.next(pumps=1), 5)) is not None:
+        out.append(packet.device_id)
+
+    assert out == devices[44:]
+    assert buffer.dropped == 44
+
+
+async def test_drops_are_logged_at_most_once_per_interval(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    now = [0.0]
+    monkeypatch.setattr(gazebo_source, "_now", lambda: now[0], raising=False)
+    buffer = gazebo_source.LatestPerDevice("gz")
+
+    with caplog.at_level(logging.WARNING, logger=gazebo_source.__name__):
+        for step in range(40):  # 39 drops, the clock a quarter interval on per packet
+            now[0] = step * gazebo_source.DROP_LOG_INTERVAL_S / 4
+            buffer.put(_packet("a", float(step)))
+        buffer.flush()
+
+    counts = [r.getMessage() for r in caplog.records if "dropped" in r.getMessage()]
+    assert counts == [
+        f"gz source dropped stale packets: n=4 total={4 * k}" for k in range(1, 10)
+    ] + ["gz source dropped stale packets: n=3 total=39"]
+    assert buffer.dropped == 39

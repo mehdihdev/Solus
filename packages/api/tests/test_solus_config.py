@@ -1,9 +1,9 @@
 """Project-level `.solus` (SOLUSDEV-240 / WORKSPACE W1, docs/api/solus.md).
 
-Every project gets a `.solus` graph node at creation; seven sections (with
-subsections, SOLUSDEV-320) hold typed text, SOL-filed text, and imported artifacts
-(which become `document` graph nodes hanging off the `.solus` node so Impact can
-reach them). Retained artifacts are exempt from the TTL sweep. The `add_solus_entry`
+Every project gets a `.solus` graph node at creation; eight sections (with
+subsections, SOLUSDEV-320; `tests`, SOLUSDEV-330 P9) hold typed text, SOL-filed text,
+and imported artifacts (which become `document` graph nodes hanging off the `.solus` node so
+Impact can reach them). Retained artifacts are exempt from the TTL sweep. The `add_solus_entry`
 tool lets SOL file entries.
 """
 
@@ -19,7 +19,17 @@ from solus_api.storage import LocalArtifactStore
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-SECTIONS = ("goals", "constraints", "documentation", "errors", "environment", "members", "history")
+#: The eighth section (`tests`, SOLUSDEV-330 P9) adds one section node and one label.
+SECTIONS = (
+    "goals",
+    "constraints",
+    "documentation",
+    "errors",
+    "environment",
+    "members",
+    "history",
+    "tests",
+)
 FIXED_SUBSECTIONS = {
     "constraints": ("rules", "compliance", "style", "budgets"),
     "documentation": ("datasheets", "guides", "references", "decisions"),
@@ -33,8 +43,9 @@ LABELS = {
     "environment": "Environment",
     "members": "Members",
     "history": "History",
+    "tests": "Tests",
 }
-#: `.solus` + seven sections + twelve fixed subsection nodes, created lazily by ensure().
+#: `.solus` + eight sections + twelve fixed subsection nodes, created lazily by ensure().
 TREE_NODES = 1 + len(SECTIONS) + sum(len(v) for v in FIXED_SUBSECTIONS.values())
 TREE_EDGES = TREE_NODES - 1
 #: A sync (or a hardware config write) recomputes `environment/spec` and

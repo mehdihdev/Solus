@@ -16,6 +16,7 @@ from solus_api.graph.packet import TelemetryPacket
 from solus_api.hardware.config import HardwareConfig, TransportKind
 
 from livebench.hardware.channel import Channel, Frame
+from livebench.hardware.driver import DriverStamps
 from livebench.plugins.odrive.odrive_codec import decode_odrive_frame
 from livebench.plugins.odrive.odrive_definitions import (
     ODRIVE_DEFAULT_BITRATE,
@@ -111,6 +112,7 @@ class OdriveSource:
 class OdriveCanDriver:
     driver_id: ClassVar[str] = DRIVER_ID
     requires_packages: ClassVar[tuple[str, ...]] = ("python-can",)
+    stamps: ClassVar[DriverStamps] = "host"
     display_name: ClassVar[str] = "ODrive CAN (CANSimple) axes"
     transports: ClassVar[frozenset[TransportKind]] = frozenset({TransportKind.USB_CAN})
     params_model: ClassVar[type[BaseModel]] = OdriveParams

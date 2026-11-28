@@ -34,6 +34,7 @@ from solus_api.agent.tools.hardware_bus_gate import (
     busy_words,
 )
 from solus_api.agent.tools.hardware_bus_names import SAVE_CALIBRATION
+from solus_api.agent.tools.hardware_bus_write import routed_delay
 from solus_api.agent.tools.hardware_card_words import _counted, _line_row, _uuid
 from solus_api.agent.tools.hardware_cards import CHANGED
 from solus_api.agent.tools.shapes import ToolErrorCode
@@ -41,6 +42,7 @@ from solus_api.agent.tools.tool import ToolException
 from solus_api.contracts.action_gate import Card
 from solus_api.core.errors import APIError
 from solus_api.graph.read_scope import bind_scope
+from solus_api.hardware import guided
 from solus_api.hardware.calibration_values import (
     VALUE_KEYS,
     calibrated_config,
@@ -51,12 +53,14 @@ from solus_api.hardware.calibration_values import (
 from solus_api.hardware.guided import OPERATIONS, ROUTINE_MOVING_WORDS
 from solus_api.hardware.inspections import authorized_sources
 from solus_api.hardware.routines import ROUTINES, RoutineRefused
+from solus_api.hardware.ssh_hosts import PREFIX
 from solus_api.hardware.store import (
     hardware_entity,
     put_entity_config,
     read_entity_config,
     robot_root,
 )
+from solus_api.livebench.robot_link import bus_route
 from solus_api.livebench.sessions import DeviceBusyError
 from solus_api.models import GraphEntity
 from solus_api.services.physical_robots import GraphChangeCounts
@@ -76,6 +80,9 @@ _WRONG_ADAPTER: Final = "This adapter is not the one the card showed. Nothing wa
 _TORQUE_FIRST: Final = "Turn torque off first."
 _LEFT_ALONE: Final = "Its motor and config were left unchanged."
 _MAY_HAVE_CHANGED: Final = "Its motor may have changed; its config was left unchanged."
+_LATE: Final = f"{guided.WRITE_UNKNOWN_WORDS} {_MAY_HAVE_CHANGED}"
+_LATER: Final = f"Not written: an earlier motor did not confirm in time. {_LEFT_ALONE}"
+MOTOR_DEADLINE_S: Final = 10.0  # one motor's calibration write (SOLUSDEV-330 P12)
 _OPERATION_ID: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _FULL_TURN_TOP: Final = 4095  # ponytail: the servo's last tick; ask the driver for a 2nd model
 
@@ -134,10 +141,13 @@ class SaveCalibration(BusCard):
                     source, who, origin = str(source_ref), "The file's", f"File {source_ref}"
                 modes = await self._declared_modes(session, robot)
         self._check(values, rules, joints, who, robot.name)
+        delay = await routed_delay(self, target)
         return {
             "robot": {"id": str(robot.id), "name": single_line(robot.name, 60)},
             "identity": target.identity,
             "device_label": target.device_label,
+            "route": target.route,
+            **({"delay": delay} if delay else {}),
             "source": source,
             "origin": origin,
             "joints": [
@@ -238,6 +248,7 @@ class SaveCalibration(BusCard):
         robot = await robot_root(session, self.project_id, robot_id)
         _, config = await read_entity_config(session, self.project_id, robot.id)
         refs = [b.device_ref for b in (config.identity if config else ()) if b.device_ref]
+        refs = [ref for ref in refs if not ref.startswith(f"{PREFIX}:")]  # a robot computer
         if config is None or len(refs) != 1:
             raise self._refuse(_NO_SERVO_BUS)
         target = await bus_target(session, self.project_id, self.user_id, self.local, refs[0])
@@ -307,6 +318,7 @@ class SaveCalibration(BusCard):
     async def run(self, shown: Mapping[str, Any]) -> dict[str, Any]:
         joints = list(shown["joints"])
         target = await self._recheck(shown)
+        routed = {"routed": await routed_delay(self, target) is not None}
         try:  # held until the motors are written: no routine can start in the gap
             release = ROUTINES.hold_bus(target.device_ref)
         except RoutineRefused:
@@ -319,7 +331,7 @@ class SaveCalibration(BusCard):
             wrote, failed = await self._write_motors(target, joints)
         finally:
             release()
-        saved = await self._save_configs(str(shown["source"]), joints, wrote, failed)
+        saved = await self._save_configs(str(shown["source"]), joints, wrote, failed, routed)
         if from_readings and not failed:
             OPERATIONS.discard(operation)
         if failed:
@@ -337,14 +349,17 @@ class SaveCalibration(BusCard):
             (j["id"], j["part_id"]) for j in card
         ]:
             raise self._refuse(_WRONG_ADAPTER, ToolErrorCode.UNAVAILABLE)
+        if "route" not in shown or target.route != shown["route"]:  # another computer, or pre-P12
+            raise self._refuse(CHANGED, ToolErrorCode.UNAVAILABLE)
         if [j["version"] for j in now] != [j["version"] for j in card]:
             raise self._refuse(CHANGED, ToolErrorCode.UNAVAILABLE)
         return target
 
     async def _open(self, target: BusTarget) -> Any:
         try:
-            return await asyncio.to_thread(
-                self.local.open_bus,
+            return await bus_route.open_bus_owned(
+                self.local,
+                target.route,
                 target.device_ref,
                 target.driver_id,
                 target.params,
@@ -367,6 +382,9 @@ class SaveCalibration(BusCard):
         failed: dict[str, str] = {}
         try:
             for joint in joints:
+                if _LATE in failed.values():
+                    failed[joint["name"]] = _LATER
+                    continue
                 why = await self._apply(handle, joint)
                 if why is None:
                     wrote.append(joint)
@@ -391,7 +409,10 @@ class SaveCalibration(BusCard):
             return _bus_words(exc, wrote=False)
         values = {key: joint[key] for key in VALUE_KEYS}
         try:
-            done = await asyncio.to_thread(handle.apply_calibration, servo, values)
+            write = asyncio.to_thread(handle.apply_calibration, servo, values)
+            done = await asyncio.wait_for(write, MOTOR_DEADLINE_S)
+        except TimeoutError:
+            return _LATE  # never retried; the motors after it are not written (_write_motors)
         except Exception as exc:  # noqa: BLE001 — logged by _bus_words
             return _bus_words(exc, wrote=True)
         return None if done["verified"] else f"It did not read back. {_MAY_HAVE_CHANGED}"
@@ -402,22 +423,26 @@ class SaveCalibration(BusCard):
         joints: list[dict[str, Any]],
         wrote: list[dict[str, Any]],
         failed: dict[str, str],
+        routed: dict[str, bool],
     ) -> int:
         """Each verified motor's part, at the version the card showed; one commit, one fan-out."""
         saved = 0
+        versions: dict[str, int] = {}  # P12 review 3: the parts this run wrote, for R22
         with bind_scope(self.scope()):
             async with self.sessions() as session:
                 for joint in wrote:
                     try:
                         await self._save_part(session, joint, source)
                         saved += 1
+                        versions[str(joint["part_id"])] = int(joint["version"]) + 1
                     except APIError as exc:
                         logger.warning("calibration config not saved: %s", exc.message)
                         failed[joint["name"]] = (
                             "Its motor was written but its config was not saved: "
                             "it changed meanwhile."
                         )
-                counts = {"joints": len(joints), "written": saved, "failed": len(failed)}
+                await bus_route.note_saved(session, self, versions, routed["routed"])
+                counts = {"joints": len(joints), "written": saved, "failed": len(failed), **routed}
                 await self._emit(session, [("hardware.calibration_saved", counts)])
                 await session.commit()
         if saved:

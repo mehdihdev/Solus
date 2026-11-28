@@ -3,6 +3,7 @@ import { electronAPI } from '@electron-toolkit/preload'
 import { createOrbOverlayBridge } from './orbOverlayBridge'
 import { createSolBridge } from './solBridge'
 import { createDiagnosticsBridge } from './diagnosticsBridge'
+import { createBenchCamerasBridge } from './benchCamerasBridge'
 import { createMcpRuntimeBridge } from '../main/mcpRuntime/preloadBridge'
 import { EXT_CHANNELS } from '../main/extensions/extensions.constants'
 import {
@@ -205,6 +206,8 @@ const solus = {
   sol: createSolBridge(ipcRenderer),
   // SOLUSDEV-311: error reporting to main (validated, scrubbed and logged there).
   diagnostics: createDiagnosticsBridge(ipcRenderer),
+  // SOLUSDEV-330 P5C: which of this computer's cameras answer the bench's bindings (main checks).
+  bench: { cameras: createBenchCamerasBridge(ipcRenderer) },
   // SOLUSDEV-329: Python for local tools (mcp-fork-runtime.md §9) — detect,
   // status, the interpreter choice, provision/install with progress pushes.
   mcpRuntime: createMcpRuntimeBridge(ipcRenderer),

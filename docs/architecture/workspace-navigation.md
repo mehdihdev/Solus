@@ -36,15 +36,22 @@ View menu (`menuBar.constants.ts`) and the ⌘K palette's pages (`paletteItems.t
 "hardware" finds the Hardware page, no longer Live Bench), and `hardware` is a client-error
 surface (`ERROR_SURFACES`, `SURFACE_LABELS`, and the API's `client.error` surface list).
 
+The widgets view (SOLUSDEV-330 P2, `features/workspace/widgets/WorkspaceWidgetsView.tsx`) is a
+detail route of the shell, `{name: 'widgets'}`, opened from the Workspace's Live Bench card; it is
+not a `MainScreen`. It counts as the Workspace: `sol/sidebar/solSidebarStore.ts:sidebarKey` maps it
+to `workspace` for the SOL sidebar (its state key and copy, and the `screen` of
+`sol.sidebar_toggled`) and for the menu bar's `activeScreen` (`WorkspaceShell`), and
+`components/errors/errorCopy.ts` files its client errors under the `workspace` surface.
+
 `features/hardware/HardwareScreen.tsx` is the page. Every way in is plain shell navigation to
 `hardware`, with no hand-off state:
 
-| Entry point                                     | How                                                           |
-| ----------------------------------------------- | ------------------------------------------------------------- |
-| Rail item, View › Hardware, ⌘K "Hardware"       | `go('hardware')`                                              |
-| Workspace Add modal › Hardware row              | `WorkspaceScreen.onOpenHardware`: the modal closes, then `go` |
-| Live Bench "Add hardware" and the device banner | the `onAddHardware` prop the shell gives `BenchScreen`        |
-| Plug-in toast "Open Hardware"                   | the shell toast's `screen: 'hardware'` (`viewToast`)          |
+| Entry point                                  | How                                                           |
+| -------------------------------------------- | ------------------------------------------------------------- |
+| Rail item, View › Hardware, ⌘K "Hardware"    | `go('hardware')`                                              |
+| Workspace Add modal › Hardware row           | `WorkspaceScreen.onOpenHardware`: the modal closes, then `go` |
+| Live Bench add menu › "Onboard new hardware" | the `onAddHardware` prop the shell gives `BenchScreen`        |
+| Plug-in toast "Open Hardware"                | the shell toast's `screen: 'hardware'` (`viewToast`)          |
 
 The Bench → Workspace Add request (`useAddHardwareRequest`, `openAddRequest`) is deleted: the Add
 modal holds no hardware onboarding.
@@ -57,6 +64,17 @@ modal holds no hardware onboarding.
 supersedes a seed still in flight; the rows belong to one project and are dropped on a project
 change and on sign-out. A failed seed leaves the rows empty (a hosted API lists no local devices).
 
+**The camera host is the shell's** (SOLUSDEV-330, decision 32). `features/bench/media/ShellCameraHost.tsx`
+is mounted once by `WorkspaceShell`, outside the keyed screen switch, in a silent error boundary.
+It runs the captures the bench screen hands it through `features/bench/media/cameraHostStore.ts`
+(the bench feeds it in a layout effect, `useBenchCameraFeed`) while the Live Bench page is shown;
+off the page it keeps only the cameras whose own session records, each until a read of the
+session list (`awayRecordingWatch`, every 5 s while one is kept) shows the recording stopped. The
+store is scoped by the workspace session generation (a project change or another account stops
+every camera) and cleared on sign-out. While a kept camera is on and the bench does not show it,
+the rail's Live Bench item carries its existing badge dot, titled from
+`BENCH_COPY.camera.onAway(n)`.
+
 **Plug-in toast.** A device _arrives_ when a row becomes an offer: it has a `device_ref`, no
 `bound_to`, is not `dismissed`, and its `state` has settled to `inspected`, `busy` or `unknown`
 ([hardware route plan, "Device memory and Not now"](../api/hardware.md)), and it was not an offer
@@ -66,7 +84,10 @@ arrivals. On an arrival while the current screen is not Hardware, the shell show
 toast, "Something was plugged in", whose action opens the Hardware page. An arrival is an edge,
 so a later frame carrying the same row raises nothing. While the Hardware page is open there is
 no toast: the page starts SOL's turn for the device itself (`features/hardware/usePlugInNotice.ts`:
-`MessageCreate.notice`, once per arrival, 2 s after it, queued behind a live turn).
+`MessageCreate.notice`, once per arrival, 2 s after it, queued behind a live turn). That device
+notice is one of two notice kinds: Live Bench sends the second, the bench notice
+(`{kind: "bench", event, ref}`, SOLUSDEV-330 P2; `live-bench.md` Appendix D), from its own
+screen and only while the sidebar is open.
 
 **The page** (`HardwareScreen`) reads the open project from `workspaceStore` and takes no props
 from the shell. It has no SOL panel of its own: SOL is the shell's sidebar (`SolSidebarHost`,
@@ -225,6 +246,19 @@ Focus or `PUT /workspace-layout`. Under the September 15 UI brief, their positio
 separate account/project-scoped local presentation preferences, with finite bounded coordinates.
 Real entity UUID coordinates remain project-shared. Shared typed group placement remains later
 work; local preferences never manufacture graph UUIDs or enter shared Focus.
+The Simulation anchor (SOLUSDEV-330 P9, `simulationAnchor.ts`) is one more client-only anchor,
+one per project: id `account:simulation:<projectId>` (`SIMULATION_ANCHOR_PREFIX` reuses the
+account prefix, so the selection, move and group-position anchor gates hold for it unchanged),
+type `simulation_anchor`, name `Simulation`, the same `integration` sentinel domain (never
+`simulation`), `source_key: null`, no relation. `withSimulationAnchor` appends it to the merged
+snapshot only when a project is open. `toSharedFocus` drops it, so it never enters a focus path,
+and its id never reaches `PUT /workspace-layout` (`liveEntityIds` stays the real snapshot's).
+Selecting it opens its own panel (`sidebar/SimulationSidebar.tsx`, routed by type): the person's
+simulators, the scene files in their sim folders, the project's simulation models with `Run`, the
+project's tests (from the `.solus` sections the Workspace already loads, never a route of its own)
+and `Run on Live Bench` ([simulation.md](../api/simulation.md), "The Simulation node"). A one-shot
+request (`requestSimulationNode`, used by the bench's add menu) selects it on the next Workspace
+mount.
 Explicit arrange/reset is the only automatic layout rewrite requested by a user.
 
 Initial placement (2026-10-24) fills rows of three below the current parent — centre, right,
@@ -304,7 +338,7 @@ is something true to say:
 | Parts · N           | `robotRows` over the robot's `contains` children                                | None (rows only)                                                                                                                                                                                                 |
 | Config              | `GET …/hardware/entities/{id}/config` (the robot's own `.solus` entry, version) | Open shows `HardwareConfigPanel` inline                                                                                                                                                                          |
 | Calibration         | `GET …/hardware/robots/{id}/config`: provenance `by` of each calibrated part    | Recalibrate: `useSolChat(projectId, 'hardware').send('Recalibrate this robot.', …, [robotId])` (the robot as a mention, never its name; do + force confirmation), then `openSidebar('workspace', 'button')`      |
-| Live Bench          | The shell's `onOpenBench`                                                       | Show on Live Bench navigates to Live Bench; the panel's robot is already the shared focus `BenchScreen` reads. One prop (`onShowOnBench`), which the Live Bench branch replaces                                  |
+| Live Bench          | The shell's `onOpenBench`                                                       | Show on Live Bench queues the robot (`requestBenchAdd([{ id, kind: 'robot' }])`), then navigates to Live Bench, which drains the queue. One prop (`onShowOnBench`)                                               |
 | In this workspace   | `properties.onboarded_by` is recorded                                           | Remove from graph: `setInGraph(projectId, robotId, false)`; on success the panel and the robot's level close; the server's 403 or 409 message is shown as written (the desktop cannot tell who the onboarder is) |
 | Pending suggestions | `GET …/hardware/suggestions`, this robot's only                                 | Accept / Reject                                                                                                                                                                                                  |
 | Delete robot        | Editable robot, online                                                          | `TwoStepDelete` → `RobotSession.remove`                                                                                                                                                                          |

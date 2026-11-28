@@ -1,0 +1,225 @@
+/* The add menu and the restart confirm (live-bench.md §7, §8). Tokens only. The bench column is
+   the positioned parent: the scrim dims the grid under the 44 px header, the menu sits under
+   `+ Add` on the header's right. */
+.bench-add-menu__scrim {
+  position: absolute;
+  inset: 44px 0 0 0;
+  z-index: 30;
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+}
+
+.bench-add-menu {
+  position: absolute;
+  top: 40px;
+  right: 16px;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 440px;
+  max-width: calc(100% - 32px);
+  max-height: 640px;
+  padding: 12px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--sur);
+  color: var(--tx);
+  font: 12px/1.4 var(--font-ui);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--bg) 90%, transparent);
+  animation: popover-in 160ms ease-out;
+}
+.bench-add-menu__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.bench-add-menu__search {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--tx);
+  font: inherit;
+}
+.bench-add-menu__search::placeholder {
+  color: var(--mut);
+}
+.bench-add-menu__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.bench-add-menu__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* Stored in sentence case; upper-cased here, so a screen reader reads words. */
+.bench-add-menu__heading {
+  margin: 0 0 2px;
+  color: var(--mut);
+  font: 600 10px/1.4 var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.bench-add-menu__rows,
+.bench-add-menu__parts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bench-add-menu__parts {
+  margin: 2px 0 2px 14px;
+  padding-left: 8px;
+  border-left: 1px solid var(--bd);
+}
+.bench-add-menu__row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+.bench-add-menu__row:hover {
+  background: var(--sur2);
+}
+.bench-add-menu__line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bench-add-menu__dot {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--mut);
+  border-radius: 50%;
+}
+.bench-add-menu__line[data-connected='true'] .bench-add-menu__dot {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+.bench-add-menu__label {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  min-width: 0;
+}
+.bench-add-menu__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bench-add-menu__line[data-connected='false'] .bench-add-menu__name,
+.bench-add-menu__status,
+.bench-add-menu__model,
+.bench-add-menu__note,
+.bench-add-menu__on,
+.bench-add-menu__failed {
+  color: var(--mut);
+}
+.bench-add-menu__model {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.bench-add-menu__note {
+  flex-basis: 100%;
+  font-size: 11px;
+}
+.bench-add-menu__on {
+  white-space: nowrap;
+  font-size: 11px;
+}
+.bench-add-menu__failed {
+  margin: 0;
+}
+.bench-add-menu__sub,
+.bench-add-menu__onboard {
+  align-self: flex-start;
+  padding: 2px 0 2px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--mut);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.bench-add-menu__onboard {
+  width: 100%;
+  padding: 8px 6px 2px;
+  border-top: 1px solid var(--bd);
+  color: var(--acc);
+  font-size: 12px;
+}
+.bench-add-menu__sub:hover,
+.bench-add-menu__onboard:hover {
+  color: var(--tx);
+}
+.bench-add-menu__search:focus-visible,
+.bench-add-menu__sub:focus-visible,
+.bench-add-menu__onboard:focus-visible,
+.bench-add-menu__row:focus-visible {
+  outline: 1px solid var(--acc);
+  outline-offset: 1px;
+}
+
+/* The restart confirm: one dialog over the bench. */
+.bench-restart__scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+}
+.bench-restart {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 400px;
+  max-width: calc(100% - 32px);
+  padding: 16px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--sur);
+  color: var(--tx);
+  font: 12.5px/1.5 var(--font-ui);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--bg) 90%, transparent);
+  animation: popover-in 160ms ease-out;
+}
+.bench-restart__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.bench-restart__body {
+  margin: 0;
+  color: var(--tx);
+}
+.bench-restart__ref {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.bench-restart__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bench-add-menu,
+  .bench-restart {
+    animation: none;
+  }
+}

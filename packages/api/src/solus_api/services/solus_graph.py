@@ -47,6 +47,7 @@ SECTION_TREE: Final[Mapping[SolusSection, tuple[str, tuple[str, ...]]]] = {
     SolusSection.ENVIRONMENT: ("Environment", ("spec", "hardware", "software", "divergences")),
     SolusSection.MEMBERS: ("Members", ()),
     SolusSection.HISTORY: ("History", ()),
+    SolusSection.TESTS: ("Tests", ()),
 }
 SECTION_LABELS: Final[Mapping[SolusSection, str]] = {
     section: label for section, (label, _) in SECTION_TREE.items()

@@ -21,21 +21,23 @@ from solus_api.core.errors import APIError
 from solus_api.models import SolusSection
 from solus_api.services.solus_config import MAX_TEXT_CHARS, SECTION_LABELS, add_text_entry
 
-_NO_NOTES = (SolusSection.HISTORY, SolusSection.MEMBERS)
+_NO_NOTES = (SolusSection.HISTORY, SolusSection.MEMBERS, SolusSection.TESTS)
+_LISTED = tuple(s for s in SolusSection if s is not SolusSection.TESTS)  # the text as before P9
+_SAVE_A_TEST = "; save a test with bench.save_test."
 
 ADD_SOLUS_ENTRY_DESCRIPTOR = ToolDescriptor(
     name="add_solus_entry",
     description=(
         "File a short note into a section of this project's .solus — the team's "
         "project-level configuration. Sections: "
-        + "; ".join(f"{s.value} = {label}" for s, label in SECTION_LABELS.items())
+        + "; ".join(f"{s.value} = {SECTION_LABELS[s]}" for s in _LISTED)
         + ". Use it when the person asks you to find or record something for a section; "
         "name your sources in the text. Do not file when you found nothing."
     ),
     params={
         "type": "object",
         "properties": {
-            "section": {"type": "string", "enum": [s.value for s in SolusSection]},
+            "section": {"type": "string", "enum": [s.value for s in _LISTED]},
             "subsection": {"type": "string", "minLength": 1, "maxLength": 32},
             "text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT_CHARS},
         },
@@ -72,9 +74,11 @@ def build_add_solus_entry_tool(
             raise ToolException(
                 f"Unknown .solus section {args['section']!r}", code=ToolErrorCode.INVALID_ARGS
             ) from None
-        if section in _NO_NOTES:
+        if section in _NO_NOTES:  # `tests`: the enum refuses it first; this stays as defence
             raise ToolException(
-                f"The {section.value} section takes no notes", code=ToolErrorCode.INVALID_ARGS
+                f"The {section.value} section takes no notes"
+                + (_SAVE_A_TEST if section is SolusSection.TESTS else ""),
+                code=ToolErrorCode.INVALID_ARGS,
             )
         subsection = args.get("subsection")
         async with session_factory() as session:

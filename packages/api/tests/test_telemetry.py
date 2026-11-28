@@ -13,7 +13,7 @@ from solus_api.agent.interfaces import TelemetrySummaryView, TelemetryWindow
 from solus_api.graph.buffer import InMemoryTelemetryBuffer
 from solus_api.graph.packet import RecentValuesView, TelemetryPacket
 from solus_api.graph.resolver import DictEntityResolver
-from solus_api.graph.telemetry import TelemetryPlumbing
+from solus_api.graph.telemetry import IngestedPacket, TelemetryPlumbing
 
 _T0 = datetime(2026, 7, 5, 12, 0, 0, tzinfo=UTC)
 
@@ -249,3 +249,126 @@ async def test_ingest_forwards_the_session_source_to_the_resolver() -> None:
     await plumbing.get_device_recent(project, "world/arm/elbow")
 
     assert resolver.sources == [None, "sim-a", None]
+
+
+# ── SOLUSDEV-330 P3: the ingest seam (a placed packet, the capture sink after resolution) ──
+
+
+class _TelFailingBuffer(InMemoryTelemetryBuffer):
+    """A buffer whose every write raises (its store is down)."""
+
+    async def append(self, *args: object, **kwargs: object) -> None:
+        raise RuntimeError("the buffer is down")
+
+
+class _TelFailingResolver:
+    async def resolve(
+        self, project_id: uuid.UUID, device_id: str, *, source: str | None = None
+    ) -> uuid.UUID | None:
+        raise RuntimeError("the resolver's database is down")
+
+
+def _tel_sink(plumbing: TelemetryPlumbing) -> list[IngestedPacket]:
+    """Every `IngestedPacket` the plumbing hands its capture sink."""
+    seen: list[IngestedPacket] = []
+    plumbing.capture_sink = seen.append
+    return seen
+
+
+async def test_an_offset_places_the_packet_in_the_entity_buffer_and_returns_it() -> None:
+    project, entity = uuid.uuid4(), uuid.uuid4()
+    plumbing = _plumbing_with(project, entity, "board")
+    sent = _packet("board", 0.0, v=1.0)
+
+    result = await plumbing.ingest(project, sent, offset=timedelta(seconds=-30))
+
+    placed = _T0 - timedelta(seconds=30)
+    assert result.packet.timestamp == placed and result.packet.values == {"v": 1.0}
+    assert sent.timestamp == _T0  # the producer's packet is not touched
+    view = await plumbing.get_recent_values(project, entity)
+    assert [point.timestamp for point in view.signals[0].points] == [placed]
+
+
+async def test_an_offset_places_an_unresolved_packet_in_the_device_ring() -> None:
+    project = uuid.uuid4()
+    plumbing = TelemetryPlumbing(InMemoryTelemetryBuffer(), DictEntityResolver({}))
+
+    result = await plumbing.ingest(project, _packet("raw", 0.0, v=1.0), offset=timedelta(hours=2))
+
+    assert result.entity_id is None and result.packet.timestamp == _T0 + timedelta(hours=2)
+    view = await plumbing.get_device_recent(project, "raw")
+    assert [point.timestamp for point in view.signals[0].points] == [_T0 + timedelta(hours=2)]
+
+
+async def test_no_offset_stores_as_sent_and_returns_the_same_packet() -> None:
+    """The `POST /bench/telemetry` path passes no offset: the packet is stored as sent."""
+    project, entity = uuid.uuid4(), uuid.uuid4()
+    plumbing = _plumbing_with(project, entity, "board")
+    sent = _packet("board", 5.0, v=2.0)
+
+    result = await plumbing.ingest(project, sent)
+
+    assert result.packet is sent
+    view = await plumbing.get_recent_values(project, entity)
+    assert [point.timestamp for point in view.signals[0].points] == [sent.timestamp]
+
+
+async def test_the_sink_gets_one_ingested_packet_a_packet_after_resolution() -> None:
+    project, entity, session = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    resolver = _RecordingResolver(entity)
+    plumbing = TelemetryPlumbing(InMemoryTelemetryBuffer(), resolver)
+    seen = _tel_sink(plumbing)
+    sent = _packet("world/arm/elbow", 0.0, q=1.0)
+
+    await plumbing.ingest(project, sent, session_id=session, offset=timedelta(seconds=3))
+    await plumbing.ingest(project, sent, session_id=session, source="sim-a")
+
+    placed, as_sent = seen
+    assert placed == IngestedPacket(
+        project,
+        session,
+        sent.model_copy(update={"timestamp": _T0 + timedelta(seconds=3)}),
+        _T0,
+        entity,
+        None,
+    )
+    assert as_sent == IngestedPacket(project, session, sent, None, entity, "sim-a")
+    assert resolver.sources == [None, "sim-a"]  # the sink ran after each lookup
+
+
+async def test_a_resolver_that_raises_records_nothing() -> None:
+    plumbing = TelemetryPlumbing(InMemoryTelemetryBuffer(), _TelFailingResolver())
+    seen = _tel_sink(plumbing)
+
+    with pytest.raises(RuntimeError):
+        await plumbing.ingest(uuid.uuid4(), _packet("board", 0.0, v=1.0), session_id=uuid.uuid4())
+
+    assert seen == []
+
+
+async def test_a_buffer_that_raises_after_the_sink_still_recorded() -> None:
+    project, entity = uuid.uuid4(), uuid.uuid4()
+    plumbing = TelemetryPlumbing(_TelFailingBuffer(), DictEntityResolver({(project, "d"): entity}))
+    seen = _tel_sink(plumbing)
+
+    with pytest.raises(RuntimeError):
+        await plumbing.ingest(project, _packet("d", 0.0, v=1.0), session_id=uuid.uuid4())
+
+    assert [item.entity_id for item in seen] == [entity]
+
+
+async def test_a_sink_that_raises_is_logged_and_the_ingest_goes_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project, entity = uuid.uuid4(), uuid.uuid4()
+    plumbing = _plumbing_with(project, entity, "d")
+
+    def broken(item: IngestedPacket) -> None:
+        raise ValueError("the capture is broken")
+
+    plumbing.capture_sink = broken
+    with caplog.at_level("WARNING", logger="solus_api.graph.telemetry"):
+        result = await plumbing.ingest(project, _packet("d", 0.0, v=1.0), session_id=uuid.uuid4())
+
+    assert result.accepted == 1
+    assert f"project={project}" in caplog.text and "ValueError" in caplog.text

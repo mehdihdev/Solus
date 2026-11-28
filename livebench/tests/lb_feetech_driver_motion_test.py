@@ -81,7 +81,7 @@ def _three_servos() -> ServoBusSim:
 
 
 def registered_refs(ports: MotionPorts) -> list[str]:
-    return list(ports._ops)
+    return [ref for _, ref in ports._ops]
 
 
 async def test_registers_by_device_ref_when_the_source_opens_and_unregisters_on_aclose(
@@ -91,7 +91,7 @@ async def test_registers_by_device_ref_when_the_source_opens_and_unregisters_on_
     stream = source.__aiter__()
     await asyncio.wait_for(anext(stream), 2)
     assert registered_refs(ports) == [REF]
-    ops = ports._ops[REF][1]
+    ops = next(ops for (_, ref), (_, ops) in ports._ops.items() if ref == REF)
     assert ops is source.motion_ops
     await source.aclose()
     assert registered_refs(ports) == [] and source.motion_ops.closed
@@ -209,4 +209,19 @@ async def test_a_scs_bus_registers_but_refuses_every_write(ports: MotionPorts) -
         source.motion_ops.goal(1, 2000)
     assert caught.value.reason == "unsupported"
     await source.aclose()
+    await stream.aclose()
+
+
+async def test_a_channel_that_names_its_owner_registers_under_it(ports: MotionPorts) -> None:
+    """A relayed channel names its robot computer's serial owner: the source registers under it,
+    so this computer's lookup of the same USB serial never reaches that session's ops."""
+    sim = _three_servos()
+    there = SerialOwner()
+    sim.serial_owner = there  # type: ignore[attr-defined]  # a relayed channel's own owner
+    source = _open_source(sim)
+    stream = source.__aiter__()
+    await asyncio.wait_for(anext(stream), 2)
+    assert list(ports._ops) == [(there, REF)]
+    await source.aclose()
+    assert registered_refs(ports) == []
     await stream.aclose()

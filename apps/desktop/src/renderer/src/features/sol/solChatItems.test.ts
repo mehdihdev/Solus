@@ -12,8 +12,10 @@ import {
   blankItem,
   turnFailureText,
   turnToReasonedItem,
+  withRestored,
   type Patch
 } from './solChatItems'
+import type { PendingConfirmation } from '../../lib/api/solStream'
 import type { SolStreamEvent } from './solStream'
 
 function patcher(start: ChatItem): {
@@ -91,6 +93,28 @@ describe('solChatItems', () => {
 // SOLUSDEV-321 P1-T6: the frames that say how an answer was reached land on the assistant item
 // that streamed them. A separate pass after `applyEvent`: that switch is already at the
 // complexity limit, so two more cases would not lint.
+describe('withRestored — the restored item’s heading', () => {
+  const open = (id: string, tool: string): PendingConfirmation => ({
+    confirmationId: id,
+    tool,
+    summary: tool,
+    preview: []
+  })
+  const heading = (...rows: PendingConfirmation[]): string =>
+    withRestored([], [], 'c1', rows, () => false)[0].content
+
+  it('is "Waiting for your answer" when every row is a question', () => {
+    expect(heading(open('q1', 'ask_user'), open('q2', 'ask_user'))).toBe('Waiting for your answer')
+  })
+
+  it('stays "Awaiting your approval" for approvals and for a mix', () => {
+    expect(heading(open('a1', 'onshape.set_variable'))).toBe('Awaiting your approval')
+    expect(heading(open('q1', 'ask_user'), open('a1', 'onshape.set_variable'))).toBe(
+      'Awaiting your approval'
+    )
+  })
+})
+
 describe('applyReasoningFrame', () => {
   const fresh = (): ReturnType<typeof patcher> => patcher(blankItem('a1', 'assistant', '', true))
 

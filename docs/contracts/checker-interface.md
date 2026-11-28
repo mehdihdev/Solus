@@ -64,7 +64,7 @@ The interaction-matrix rules (SOLUSDEV-321 P3) build on that contract:
 class MatrixRule(Checker):                  # checkers/matrix_rule.py
     rule_id:     ClassVar[str]              # also its checker_id
     matrix_cell: ClassVar[MatrixCell]       # one of the nine src->dst cells; its domains derive from it
-    needs:       ClassVar[Needs] = Needs()  # rule_base.Needs; needs.facts are FactNeed{name, set_in}
+    needs:       ClassVar[Needs] = Needs()  # rule_base.Needs; needs.facts are FactNeed{name, set_in}; needs.each: see below
     def evaluate(self, graph, facts: FactStore) -> list[RuleResult]: ...   # the pure rule
     @final results(graph, facts) -> list[RuleResult]   # what a runner calls: an unmet needs.facts → ONE unknown_input, else evaluate()
     @final check(graph, parts, facts=None) -> list[Warning]   # ONLY status == "fail" → Warning
@@ -87,6 +87,17 @@ FactStore    # checkers/fact_store.py; build_fact_store(session, project_id, gra
 CheckerResult  # checkers/checker_results.py: one item of an edge's attrs.checker_results,
                # {rule_id, status, severity, message, evidence, at}, at ISO-8601 UTC
 ```
+
+`Needs.each` (SOLUSDEV-330 P5, decision 26; `each: tuple[str, ...] = ()`) names the stream
+quantities a live-signal rule judges on their own. It is a mode switch: it applies only to a
+window whose part has no channel of the rule's `channels`, and then `channels` and `facts` are
+not asked. In that mode the rule judges, one quantity at a time, each quantity of `each` the
+window has exactly one channel of: a quantity whose `<quantity>.limit` the rule's `judges` names
+is judged once that limit is stated and is reported unmet until then, whatever the other
+quantities lack; a quantity its `judges` does not name (a frame signature, which has no limit)
+needs only its channel. Empty, the default, changes nothing. `MatrixRule.results` reads only
+`facts`; every matrix rule leaves `each` empty, and `tests/test_needs_each.py` fails if one sets
+it.
 
 **Invariants every checker upholds (verified by the shared tests):**
 

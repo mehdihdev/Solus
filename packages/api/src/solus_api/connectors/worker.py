@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from solus_api.billing.stripe_gateway import StripeGateway
 from solus_api.connectors.contracts import (
     AuthKind,
+    Connector,
     ConnectorError,
     Credentials,
 )
@@ -173,6 +174,30 @@ async def _await_onshape_write_window(
         raise
 
 
+def scoped_connector_for(
+    source: Source,
+    registry: ConnectorRegistry,
+    *,
+    trigger: SyncTrigger,
+    label: CallLabel | None,
+    acting_user_id: uuid.UUID | None = None,
+) -> Connector:
+    """The one builder of a sync's (metered) connector; a staged review reuses it."""
+    ctx = ConnectorContext(
+        project_id=source.project_id,
+        team_id=source.team_id,
+        acting_user_id=acting_user_id,
+        account_ref=account_ref_for(source),  # SOLUSDEV-241: the ONE identity rule (cache, meter)
+        onshape_application=onshape_application_for(source),
+        # Only a human's explicit action keeps spending in the degraded band —
+        # and (SOLUSDEV-241) only it trusts a recorded change signal for the
+        # full window; the sweep refreshes it, a doorbell never trusts it.
+        purpose=_PURPOSES[trigger],
+        label=label or _TRIGGER_LABELS[trigger],
+    )
+    return registry.create_scoped(source.type.value, ctx)
+
+
 async def execute_source_sync(
     *,
     sessionmaker: async_sessionmaker[AsyncSession],
@@ -190,6 +215,7 @@ async def execute_source_sync(
     artifact_store: ArtifactStore | None = None,
     label: CallLabel | None = None,
     enqueue_jobs: Any | None = None,
+    unit_key: str | None = None,
 ) -> uuid.UUID | None:
     """Resolve the source's connector and run one sync. Returns the Sync id (or
     None if the source vanished before the run started).
@@ -217,10 +243,6 @@ async def execute_source_sync(
             raise ValueError(f"source {source_id} not found")
         provider = source.type.value
         project_id = source.project_id
-        team_id = source.team_id
-        # SOLUSDEV-241: the ONE identity rule for cache keys and the meter.
-        account_ref = account_ref_for(source)
-        onshape_application = onshape_application_for(source)
         resolved_acting_user_id = (
             acting_user_id if acting_user_id is not None else source.created_by
         )
@@ -228,19 +250,9 @@ async def execute_source_sync(
         sessionmaker, source_id, project_id, job_id, defer_on_busy=defer_on_busy
     ):
         return None
-    ctx = ConnectorContext(
-        project_id=project_id,
-        team_id=team_id,
-        acting_user_id=resolved_acting_user_id,
-        account_ref=account_ref,
-        onshape_application=onshape_application,
-        # Only a human's explicit action keeps spending in the degraded band —
-        # and (SOLUSDEV-241) only it trusts a recorded change signal for the
-        # full window; the sweep refreshes it, a doorbell never trusts it.
-        purpose=_PURPOSES[trigger],
-        label=label or _TRIGGER_LABELS[trigger],
+    connector = scoped_connector_for(
+        source, registry, trigger=trigger, label=label, acting_user_id=resolved_acting_user_id
     )
-    connector = registry.create_scoped(provider, ctx)
     await _ensure_onshape_subscription(
         sessionmaker,
         source_id,
@@ -269,6 +281,7 @@ async def execute_source_sync(
             artifact_store,
             registry,
             enqueue_jobs,
+            unit_key=unit_key,
         )
 
     if store is None:
@@ -458,15 +471,18 @@ async def _run_with_scene(
     artifact_store: ArtifactStore | None,
     registry: ConnectorRegistry | None = None,
     enqueue_jobs: Any | None = None,
+    unit_key: str | None = None,
 ) -> uuid.UUID | None:
-    from solus_api.connectors.onshape import OnshapeConnector
     from solus_api.livebench.scene.cad_refresh import complete, prepare
+    from solus_api.livebench.twin.twin_capture import open_twin_capture
 
-    plan = None
-    if isinstance(connector, OnshapeConnector):
+    plan = twin = None
+    if hasattr(connector, "scene_export_observer"):  # P8-08: a connector that shows its exports
         async with sessionmaker() as session:
-            plan = await prepare(session, source_id)
-        connector.scene_export_observer = (
+            unit = {} if unit_key is None else {"unit_key": unit_key}  # whole: as before
+            plan = await prepare(session, source_id, **unit)
+        twin = await open_twin_capture(sessionmaker, source_id)
+        connector.scene_export_observer = twin.chained(
             plan.capture.observe if plan.models or plan.imports else None
         )
     result = await _run(
@@ -480,7 +496,10 @@ async def _run_with_scene(
         force or (plan.force if plan else False),
         hub,
         registry,
+        unit_key=unit_key,
     )
+    if twin is not None:
+        await twin.complete(sessionmaker, result, enqueue=enqueue_jobs)
     if plan is not None:
         await complete(sessionmaker, artifact_store, plan, result, hub, enqueue=enqueue_jobs)
     return result
@@ -497,9 +516,16 @@ async def _run(
     force: bool,
     hub: Any | None,
     registry: ConnectorRegistry | None = None,
+    unit_key: str | None = None,
 ) -> uuid.UUID | None:
     from solus_api.models import SourceType, Sync
-    from solus_api.services.onshape_webhooks import acknowledge_state, save_state, state_for
+    from solus_api.services.node_sync.change_notices import automatic_marks
+    from solus_api.services.onshape_webhooks import (
+        acknowledge_state,
+        reconcile_owed,
+        save_state,
+        state_for,
+    )
 
     async with sessionmaker() as session:
         source = await session.get(Source, source_id)
@@ -519,13 +545,20 @@ async def _run(
         force=force,
         hub=hub,
         registry=registry,
+        unit_key=unit_key,
     )
     if generation and sync_id:
         async with sessionmaker() as session:
             sync = await session.get(Sync, sync_id)
             source = await session.get(Source, source_id, with_for_update=True)
-            if source is not None and sync is not None and sync.status == JobStatus.SUCCEEDED:
-                save_state(source, acknowledge_state(state_for(source), generation))
+            src = source if sync is not None and sync.status == JobStatus.SUCCEEDED else None
+            if src and (
+                unit_key is None
+                or not (
+                    reconcile_owed(state_for(src)) or await automatic_marks(session, src, registry)
+                )
+            ):  # A23 (b): a unit sync never acknowledges a write's owed reconcile away
+                save_state(src, acknowledge_state(state_for(src), generation))  # A19 (b)
                 await session.commit()
     return sync_id
 
@@ -957,6 +990,7 @@ async def sync_source(
     webhook: bool = False,
     quiet: bool = False,
     label: str | None = None,
+    unit_key: str | None = None,
 ) -> str:
     """ARQ task: run a sync for one source. `quiet` (ADR-038 §2) marks a hint-driven job:
     it re-defers itself until the source has been quiet for the configured period (bounded
@@ -996,6 +1030,7 @@ async def sync_source(
             label=_call_label(label),
             # SOLUSDEV-322 P6-T2: a refreshed CAD scene re-queues its generated models.
             enqueue_jobs=pool_enqueue(ctx["redis"]) if ctx.get("redis") is not None else None,
+            unit_key=unit_key,  # SOLUSDEV-330 P8-26: one unit of the source, or None: whole
         )
     except ConnectorError as exc:
         if exc.code != "single_flight_busy":
@@ -1021,10 +1056,45 @@ async def sync_source(
     return str(sync_id) if sync_id is not None else ""
 
 
+async def _sweep_notice(
+    ctx: dict[str, Any], source_id: uuid.UUID, *, waiting: bool = False
+) -> str | None:
+    """P8-28: the unit to queue ("": the source) or None; `waiting`: an automatic one left, or
+    the whole-source reconcile an approved CAD write owes (A23 b: no notice, no mark), or a
+    change whose own notice already marked its unit (acknowledged, nothing more marked)."""
+    from solus_api.services.node_sync import change_notices as cn
+    from solus_api.services.onshape_webhooks import dirty_since, reconcile_owed, state_for
+
+    async with ctx["sessionmaker"]() as session:
+        source = await session.get(Source, source_id, with_for_update=True)
+        if source is None:
+            return None
+        if waiting and reconcile_owed(state_for(source)):
+            return ""
+        registry = ctx.get("registry")
+        units = (await cn.automatic_marks(session, source, registry))[:1] if waiting else []
+        since = dirty_since(state_for(source))
+        if (
+            waiting
+            and not units
+            and await cn.acknowledge_recorded(session, source, since, registry)
+        ):
+            await session.commit()
+            return None
+        notice = await cn.on_change_notice(
+            session, source, units or None, "sweep", registry=registry
+        )
+        if not waiting and not notice.queues:  # r3 [1]: a probed hit syncs one automatic unit
+            units = (await cn.automatic_marks(session, source, registry))[:1]
+        await session.commit()
+    return "".join(units) if notice.queues or units else None
+
+
 async def _enqueue_sweep_hit(ctx: dict[str, Any], source_id: uuid.UUID) -> None:
     """The sweep found a change. For Onshape that is itself a hint: the quiet period applies
     (a deferred job under the per-source id) and `last_hint_at` is recorded WITHOUT a new
-    dirty generation, so the signal the sweep just cached stays trusted."""
+    dirty generation, so the signal the sweep just cached stays trusted. A dirty generation (the
+    `dirty` disposition) already had its notice: it is asked as the recovery asks (A23 c)."""
     from solus_api.models import SourceType
     from solus_api.services.onshape_webhooks import dirty, note_hint, save_state, state_for
 
@@ -1032,15 +1102,19 @@ async def _enqueue_sweep_hit(ctx: dict[str, Any], source_id: uuid.UUID) -> None:
     async with ctx["sessionmaker"]() as session:
         source = await session.get(Source, source_id, with_for_update=True)
         is_onshape = source is not None and source.type == SourceType.ONSHAPE
-        if source is not None and is_onshape and not dirty(state_for(source)):
+        waiting = source is not None and is_onshape and dirty(state_for(source))
+        if source is not None and is_onshape and not waiting:
             save_state(source, note_hint(state_for(source), quiet_seconds=quiet))
             await session.commit()
+    if (unit := await _sweep_notice(ctx, source_id, waiting=waiting)) is None:
+        return
     if not is_onshape:
         await ctx["redis"].enqueue_job("sync_source", str(source_id))
         return
     await ctx["redis"].enqueue_job(
-        "sync_source", str(source_id), _job_id=quiet_job_id(source_id), _defer_by=quiet, quiet=True
-    )
+        "sync_source", str(source_id), _job_id=quiet_job_id(source_id), _defer_by=quiet,
+        quiet=True, **({"unit_key": unit} if unit else {}),
+    )  # fmt: skip
 
 
 async def scheduled_change_detection(ctx: dict[str, Any]) -> int:
@@ -1104,6 +1178,8 @@ async def recover_onshape_hints(ctx: dict[str, Any]) -> int:
         ).all()
         ids = [source.id for source in sources if recovery_due(state_for(source))]
     for source_id in ids:
+        if (unit := await _sweep_notice(ctx, source_id, waiting=True)) is None:
+            continue
         queued = await ctx["redis"].enqueue_job(
             "sync_source",
             str(source_id),
@@ -1111,6 +1187,7 @@ async def recover_onshape_hints(ctx: dict[str, Any]) -> int:
             webhook=True,
             quiet=True,
             label="recovery",
+            **({"unit_key": unit} if unit else {}),
         )
         if queued is not None:
             await _record_recovery_attempt(ctx["sessionmaker"], source_id)
@@ -1140,6 +1217,23 @@ async def purge_cad_accounts(ctx: dict[str, Any]) -> int:
 
     async with ctx["sessionmaker"]() as session:
         return await run_due_cad_purges(session, ctx.get("cad_store"))
+
+
+async def purge_node_sync_reviews(ctx: dict[str, Any]) -> int:
+    """ARQ cron (hourly, and at start): the staged review results past expiry or revocation."""
+    from solus_api.services.node_sync.staged_review import purge_stored_reviews
+
+    return await purge_stored_reviews(ctx["sessionmaker"])
+
+
+async def finish_staged_apply_job(ctx: dict[str, Any], source: str, unit: str, sync: str) -> None:
+    """SOLUSDEV-330 P8-30b (A22 f): an applied review's twin and scenes, as after a sync."""
+    from solus_api.livebench.twin.twin_meshes import MeshJobDeps as Deps
+    from solus_api.services.node_sync.staged_finish import finish_staged_apply as finish
+
+    redis, ids = ctx.get("redis"), (uuid.UUID(source), unit or None, uuid.UUID(sync))
+    enqueue = None if redis is None else pool_enqueue(redis)
+    await finish(Deps.of_worker(ctx), *ids, hub=ctx.get("graph_hub"), enqueue=enqueue)
 
 
 async def cancel_stripe_subscriptions(ctx: dict[str, Any]) -> int:
@@ -1243,6 +1337,13 @@ async def source_revision(
     )
 
 
+async def twin_mesh_prepare(ctx: dict[str, Any], row_id: str) -> None:
+    """SOLUSDEV-330 P8-07: one twin mesh row from its stored export (never raises)."""
+    from solus_api.livebench.twin import twin_meshes
+
+    await twin_meshes.prepare_mesh(twin_meshes.MeshJobDeps.of_worker(ctx), row_id)
+
+
 async def _on_startup(ctx: dict[str, Any]) -> None:
     from solus_api.core.config import Settings
     from solus_api.storage import build_artifact_store
@@ -1302,6 +1403,9 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
     ctx["secret_store"] = build_secret_store(settings, sessionmaker)
     configure_github_app(settings, sessionmaker)
     ctx["artifact_store"] = build_artifact_store(settings)
+    from solus_api.livebench.twin.twin_mesh_purge import bind_twin_mesh_store
+
+    bind_twin_mesh_store(ctx["artifact_store"])  # a mesh's bytes go after its purge commits
 
 
 async def _on_shutdown(ctx: dict[str, Any]) -> None:
@@ -1363,6 +1467,8 @@ def build_worker_settings(settings: Settings) -> type:
             # SOLUSDEV-322 P6-T2: one model generation per approved card or CAD refresh; a
             # second try would mint a second model.
             func(run_generate_sim_model, timeout=300, max_tries=1, keep_result=0),
+            func(twin_mesh_prepare, timeout=120, max_tries=1, keep_result=0),  # SOLUSDEV-330 P8
+            func(finish_staged_apply_job, name="finish_staged_apply", max_tries=1, keep_result=0),
         ]
         cron_jobs = [
             # SOLUSDEV-167: was `minute=None`, which in arq means EVERY value —
@@ -1379,6 +1485,7 @@ def build_worker_settings(settings: Settings) -> type:
             cron(sweep_artifacts, minute=None, run_at_startup=False),
             # ADR-038 §1: retries the durable CAD purges revocation queued.
             cron(purge_cad_accounts, minute=None, run_at_startup=True),
+            cron(purge_node_sync_reviews, minute={20}, run_at_startup=True),  # SOLUSDEV-330 P8-30
             # SOLUSDEV-313: durable Stripe cancels for deleted accounts (retry with backoff),
             # and materialising expired staff comps.
             cron(cancel_stripe_subscriptions, minute=None, run_at_startup=True),

@@ -15,15 +15,29 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from httpx import AsyncClient
+from solus_api.graph import kinds
 from solus_api.graph.packet import TelemetryPacket
+from solus_api.graph.read_scope import visibility_attrs
 from solus_api.livebench.runs import store as run_store
-from solus_api.livebench.runs.models import PartEvidence, RunManifest, RunSummary
+from solus_api.livebench.runs.models import PartEvidence, RunManifest, RunSubject, RunSummary
 from solus_api.livebench.runs.store import new_record
-from solus_api.models import GraphEntity, User
+from solus_api.models import DataEvent, GraphEntity, User
 from solus_api.storage import LocalArtifactStore
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from test_baseline_setting import (
+    _bls_entity,
+    _bls_fresh,
+    _bls_part_subject,
+    _bls_recorded,
+    _bls_team,
+    _bls_values,
+    _BlsTeam,
+)
 from test_hardware_router import _hw_project
+from test_in_graph import _team
 from test_window_evaluator import (
     T0,
     _arm,
@@ -91,7 +105,11 @@ def test_the_run_read_takes_the_flag_from_the_record_not_the_stored_summary() ->
 
 @pytest.mark.asyncio
 async def test_baseline_marks_run(
-    client: AsyncClient, db: AsyncSession, alice_headers: dict[str, str]
+    client: AsyncClient,
+    db: AsyncSession,
+    alice_headers: dict[str, str],
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project, _ = await _hw_project(client, alice_headers)
     arm, elsewhere = uuid.uuid4(), uuid.uuid4()
@@ -137,6 +155,8 @@ async def test_baseline_marks_run(
     assert again.status_code == 200, again.text  # marking the baseline again changes nothing
     assert (await _marks(db, **rows))["new"] is True
 
+    # A capture holds it (a lost run is closed and marked instead: test_run_lost_capture_routes).
+    monkeypatch.setitem(app.state.bench_runs.active, live.id, object())
     refused = await client.post(_baseline_url(project, live), headers=alice_headers)
     assert refused.status_code == 409, refused.text
     assert refused.json()["error"]["code"] == "run_active"
@@ -272,3 +292,116 @@ async def test_the_robots_baseline_run_reaches_the_window_evaluators_envelopes(
     current = seen.windows[-1].envelopes["current"]
     assert current.expected_hz == pytest.approx(10.0)
     assert current.bounds_source["expected_hz"] == "learned"
+
+
+# ── SOLUSDEV-330 P1-12: the route writes the measured bands (docs/api/bench-runs.md, "Baseline")
+
+
+async def _graph_frames(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Every frame the routes publish to the graph hub from now on."""
+    frames: list[dict[str, Any]] = []
+
+    async def publish(project_id: uuid.UUID, frame: dict[str, Any]) -> None:
+        frames.append(frame)
+
+    monkeypatch.setattr(app.state.graph_hub, "publish", publish)
+    return frames
+
+
+async def test_the_baseline_route_writes_measured_bands_and_answers_the_summary(
+    client: AsyncClient,
+    app: FastAPI,
+    db: AsyncSession,
+    alice_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = await _bls_team(client, db, alice_headers)
+    part = await _bls_entity(db, team.project, "lone board", kinds.PART)
+    of_part = _bls_part_subject(part.id)
+    streamed = {part.id: ("usb:LONE", {"a0": (["V"], _bls_values(25)), "a1": (["V"], [1.0])})}
+    older = await _bls_recorded(db, app, team, of_part, streamed, marked=True)
+    info = await _bls_recorded(db, app, team, of_part, streamed)
+    frames = await _graph_frames(app, monkeypatch)
+    url = f"/api/v1/projects/{team.project}/bench/runs/{info.id}/baseline"
+
+    done = await client.post(url, headers=alice_headers)
+
+    assert done.status_code == 200, done.text
+    summary = done.json()["data"]
+    assert (summary["id"], summary["status"], summary["baseline"]) == (
+        str(info.id),
+        "completed",
+        True,
+    )
+    assert (summary["robot_id"], summary["subject"]["kind"]) == (None, "part")
+    measured = (await _bls_fresh(db, part.id)).attrs["measured"]
+    assert sorted(measured) == ["a0"]  # the one channel with enough samples of one unit
+    assert (measured["a0"]["run_id"], measured["a0"]["n"]) == (str(info.id), 25)
+    assert (await _bls_fresh(db, older.id)).attrs.get("baseline") is None  # one per subject
+    assert (await _bls_fresh(db, info.id)).attrs["baseline"] is True
+    assert [(frame["type"], frame["counts"]["entities_updated"]) for frame in frames] == [
+        ("graph.changed", 1)
+    ]
+    events = await db.scalars(select(DataEvent).where(DataEvent.project_id == team.project))
+    assert [(event.event_type, event.payload["bands"]) for event in events] == [
+        ("bench.baseline_set", 1)
+    ]
+
+    again = await client.post(url, headers=alice_headers)  # the same bands: nothing to tell
+    assert again.status_code == 200 and again.json()["data"]["baseline"] is True
+    assert len(frames) == 1
+
+
+async def test_a_run_with_no_qualifying_channel_is_still_marked_and_writes_nothing(
+    client: AsyncClient,
+    app: FastAPI,
+    db: AsyncSession,
+    alice_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = await _bls_team(client, db, alice_headers)
+    part = await _bls_entity(db, team.project, "lone board", kinds.PART)
+    short = {part.id: ("usb:LONE", {"a0": (["V"], _bls_values(5))})}
+    info = await _bls_recorded(db, app, team, _bls_part_subject(part.id), short)
+    frames = await _graph_frames(app, monkeypatch)
+
+    done = await client.post(
+        f"/api/v1/projects/{team.project}/bench/runs/{info.id}/baseline", headers=alice_headers
+    )
+
+    assert done.status_code == 200, done.text
+    assert done.json()["data"]["baseline"] is True
+    assert (await _bls_fresh(db, info.id)).attrs["baseline"] is True
+    assert "measured" not in (await _bls_fresh(db, part.id)).attrs
+    assert frames == []
+
+
+async def test_a_part_hidden_from_the_caller_is_not_found_and_nothing_is_marked(
+    client: AsyncClient,
+    app: FastAPI,
+    db: AsyncSession,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+) -> None:
+    """The run is Bob's to read (its robot is in the graph); one of its parts is not. The plan
+    refuses, and that refusal is never taken for "no band to write"."""
+    shared = await _team(client, alice_headers, bob_headers)
+    alice = await db.get(User, shared.alice_id)
+    assert alice is not None
+    team = _BlsTeam(shared.project_id, uuid.UUID(shared.team), alice)
+    robot = await _bls_entity(db, team.project, "arm", kinds.PHYSICAL_ROBOT)
+    part = await _bls_entity(db, team.project, "private servo", kinds.PART)
+    part.attrs = {**part.attrs, **visibility_attrs(in_graph=False, onboarded_by=alice.id)}
+    await db.commit()
+    subject = RunSubject(kind="robot", root_id=robot.id, part_ids=[part.id])
+    streamed = {part.id: ("usb:ARM/1", {"a0": (["V"], _bls_values(25))})}
+    info = await _bls_recorded(db, app, team, subject, streamed)
+    url = shared.url("bench", "runs", str(info.id), "baseline")
+
+    refused = await client.post(url, headers=bob_headers)
+
+    assert refused.status_code == 404, refused.text
+    assert (await _bls_fresh(db, info.id)).attrs.get("baseline") is None
+    assert "measured" not in (await _bls_fresh(db, part.id)).attrs
+    assert (await client.post(url, headers=alice_headers)).status_code == 200
+    assert sorted((await _bls_fresh(db, part.id)).attrs["measured"]) == ["a0"]

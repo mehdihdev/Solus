@@ -8,6 +8,8 @@ interface Props {
   mode: SolMode
   onOpenBench?: () => void
   onOpenWidget?: (slug: string) => void
+  /** SOLUSDEV-330 P2: the Live Bench card's way into the widgets view. */
+  onOpenWidgets?: () => void
 }
 
 function unavailable(entity: Entity, mode: SolMode): string | null {
@@ -32,7 +34,8 @@ export function WidgetRegistrationContent({
   projectId,
   mode,
   onOpenBench,
-  onOpenWidget
+  onOpenWidget,
+  onOpenWidgets
 }: Props): React.JSX.Element | null {
   if (!isWidgetRegistration(entity, projectId)) return null
   if (entity.type === 'solus:live_bench')
@@ -46,6 +49,11 @@ export function WidgetRegistrationContent({
         {onOpenBench && (
           <button type="button" onClick={onOpenBench}>
             Open Live Bench
+          </button>
+        )}
+        {onOpenWidgets && (
+          <button type="button" onClick={onOpenWidgets}>
+            Open widgets
           </button>
         )}
       </div>

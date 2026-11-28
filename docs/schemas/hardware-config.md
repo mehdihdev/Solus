@@ -17,11 +17,14 @@ and relations without changing provider attributes, external_ref or source conta
 
 Extend `SolusEntry` with nullable `configured_entity_id` (graph entity FK) and `config_version`
 (nonnegative integer; a live configured entry starts at 1). Both are meaningful only for CONFIG;
-non-CONFIG entries have no configured subject and version 0. Enforce a CONFIG-only check and,
-after data preflight/backfill, a partial unique index on `(project_id, configured_entity_id)`
-for live CONFIG rows. A configured subject, entry, section and configures target must all
-belong to the same project; service validation enforces this alongside the relational FKs.
-Soft-deleted historical entries do not block a new explicit configuration.
+non-CONFIG entries have no configured subject and version 0. Enforce a CONFIG-only check and, after
+data preflight/backfill, a partial unique index on `(project_id, configured_entity_id)` for live
+CONFIG rows. A configured subject, entry, section and configures target must all belong to the same
+project; service validation enforces this alongside the relational FKs. `configured_entity_id` is ON
+DELETE RESTRICT, so deleting a project (and so a team, or an account whose deletion removes a team)
+removes the project's `solus_entries`, its stored CONFIG entries included, before its graph entities
+(`services/account_deletion.py:delete_projects_cascade`). Soft-deleted historical entries do not
+block a new explicit configuration.
 
 `configured_entity_id` and the validated `configures` relation agree. A manual subject may carry
 `hardware_config_ref` as a convenience reference, never the sole lookup key. Imported subjects
@@ -178,6 +181,53 @@ publishes each channel's non-default display and range as the `channel_display` 
 keyed like the driver's channel roles, and the bench series carries them
 (`docs/contracts/telemetry-packet.md` §2a).
 
+### Measure limits (SOLUSDEV-330 P5, decision 25)
+
+Four optional keys of a component's `limits.values` hold a camera's or a lidar's measures to a
+limit on the Live Bench. They are ordinary numeric entries of the existing free-form map (no
+schema change; the 64-entry bound and the finiteness rule hold). None has a default: an unset
+key is absent.
+
+| Key                   | Quantity        | Unit                 | The limit                  |
+| --------------------- | --------------- | -------------------- | -------------------------- |
+| `frame_rate_min_hz`   | `frame_rate`    | Hz                   | the lowest frame rate      |
+| `brightness_min_pct`  | `brightness`    | % (mean luma, 0–100) | the darkest picture        |
+| `brightness_max_pct`  | `brightness`    | % (mean luma, 0–100) | the brightest picture      |
+| `closest_range_min_m` | `closest_range` | m                    | the closest object (lidar) |
+
+The person writes them from the part's window on the bench (its Set limits form), through the
+existing `PUT /hardware/entities/{id}/config` with If-Match, each with provenance
+`component.limits.values.<key>` → `{by: user}`; no card is made. A component whose `limits` is
+null gets `{values: {<key>: <number>}}` and nothing else. Until one is set, the bench's Data check
+lists the quantity's limit under "Cannot be checked yet" and says which key to set and where
+(docs/api/bench-sessions.md §8); the window evaluator reads them as the quantity's `limit` bound
+(docs/api/findings.md §5, "Stream measures").
+
+### Joint zero (SOLUSDEV-330 P8)
+
+Two optional keys of a component's `calibration.values` hold how a linked part's joint is placed
+on the Live Bench twin. They are ordinary numeric entries of the existing free-form map (no
+schema change; the 64-entry bound and the finiteness rule hold). Neither has a default: an unset
+`twin_zero` is absent, and the twin moves the joint with offset 0, labelled "zero not confirmed";
+an unset `twin_direction` reads 1.
+
+| Key              | Type                           | Unit                                                          | Bounds                                        |
+| ---------------- | ------------------------------ | ------------------------------------------------------------- | --------------------------------------------- |
+| `twin_zero`      | finite number                  | degrees for a revolute joint, millimetres for a prismatic one | at most 360 degrees, or 10,000 mm, either way |
+| `twin_direction` | finite number, exactly 1 or -1 | none                                                          | 1 or -1; any other value is ignored           |
+
+`twin_direction` -1 turns the joint the other way for a part mounted reversed: the twin
+multiplies the part's position by it, then adds `twin_zero`, before placing the joint. Both are
+validated where they are read (the twin's binding, `livebench/twin/twin_bindings.py`) and in the
+form before they are written; a `twin_zero` out of bounds is ignored and labelled "zero out of
+range". The person writes them from the twin window through the existing
+`PUT /hardware/entities/{id}/config` with If-Match, each with provenance
+`component.calibration.values.<key>` → `{by: user}`; no card is made. A component whose
+calibration `owner` is `repo` is not written from the twin. They are display only: they never
+change a limit, an envelope or a finding. Saving a calibration (`hardware.save_calibration`, "Calibration and
+cameras" above) rewrites every other value of the calibration and keeps these two with their
+records.
+
 ### Calibration and cameras (SOLUSDEV-326 P7)
 
 Approved 2026-11-21 (the P7 checkpoint, Q19 and Q12).
@@ -185,7 +235,9 @@ Approved 2026-11-21 (the P7 checkpoint, Q19 and Q12).
 **Written by `hardware.save_calibration` (SOLUSDEV-326 P7).** `component.calibration` is
 `{mode, values: {homing_offset, range_min, range_max, drive_mode: 0}, source, owner: "solus"}`,
 written only after the same values were written to that motor and read back. Provenance is one
-record at `component.calibration`, `{by: "user", source}`; records deeper under it are removed.
+record at `component.calibration`, `{by: "user", source}`; records deeper under it are removed,
+except the Live Bench twin's two display keys: `values.twin_zero` and `values.twin_direction` and
+their two records are carried over unchanged ("Joint zero" below). They never reach a motor.
 `source` is `solus:calibration/<operation id>`, or the portable reference of the authorized
 calibration file it was read from. `mode` keeps the part's mode, else what its config or library
 slot declares. Adding a robot from a repo config writes no empty calibration, and adding it

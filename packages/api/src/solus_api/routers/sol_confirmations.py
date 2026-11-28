@@ -88,6 +88,7 @@ def sync_enqueuer(
             background_tasks,
             settings.model_copy(update={"sync_inline": False}),
             Response(),
+            after_write=True,
         )
 
     return enqueue_after_write

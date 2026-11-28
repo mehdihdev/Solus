@@ -1,0 +1,410 @@
+{
+  "parts": [
+    {
+      "entity_id": "00000000-0000-4000-8000-000000000011",
+      "name": "shoulder",
+      "model": "servo A",
+      "root_id": "00000000-0000-4000-8000-000000000010",
+      "robot_id": "00000000-0000-4000-8000-000000000010",
+      "robot_name": "arm",
+      "robot_in_graph": true,
+      "in_graph": true,
+      "plain": false,
+      "device_keys": ["arm/shoulder"],
+      "channels": [
+        {
+          "name": "shoulder.position",
+          "unit": "deg",
+          "display": "angle",
+          "range": {
+            "min": -90.0,
+            "max": 90.0
+          },
+          "role": "primary",
+          "declared": true,
+          "live": true
+        },
+        {
+          "name": "shoulder.current",
+          "unit": "A",
+          "display": "plot",
+          "range": null,
+          "role": "diagnostic",
+          "declared": true,
+          "live": true
+        },
+        {
+          "name": "shoulder.temperature",
+          "unit": "degC",
+          "display": "plot",
+          "range": null,
+          "role": null,
+          "declared": true,
+          "live": false
+        },
+        {
+          "name": "shoulder.load_ratio",
+          "unit": null,
+          "display": "plot",
+          "range": null,
+          "role": null,
+          "declared": false,
+          "live": true
+        }
+      ],
+      "limits": [
+        {
+          "slot": "limit",
+          "quantity": "position",
+          "channel": null,
+          "lo": -90.0,
+          "hi": 90.0,
+          "hz": null,
+          "unit": "deg",
+          "source": "config"
+        },
+        {
+          "slot": "warn",
+          "quantity": "current",
+          "channel": null,
+          "lo": null,
+          "hi": 1.5,
+          "hz": null,
+          "unit": "A",
+          "source": "definition"
+        }
+      ],
+      "bands": [
+        {
+          "slot": "nominal",
+          "quantity": "temperature",
+          "channel": null,
+          "lo": 20.0,
+          "hi": 45.0,
+          "hz": null,
+          "unit": "degC",
+          "source": "learned"
+        },
+        {
+          "slot": "rate",
+          "quantity": "position",
+          "channel": null,
+          "lo": null,
+          "hi": null,
+          "hz": 50.0,
+          "unit": null,
+          "source": "config"
+        },
+        {
+          "slot": "nominal",
+          "quantity": null,
+          "channel": "shoulder.load_ratio",
+          "lo": 0.1,
+          "hi": 0.6,
+          "hz": null,
+          "unit": null,
+          "source": "measured"
+        },
+        {
+          "slot": "rate",
+          "quantity": null,
+          "channel": "shoulder.load_ratio",
+          "lo": null,
+          "hi": null,
+          "hz": 50.0,
+          "unit": null,
+          "source": "measured"
+        }
+      ],
+      "status": {
+        "kind": "connected",
+        "at": null,
+        "session_id": "00000000-0000-4000-8000-000000000030"
+      },
+      "subassembly": {
+        "id": "00000000-0000-4000-8000-000000000020",
+        "name": "Upper arm"
+      },
+      "cad_node_id": "00000000-0000-4000-8000-000000000028",
+      "truncated": false,
+      "cad_link": null
+    },
+    {
+      "entity_id": "00000000-0000-4000-8000-000000000012",
+      "name": "elbow",
+      "model": "servo A",
+      "root_id": "00000000-0000-4000-8000-000000000010",
+      "robot_id": "00000000-0000-4000-8000-000000000010",
+      "robot_name": "arm",
+      "robot_in_graph": true,
+      "in_graph": true,
+      "plain": false,
+      "device_keys": ["arm/elbow"],
+      "channels": [
+        {
+          "name": "elbow.position",
+          "unit": "deg",
+          "display": "angle",
+          "range": {
+            "min": -90.0,
+            "max": 90.0
+          },
+          "role": "primary",
+          "declared": true,
+          "live": true
+        },
+        {
+          "name": "elbow.current",
+          "unit": "A",
+          "display": "plot",
+          "range": null,
+          "role": "diagnostic",
+          "declared": true,
+          "live": true
+        },
+        {
+          "name": "elbow.temperature",
+          "unit": "degC",
+          "display": "plot",
+          "range": null,
+          "role": null,
+          "declared": true,
+          "live": false
+        },
+        {
+          "name": "elbow.load_ratio",
+          "unit": null,
+          "display": "plot",
+          "range": null,
+          "role": null,
+          "declared": false,
+          "live": true
+        }
+      ],
+      "limits": [
+        {
+          "slot": "limit",
+          "quantity": "position",
+          "channel": null,
+          "lo": -90.0,
+          "hi": 90.0,
+          "hz": null,
+          "unit": "deg",
+          "source": "config"
+        },
+        {
+          "slot": "warn",
+          "quantity": "current",
+          "channel": null,
+          "lo": null,
+          "hi": 1.5,
+          "hz": null,
+          "unit": "A",
+          "source": "definition"
+        }
+      ],
+      "bands": [
+        {
+          "slot": "nominal",
+          "quantity": "temperature",
+          "channel": null,
+          "lo": 20.0,
+          "hi": 45.0,
+          "hz": null,
+          "unit": "degC",
+          "source": "learned"
+        },
+        {
+          "slot": "rate",
+          "quantity": "position",
+          "channel": null,
+          "lo": null,
+          "hi": null,
+          "hz": 50.0,
+          "unit": null,
+          "source": "config"
+        }
+      ],
+      "status": {
+        "kind": "connected",
+        "at": null,
+        "session_id": "00000000-0000-4000-8000-000000000030"
+      },
+      "subassembly": {
+        "id": "00000000-0000-4000-8000-000000000020",
+        "name": "Upper arm"
+      },
+      "cad_node_id": "00000000-0000-4000-8000-000000000029",
+      "truncated": false,
+      "cad_link": null
+    },
+    {
+      "entity_id": "00000000-0000-4000-8000-000000000013",
+      "name": "wrist",
+      "model": "servo A",
+      "root_id": "00000000-0000-4000-8000-000000000010",
+      "robot_id": "00000000-0000-4000-8000-000000000010",
+      "robot_name": "arm",
+      "robot_in_graph": true,
+      "in_graph": true,
+      "plain": false,
+      "device_keys": ["arm/wrist"],
+      "channels": [
+        {
+          "name": "wrist.position",
+          "unit": "deg",
+          "display": "angle",
+          "range": {
+            "min": -90.0,
+            "max": 90.0
+          },
+          "role": "primary",
+          "declared": true,
+          "live": true
+        },
+        {
+          "name": "wrist.current",
+          "unit": "A",
+          "display": "plot",
+          "range": null,
+          "role": "diagnostic",
+          "declared": true,
+          "live": true
+        },
+        {
+          "name": "wrist.temperature",
+          "unit": "degC",
+          "display": "plot",
+          "range": null,
+          "role": null,
+          "declared": true,
+          "live": false
+        },
+        {
+          "name": "wrist.load_ratio",
+          "unit": null,
+          "display": "plot",
+          "range": null,
+          "role": null,
+          "declared": false,
+          "live": true
+        }
+      ],
+      "limits": [
+        {
+          "slot": "limit",
+          "quantity": "position",
+          "channel": null,
+          "lo": -90.0,
+          "hi": 90.0,
+          "hz": null,
+          "unit": "deg",
+          "source": "config"
+        },
+        {
+          "slot": "warn",
+          "quantity": "current",
+          "channel": null,
+          "lo": null,
+          "hi": 1.5,
+          "hz": null,
+          "unit": "A",
+          "source": "definition"
+        }
+      ],
+      "bands": [
+        {
+          "slot": "nominal",
+          "quantity": "temperature",
+          "channel": null,
+          "lo": 20.0,
+          "hi": 45.0,
+          "hz": null,
+          "unit": "degC",
+          "source": "learned"
+        },
+        {
+          "slot": "rate",
+          "quantity": "position",
+          "channel": null,
+          "lo": null,
+          "hi": null,
+          "hz": 50.0,
+          "unit": null,
+          "source": "config"
+        }
+      ],
+      "status": {
+        "kind": "connected",
+        "at": null,
+        "session_id": "00000000-0000-4000-8000-000000000030"
+      },
+      "subassembly": {
+        "id": "00000000-0000-4000-8000-000000000021",
+        "name": "Forearm"
+      },
+      "cad_node_id": "00000000-0000-4000-8000-00000000002a",
+      "truncated": false,
+      "cad_link": null
+    },
+    {
+      "entity_id": "00000000-0000-4000-8000-000000000014",
+      "name": "bench sensor",
+      "model": null,
+      "root_id": "00000000-0000-4000-8000-000000000014",
+      "robot_id": null,
+      "robot_name": null,
+      "robot_in_graph": null,
+      "in_graph": false,
+      "plain": false,
+      "device_keys": ["usb:LONE-SENSOR-0001", "bench/sensor"],
+      "channels": [
+        {
+          "name": "sensor.temperature",
+          "unit": "degC",
+          "display": "plot",
+          "range": null,
+          "role": null,
+          "declared": true,
+          "live": false
+        }
+      ],
+      "limits": [],
+      "bands": [],
+      "status": {
+        "kind": "last_seen",
+        "at": "2026-11-04T09:00:00Z",
+        "session_id": null
+      },
+      "subassembly": null,
+      "cad_node_id": null,
+      "truncated": false,
+      "cad_link": null
+    },
+    {
+      "entity_id": "00000000-0000-4000-8000-000000000015",
+      "name": "test rig",
+      "model": null,
+      "root_id": "00000000-0000-4000-8000-000000000015",
+      "robot_id": null,
+      "robot_name": null,
+      "robot_in_graph": null,
+      "in_graph": true,
+      "plain": true,
+      "device_keys": [],
+      "channels": [],
+      "limits": [],
+      "bands": [],
+      "status": {
+        "kind": "streaming",
+        "at": null,
+        "session_id": "00000000-0000-4000-8000-000000000031"
+      },
+      "subassembly": null,
+      "cad_node_id": null,
+      "truncated": false,
+      "cad_link": null
+    }
+  ],
+  "complete": true
+}

@@ -50,6 +50,8 @@ import {
   useSolWindowStore
 } from './solWindowStore'
 import { useSolChat, type ChatArtifact, type ChatItem, type SolChat } from './useSolChat'
+import { useBenchFindingFocusStore } from '../bench/findings/benchFindingFocusStore'
+import { FindingTag } from '../bench/findings/FindingTag'
 
 const CITATION_DISPLAY_CAP = 64
 
@@ -121,17 +123,87 @@ const CHIP: React.CSSProperties = {
   padding: '2px 8px'
 }
 
+/** The token inside a tagged finding's chip: the chip's own look is the pill around it. */
+const CHIP_TOKEN: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  font: 'inherit',
+  color: 'inherit',
+  background: 'none',
+  border: 0,
+  padding: 0
+}
+
+/** One provenance chip: a button where it opens the surface it names, plain text elsewhere. A
+ *  finding the bench has tagged (SOLUSDEV-330) shows its tag before the token; the chip is then
+ *  a pill holding the tag and the token side by side, since a button cannot hold another. The tag
+ *  does the bench's tag jump where the host gives one; elsewhere it opens the finding. */
+function CitationChip({
+  token,
+  onFocusEntity,
+  onJumpFinding
+}: {
+  token: string
+  onFocusEntity?: (target: CitationTarget) => void
+  onJumpFinding?: (findingId: string) => void
+}): React.JSX.Element {
+  const cited = citationTarget(token)
+  const findingId = cited?.kind === 'finding' ? cited.id : null
+  const tagged = useBenchFindingFocusStore((s) => findingId !== null && s.tags.has(findingId))
+  const open = onFocusEntity && cited ? (): void => onFocusEntity(cited) : undefined
+  const body = (
+    <>
+      <DomainDot d={citationDomain(token)} size={5} />
+      {capCitation(token)}
+    </>
+  )
+  if (findingId !== null && tagged) {
+    return (
+      <span style={CHIP}>
+        <FindingTag findingId={findingId} onJump={onJumpFinding ?? open} />
+        {open ? (
+          <button
+            type="button"
+            className="interactive"
+            style={{ ...CHIP_TOKEN, cursor: 'pointer' }}
+            onClick={open}
+          >
+            {body}
+          </button>
+        ) : (
+          <span style={CHIP_TOKEN}>{body}</span>
+        )}
+      </span>
+    )
+  }
+  return open ? (
+    <button
+      type="button"
+      className="interactive"
+      style={{ ...CHIP, cursor: 'pointer' }}
+      onClick={open}
+    >
+      {body}
+    </button>
+  ) : (
+    <span style={CHIP}>{body}</span>
+  )
+}
+
 /** Provenance chips (design template): the raw `[connector:ref]` token, a domain dot when
  *  the connector maps to one, and — on the page, for `[entity:id]`, `[finding:id]` and
  *  `[solus:section:id]` (SOLUSDEV-321 P7) — a jump to the surface it names. */
 function CitationsView({
   citations,
   page,
-  onFocusEntity
+  onFocusEntity,
+  onJumpFinding
 }: {
   citations: readonly string[]
   page: boolean
   onFocusEntity?: (target: CitationTarget) => void
+  onJumpFinding?: (findingId: string) => void
 }): React.JSX.Element | null {
   if (citations.length === 0) return null
   return (
@@ -141,30 +213,14 @@ function CitationsView({
     >
       {!page && <Mono size={9}>CITATIONS</Mono>}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-        {citations.slice(0, MAX_CITATIONS).map((token, i) => {
-          const target = onFocusEntity ? citationTarget(token) : null
-          const body = (
-            <>
-              <DomainDot d={citationDomain(token)} size={5} />
-              {capCitation(token)}
-            </>
-          )
-          return target ? (
-            <button
-              key={`${token}-${i}`}
-              type="button"
-              className="interactive"
-              style={{ ...CHIP, cursor: 'pointer' }}
-              onClick={() => onFocusEntity?.(target)}
-            >
-              {body}
-            </button>
-          ) : (
-            <span key={`${token}-${i}`} style={CHIP}>
-              {body}
-            </span>
-          )
-        })}
+        {citations.slice(0, MAX_CITATIONS).map((token, i) => (
+          <CitationChip
+            key={`${token}-${i}`}
+            token={token}
+            onFocusEntity={onFocusEntity}
+            onJumpFinding={onJumpFinding}
+          />
+        ))}
       </div>
     </div>
   )
@@ -269,7 +325,8 @@ const MessageRow = memo(function MessageRow({
   onFile,
   settled,
   page,
-  onFocusEntity
+  onFocusEntity,
+  onJumpFinding
 }: {
   item: ChatItem
   projectId: string
@@ -279,6 +336,7 @@ const MessageRow = memo(function MessageRow({
   settled: boolean
   page: boolean
   onFocusEntity?: (target: CitationTarget) => void
+  onJumpFinding?: (findingId: string) => void
 }): React.JSX.Element {
   const rowClass = settled ? 'sol-msg-in sol-msg-settled' : 'sol-msg-in'
   if (item.role === 'user') return <UserRow item={item} rowClass={rowClass} page={page} />
@@ -321,7 +379,12 @@ const MessageRow = memo(function MessageRow({
       {/* Space for the citations is held while the reply streams, so their
           arrival with the closing `message` frame extends nothing above. */}
       <div style={{ minHeight: item.pending ? CITATIONS_RESERVE_PX : undefined }}>
-        <CitationsView citations={item.citations} page={page} onFocusEntity={onFocusEntity} />
+        <CitationsView
+          citations={item.citations}
+          page={page}
+          onFocusEntity={onFocusEntity}
+          onJumpFinding={onJumpFinding}
+        />
       </div>
     </>
   )
@@ -385,6 +448,7 @@ function MessageList({
   page,
   rules,
   onFocusEntity,
+  onJumpFinding,
   emptyState
 }: {
   chat: SolChat
@@ -392,6 +456,7 @@ function MessageList({
   page: boolean
   rules: CardRules
   onFocusEntity?: (target: CitationTarget) => void
+  onJumpFinding?: (findingId: string) => void
   emptyState?: React.ReactNode
 }): React.JSX.Element {
   const listRef = useRef<HTMLDivElement>(null)
@@ -438,6 +503,7 @@ function MessageList({
           settled={i < count - 1 && !item.pending}
           page={page}
           onFocusEntity={onFocusEntity}
+          onJumpFinding={onJumpFinding}
         />
       ))}
     </div>
@@ -465,8 +531,16 @@ export interface SolChatProps {
   onAddNodeFromGraph?: () => void
   /** Page: a verified citation chip opens the surface it names (`citationTarget`, P7). */
   onFocusEntity?: (target: CitationTarget) => void
+  /** Sidebar on the Live Bench: a finding's tag in a chip does the bench's tag jump (live-bench.md
+   *  §10). Absent, the tag opens the finding like its token. Keep it stable: rows are memoised. */
+  onJumpFinding?: (findingId: string) => void
   /** SOLUSDEV-326: the host page has a card slot — rows that carry a card stay out of the thread. */
   cardsInSlot?: boolean
+  /** Whether the running-processes strip shows. A surface that forces confirmation on its turns
+   *  shows none: a process wake goes straight to the store (wakeTurn), past that. Omitted, the
+   *  strip shows unless the host has a card slot (SOLUSDEV-326); the Live Bench forces with no
+   *  slot and turns it off itself (SOLUSDEV-330). */
+  processStrip?: boolean
   /** Sidebar: what an empty conversation shows (the screen's greeting and chips). */
   emptyState?: React.ReactNode
   /** Sidebar: the composer's per-screen placeholder. */
@@ -612,7 +686,9 @@ export function SolChat({
   onUpload,
   onAddNodeFromGraph,
   onFocusEntity,
+  onJumpFinding,
   cardsInSlot,
+  processStrip = !cardsInSlot,
   emptyState,
   placeholder
 }: SolChatProps): React.JSX.Element {
@@ -654,6 +730,7 @@ export function SolChat({
             page={layout === 'page'}
             rules={rules}
             onFocusEntity={onFocusEntity}
+            onJumpFinding={onJumpFinding}
             emptyState={emptyState}
           />
         }
@@ -663,9 +740,7 @@ export function SolChat({
           )
         }
         strip={
-          // A page with a card slot forces confirmation on its turns, and a process wake goes
-          // straight to the store (wakeTurn), past that: no process strip beside a slot.
-          !cardsInSlot && (
+          processStrip && (
             <ProcessStrip
               projectId={projectId}
               refreshSignal={chat.items.length}

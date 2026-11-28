@@ -1,12 +1,12 @@
 """The generic packet-stream LiveConnection base passes the MCP-02 conformance suite."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from livebench.telemetry.stream_live import PacketStreamLiveConnection
-from solus_api.agent.interfaces import TelemetryWindow
+from livebench.telemetry.stream_live import PacketStreamLiveConnection, PacketTap
+from solus_api.agent.interfaces import TelemetryWindow, TelemetryWindowSummary
 from solus_api.connectors.live_conformance import assert_live_connection_contract
 from solus_api.graph.packet import TelemetryPacket
 
@@ -122,3 +122,71 @@ async def test_conformance_suite_passes_with_a_tap_installed() -> None:
     finally:
         await conn.aclose()
     assert tapped, "the tap must observe the conformance run's packets"
+
+
+# SOLUSDEV-330 P3: the tap says what the window aggregators see (the session's time axis).
+
+
+def _seen(value: float) -> TelemetryPacket:
+    return TelemetryPacket(device_id="dev", timestamp=T0, values={"seen": value})
+
+
+async def _aggregated(tap: PacketTap, *pumped: TelemetryPacket) -> list[dict[str, Any]]:
+    """Each subscription's window signals, flushed at close, after `pumped` went through."""
+    source = QueueSource()
+    conn = DemoConnection(source=source)
+    conn.tap = tap
+    flushed: list[dict[str, Any]] = []
+
+    async def collect(summary: TelemetryWindowSummary) -> None:
+        flushed.append(summary.signals)
+
+    for _ in range(2):
+        handle = await conn.subscribe(TelemetryWindow(duration_seconds=60.0))
+        conn.on_batch(handle, collect)
+    try:
+        await source.push(*pumped)
+    finally:
+        await conn.aclose()
+    return flushed
+
+
+async def test_the_packets_a_tap_returns_reach_every_aggregator_in_order() -> None:
+    async def tap(p: TelemetryPacket) -> Sequence[TelemetryPacket]:
+        return (_seen(7.0), _seen(8.0))
+
+    flushed = await _aggregated(tap, packet(0.0))
+    assert len(flushed) == 2
+    for signals in flushed:
+        assert set(signals) == {"seen"}
+        assert signals["seen"]["count"] == 2 and signals["seen"]["last"] == 8.0
+
+
+async def test_a_tap_that_returns_nothing_hands_the_aggregators_nothing() -> None:
+    async def tap(p: TelemetryPacket) -> Sequence[TelemetryPacket]:
+        return []
+
+    assert await _aggregated(tap, packet(0.0), packet(0.5)) == []
+
+
+async def test_a_tap_that_returns_none_hands_the_aggregators_the_pumped_packet() -> None:
+    async def tap(p: TelemetryPacket) -> None:
+        return None
+
+    flushed = await _aggregated(tap, packet(0.0), packet(0.5))
+    assert [signals["v"]["count"] for signals in flushed] == [2, 2]
+
+
+async def test_a_raising_tap_hands_the_aggregators_the_pumped_packet_and_the_pump_goes_on() -> None:
+    calls: list[TelemetryPacket] = []
+
+    async def tap(p: TelemetryPacket) -> None:
+        calls.append(p)
+        raise RuntimeError("tap exploded")
+
+    flushed = await _aggregated(tap, packet(0.0), packet(0.5))
+    assert len(calls) == 2
+    assert [(signals["v"]["count"], signals["v"]["last"]) for signals in flushed] == [
+        (2, 0.5),
+        (2, 0.5),
+    ]

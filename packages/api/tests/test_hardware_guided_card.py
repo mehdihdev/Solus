@@ -191,7 +191,7 @@ async def test_a_device_not_on_this_computer_parks_nothing(
     parked = await park_guided(
         engine, tools, hc_room, await conversation_of(hc_room), guided_args(id_steps())
     )
-    assert "Plug the adapter into this computer" in _refused(parked, ToolErrorCode.UNAVAILABLE)
+    assert "not connected to this computer or to a" in _refused(parked, ToolErrorCode.UNAVAILABLE)
     assert glocal.opened == []
 
 

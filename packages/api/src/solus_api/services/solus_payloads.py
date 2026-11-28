@@ -17,6 +17,7 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from solus_api.core.errors import APIError
+from solus_api.livebench.sim_tests.sim_test_types import BenchTestSpec
 
 #: Per-entry bound on linked/scoped id lists; the ids are references, not an index.
 MAX_LINKED_IDS: Final = 64
@@ -234,6 +235,7 @@ PAYLOAD_MODELS: Final[dict[tuple[str, str | None], type[BaseModel]]] = {
     ("environment", "spec"): EnvironmentSpec,
     ("environment", "divergences"): EnvironmentDivergencesDoc,
     ("members", None): MemberPreferences,  # every `<uid.hex>` subsection
+    ("tests", None): BenchTestSpec,  # the editable part; the entry stores a `StoredBenchTest`
 }
 
 

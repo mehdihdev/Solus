@@ -1198,9 +1198,106 @@ notice_debounced` — a second notice of the same device by the same person with
 frequency_cap`. The window starts when a notice is admitted (its turn stored), so one refused
   with 402 or 429 does not spend it. Solus-written turns are not the person's questions: the
   expertise estimate (`agent/expertise.py`) leaves them out.
+- _The bench notice_ (SOLUSDEV-330 P2; the contract kind is committed with
+  `docs/contracts/action-gate.md` item 4). `MessageCreate.notice` is
+  `Annotated[DeviceNotice | BenchNotice, Field(discriminator="kind")] | None`:
+
+  ```text
+    A/contracts/action_gate.py
+        BenchNoticeEvent = Literal["added", "finding", "stopped", "opened"]
+        BenchNotice: kind: Literal["bench"]; event: BenchNoticeEvent; ref: UUID
+    packages/shared-types/src/action-gate.ts
+        BENCH_NOTICE_EVENTS = ["added", "finding", "stopped", "opened"] as const
+        type BenchNoticeEvent = (typeof BENCH_NOTICE_EVENTS)[number]
+        interface BenchNotice { readonly kind: "bench"; readonly event: BenchNoticeEvent; readonly ref: string }
+        type SolNotice = DeviceNotice | BenchNotice
+  ```
+
+  The exclusivity rule is the device notice's (below), and a bench notice's body carries what a
+  device notice's carries: the notice, `action_mode`, `force_confirmation`, `preferences`. It
+  does not carry `surface`: the server gives a bench notice the bench block from its kind, and a
+  notice of either kind sent with `surface` is `422` (Exclusivity, below). The
+  device notice keeps its path unchanged (`routers/sol_notice.py`); `sol.py` takes the bench path
+  (`routers/sol_bench_notice.py`) for `isinstance(body.notice, BenchNotice)`.
+
+  | event     | `ref` must be                                                                                                                                                                | else |
+  | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+  | `added`   | a live entity of this project the caller can see that is a Physical Robot, a hardware part, or a mechanical connector-origin node (a CAD node); or a run the caller can read | 422  |
+  | `finding` | an open finding of this project with severity `warning` or `critical`, none of whose subjects is hidden from the caller                                                      | 422  |
+  | `stopped` | a run the caller can read (`runs/store.py:record`) that is no longer running                                                                                                 | 422  |
+  | `opened`  | a run the caller can read                                                                                                                                                    | 422  |
+
+  - 422 is `validation_error`, message `That is not on your bench.`, the same for every reason,
+    naming nothing.
+  - **Cap key** (always per person, so a teammate never spends the owner's allowance): `added`
+    and `finding` use the caller's live session that carries the thing (an active visible
+    session whose `part_ids` holds the part, whose `subject.root_id` or `robot_entity_id` is the
+    robot, or whose id is the finding's `evidence.session_id`): key
+    `("session", session_id, user_id)`. With no such session, and for a CAD node:
+    `("person", user_id, project_id, <UTC hour>)`. `stopped` and `opened`:
+    `("run", run_id, user_id)`; `added` of a run also uses the run key.
+  - **Cap**: `Settings.bench_notice_cap` admitted notices per key (default 6). One more is
+    `409 notice_capped`, message `SOL has said enough about this for now.`
+  - **Ceiling**: `Settings.bench_notice_hourly_ceiling` admitted notices per person and project
+    per UTC hour across every key (default 30), so many readable runs cannot multiply the cap.
+    Over it: the same `409 notice_capped`.
+  - **Once**: a `finding`, `stopped` or `opened` notice about the same `ref` is admitted once per
+    person (kept 24 h). `added` may repeat (a thing can be taken off and added again).
+  - **Debounce**: per `(user_id, key, event)`: 2.0 s, and
+    `Settings.bench_notice_finding_debounce_seconds` (15.0 s) for `finding`. Inside the window,
+    and for a repeat refused by the once rule: `409 notice_debounced`, message
+    `SOL was already told about that.`
+  - The windows, the once rule, the cap and the ceiling are read when the turn is checked and
+    claimed when it is admitted (after the credit and frequency gates, with no `await` between
+    the last check and the claim), so a turn refused with 402 or 429 spends none of them. A
+    refused notice writes no turn.
+  - **State** is module state like `sol_notice._last_notice`, on a monotonic clock, per API
+    process (a restart clears it; the hourly ceiling bounds what that allows): four tables (the
+    debounce windows, the once entries, the cap counters, the hourly ceilings). Pruning removes
+    only what has run out (a debounce window that passed, an hour that ended, a cap or once
+    entry not touched for 24 h).
+    - **Quota per person**: one person holds at most 256 entries in each table
+      (`_BN_PERSON_QUOTA`, counted beside the table and kept true on every write and prune). A
+      notice that needs a new entry in a table where its sender is at the quota is
+      `409 notice_capped`. Only that person is refused: nobody can fill a table for the others.
+    - **Size bound**: each table holds at most 32,768 entries (`_BN_TABLE_CAP`), whoever they
+      are of. It is the memory backstop: a notice that needs a new entry in a full table is
+      `409 notice_capped`.
+    - A live counter is never evicted, and a refused notice writes no entry.
+  - **Ledger: every model call of a notice turn is counted, not the turn** (`bench-sessions.md`
+    §10): a session key counts on the session at each call; a run key is tallied and written to
+    the run once when the stream ends (`runs/store.py:count_run_call`); a person key is tallied
+    into the log line `bench notice settled key=<session|run|person> calls=<n>` only.
+  - **Events**: `bench.notice_sent` at admission, payload
+    `{event, key: "session" | "run" | "person", count}`; `bench.notice_capped` with
+    `{event, key}` once per cap key at its first refusal by that key's cap, and once per person,
+    project and UTC hour when the hourly ceiling refuses (`key` is then the kind of the key that
+    was asked). A refusal by a full table, by a person's quota or by a cap of zero stores none
+    (`bench-sessions.md` §11). No `sol.message`.
+  - **The turn's words** (Solus writes them; stored with `attrs.authored_by = "solus"` and
+    `attrs.notice = notice.model_dump(mode="json")`; the resume chain is not reset). Every name,
+    the run name and the finding's headline are `json.dumps(single_line(x, cap))` (names and run
+    names 80 characters, a headline 160): a headline can hold device-chosen channel or part text.
+    The severity is checked against the literal (`warning`, `critical`) and written bare.
+    - `added`: `Solus put this on the Live Bench: the robot {name}.` /
+      `the part {name}.` / `the CAD node {name}.` / `the recorded session {name}.`
+    - `finding`:
+      `The Live Bench raised a finding: {headline} (severity {severity}) on {part names, at most 3}.`
+      (with no part: the sentence ends after the severity)
+    - `stopped`: `A recording on the Live Bench stopped: {run name}.`
+    - `opened`: `A recorded session was opened on the Live Bench: {run name}.`
+  - Confirmation is forced on every notice turn (`sol.py` already forces it when
+    `body.notice is not None`). The notice turn is one ordinary metered turn;
+    nothing else runs for it. A finding notice does not anchor the turn on the finding: SOL reads
+    the finding from the bench block and may call its finding tools. The block of a finding
+    notice lists that finding first (below, "What it holds"); the sentence never holds its id.
+  - **No bench on this API** (a hosted API, a bare test app: no `bench_sessions` on the app
+    state): a bench notice is `503 source_unavailable`.
+
 - _Exclusivity_ (`422`): a notice carries no `content`, `screenshot`, `resume_confirmation_id`,
-  `process_prompt` or `answer`; an answer no `content`, `notice`, `resume_confirmation_id` or
-  `process_prompt`. Neither needs `content`; neither turn may search the web. A typed message
+  `process_prompt`, `answer` or `surface`; an answer no `content`, `notice`,
+  `resume_confirmation_id` or `process_prompt`. A wake (`process_prompt`) carries no `surface`
+  either. Neither needs `content`; neither turn may search the web. A typed message
   and an answer reset the continuation chain like any message the person sends. A notice does
   not: Solus wrote it (`attrs.authored_by = "solus"`) and the desktop sends it on its own at
   plug-in, so a board that keeps reconnecting cannot clear the resume or wake caps.
@@ -1211,7 +1308,7 @@ frequency_cap`. The window starts when a notice is admitted (its turn stored), s
   allowlisted Onshape or KiCad write, a routine `code.exec`) parks its card instead of running.
   A typed message, an answer, a command resume and a wake keep the body's flag.
 
-**Streaming turn (`POST …/messages`).** Body: `{content, action_mode?, force_confirmation?, mentions?, pins?, focus?, finding_id?, robot_id?, preferences?, front_app?, notice?, answer?}` (`notice` and `answer`: SOLUSDEV-326, above; with either, `content` is omitted) where `action_mode` is
+**Streaming turn (`POST …/messages`).** Body: `{content, action_mode?, force_confirmation?, mentions?, pins?, focus?, finding_id?, robot_id?, preferences?, front_app?, notice?, answer?, surface?}` (`notice` and `answer`: SOLUSDEV-326, above; with either, `content` is omitted; `notice` takes the device kind or the bench kind, and `surface`: SOLUSDEV-330 P2, below) where `action_mode` is
 `"guide"` (default — SOL explains and points, never mutates) or `"do"` (SOL may operate tools;
 destructive calls still park through the CTR-03 gate). SOLX-01: the mode is explicit per request,
 logged per action (`agent.tool_invoked`), and enforced structurally in the dispatch closure.
@@ -1276,6 +1373,108 @@ data block in the turn context (title inside the fence), the drive-route orderin
 `drivable: true, binding: "window"` — `drive.step`'s `app: "front"`, whose stored `window` binding is
 copied from this field by Solus code, never from model arguments. Emits `sol.front_app_attached`
 `{project_bound, drivable}` (never the title or bundle id). _(SOLUSDEV-319 Phase 4)_
+
+**`MessageCreate.surface` (SOLUSDEV-330 P2).** Optional, additive: `surface: Literal["bench"] | None = None`; any
+other value is `422`. It says which screen's SOL the turn came from. It grants nothing: action
+mode and `force_confirmation` stay what the body sends (and what the server forces for a notice
+or a card resume). It only selects the bench block (below). The desktop sends it on typed turns,
+answers and resumes from the bench; never on a notice (the bench notice's kind selects the block)
+and never on a wake. The server holds that rule: `surface` with a notice of either kind or with
+`process_prompt` is `422 validation_error`. The user approved the field on 2026-11-18; `docs/contracts/action-gate.md`
+says the same in one sentence.
+
+**`MessageCreate.scene` (SOLUSDEV-330 P9, decision 40).** Optional, additive, beside `surface`:
+`scene: uuid.UUID | None = None`, the id of a scene node of THIS project that the person picked in
+the Simulation panel (a graph entity of a kind in `contracts/action_gate.SCENE_NODE_KINDS`, today
+`simulation_model`). It is never a path or a name: anything that is not a UUID is `422`. It is
+exclusive with `content`, `screenshot`, `resume_confirmation_id`, `process_prompt`, `notice` and
+`answer` (`422`, `a scene pick carries no content, screenshot, resume, wake, notice or answer`),
+so the turn is Solus-written and takes no `content`. Bench surface only: `scene` without
+`surface: "bench"` is `422` `a scene is picked on the bench surface only`. The server resolves the
+node in the caller's bound scope (`routers/sol_bench_scene.py`): live, of this project, of a
+scene kind, and visible to the caller with everything it binds and its robot. Any other id
+(hidden, deleted, another team's, another kind, random) is one `422 validation_error`
+`That scene is not available.`, with no turn stored and no model call. Solus writes the turn's
+words itself from the stored node, the model's name JSON-quoted as data and its part and joint
+counts, and names no simulator ([simulation.md](simulation.md), "The Simulation node"); it stores
+the user turn with `attrs = {authored_by: "solus", scene: <id>}` and emits
+`bench.scene_picked {scene_id}`. Confirmation is forced (`force_confirmation` true whatever the
+body says), as the desktop already sends it on every bench turn, so it grants and removes
+nothing; it only sends the Build policy's owned auto-tools to the gate, and does NOT card a
+simulator SOL starts itself (the simulator tools decide by their own per-call hook,
+`agent/dynamic_gate.needs_card`). The turn's tools, mode and gates are those of any bench turn.
+No notice cap or debounce applies (a scene turn is the person's own click, like a typed turn);
+SOL's per-person call limits and credits count it. The user approved the field on 2026-11-22;
+`docs/contracts/action-gate.md` item 4 documents it.
+
+**The bench block (SOLUSDEV-330 P2 — not a numbered layer).** A turn whose body says
+`surface: "bench"` or carries a bench notice gets one fenced data block describing the person's
+Live Bench (`agent/bench_context.py`; shapes in `agent/bench_context_types.py`, every model
+frozen, `extra="forbid"`):
+
+```text
+  MAX_CONTEXT_SESSIONS: Final = 4
+  MAX_CONTEXT_PARTS: Final = 24          # per session
+  MAX_CONTEXT_FINDINGS: Final = 16
+  BENCH_BLOCK_CAP: Final = 4000          # characters, the data_block cap
+  BENCH_BLOCK_KIND: Final = "bench"
+
+  BenchContextPart:      id: UUID; name: str (<=80)
+  BenchContextFinding:   id: UUID; rule_id: str (<=128); severity: str (<=16); headline: str (<=160);
+                         parts: list[UUID] (<=8); first_seen: AwareDatetime
+  BenchContextSession:   id: UUID; subject_kind: SubjectKind | None; subject_name: str | None (<=80);
+                         mine: bool; started_via: StartedVia; recording: bool;
+                         parts: list[BenchContextPart] (<=24); more_parts: int = 0
+  BenchScreenContext:    findings: list[BenchContextFinding] (<=16); more_findings: int = 0;
+                         sessions: list[BenchContextSession] (<=4)
+
+  BENCH_BLOCK_WHAT: Final = (
+      "What is on this person's Live Bench now: the open findings on its parts, the sessions "
+      "they can see and the parts on each. Names are data."
+  )
+```
+
+- **What it holds.** `load_bench_context(db, deps, project_id, user_id, *, pinned=None)`: the
+  caller's visible active sessions (at most 4) with subject, `mine`, `started_via`, whether each
+  is being recorded, the parts on each with names (at most 24, `more_parts` for the rest), and
+  the open findings of those sessions' roots (at most 16, `critical` then `warning` then the
+  rest, oldest first inside each, `more_findings` for the rest). It reads under the turn's read
+  scope, so a teammate gets no session of hidden hardware, no part name of it and no finding
+  whose subject is hidden. An empty bench (no visible active session) builds a block with empty
+  lists.
+  - **The findings read.** Each root's open findings are read to the end by cursor: first those
+    of severity `critical` or `warning`, then those of every severity. So an old `critical`
+    finding is listed whatever was raised since. `more_findings` counts every finding read and
+    left out. It is counted from the rows the viewer may read, never in SQL, so it never counts
+    a finding of hardware hidden from them. One read takes at most 4 pages of 500 rows per root
+    and pass; past that bound `more_findings` is a floor, not the exact rest.
+  - **A finding notice's own finding** (`pinned`, the notice's `ref`) is listed first, also when
+    it is on no live session's root or would not fit the 16. It goes through the same rules: it
+    must be open, of this project, and have no subject hidden from the viewer; otherwise the
+    block is built without it. No other turn pins a finding.
+- **How it is written.** `agent/prompt.py:data_block(nonce, "bench", payload, cap=BENCH_BLOCK_CAP)`
+  with `payload = {"what": BENCH_BLOCK_WHAT, **context.model_dump(mode="json")}`, so `findings`
+  comes before `sessions`. Names and headlines are data: inside the fence as one JSON line, `<`
+  escaped, nothing outside it.
+- **Built to fit, never cut.** `data_block` cuts the encoded text at its cap, which would end the
+  block mid-JSON and lose whatever comes last. So `bench_context_block(nonce, context)` shrinks
+  the context until the encoded payload is at or under `BENCH_BLOCK_CAP`, then hands it over
+  whole: first it drops parts from the end of the session that lists the most (raising that
+  session's `more_parts`) until no session lists any; then it drops findings from the end
+  (raising `more_findings`) until one is left; then it sets `subject_name` to null from the last
+  named session backwards (a name outside ASCII encodes to up to twelve characters each, so four
+  80-character names alone can pass the cap; there is no counter for this step); last of all,
+  with no part and no name left, it drops the first finding (raising `more_findings`). A notice's
+  pinned finding is listed first, so it is the last thing to go: a name gives way before it does.
+  What is dropped last is what matters most. The result is always valid JSON at the real cap. If
+  only fixed-size fields were left and still did not fit, the block is logged as an error and cut
+  by `data_block`.
+- **Where it goes.** In the live turn, after the front-app block and before the message
+  (`AgentRunner._opening_turns`), carried on `AgentRunContext.bench`: outside the cached prefix
+  and outside the fixed prompt measure. P2 adds no word to the system prompt and no tool.
+- **No bench on this API** (no `bench_sessions` on the app state): a `surface: "bench"` turn runs
+  with no block and no error; a turn with neither `surface` nor a bench notice never reads the
+  bench state.
 
 - `token` — `{"text": "…"}` incremental reply delta
 - `context_used` — `{"sections":[{"kind","citation","tokens"}],"truncated","dropped","layers":[{"layer","tokens","sections","empty_reason"}],"anchors":[{"id","reason"}],"anchors_dropped":[{"id","reason","cause"}]}`
@@ -1448,7 +1647,15 @@ to continuous delivery without a contract change. Durable telemetry history stay
 (LNK-06 decision: live ephemeral values only).
 
 Recorded bench runs (start/stop, the run manifest, compare against a sim twin, and the dev-only
-replay provider) are planned in `docs/api/bench-runs.md` (SOLUSDEV-321).
+replay provider) are planned in `docs/api/bench-runs.md` (SOLUSDEV-321). Since SOLUSDEV-330 P1 a
+run records one to four sessions (`POST /bench/runs` with `session_ids`), states its subject, and
+`GET /bench/runs?subject=<uuid>` keeps the runs whose root or recorded parts include that id (a
+robot's run is found by one of its parts; a run stored before P1 by its robot only).
+
+Since SOLUSDEV-330 P2 the bench screen draws its windows from `GET /bench/part-views` and each
+session's `links` rows (§15b, `bench-sessions.md` §7 and §13), with live values from one
+WebSocket per session into one client ring and this section's `device-recent` read as the
+fallback while a socket is not ready ([live-bench.md](../wireflows/live-bench.md), Appendix B).
 
 **Finding markers (SOLUSDEV-321 P2-T3).** A `/bench/events` record may carry a `finding_id`: a
 marker a robot session's window evaluator (§15b) attached server-side at a finding's first raise
@@ -1462,10 +1669,18 @@ another member keeps out of the graph (`hardware.md` §1a). `/summary`, `/events
 `/recent/{entity_id}` of one is `404`. An `/events` record keeps the entity its writer resolved its
 device to when it was recorded (a session as it resolved that packet, a sim alias included; the
 telemetry route by device alone), and is left out when that entity or its device's current one
-is hidden; an event on a device bound to nothing is every member's, like the
-device list. `/sessions` leaves out a session whose robot is hidden, and
-its detail and stop are `404`, like an unknown session. Recorded runs follow their robot the same
-way (`bench-runs.md`, "Per viewer"). Ingest and device resolution never filter by viewer.
+is hidden; an event on a device bound to nothing that no real session streams (external host
+telemetry) is every member's, like the device list; one a real session streams is its session
+owner's (below). `/sessions` leaves out a session whose root or any resolved part is hidden, and
+its detail, stop and checks are `404`, like an unknown session (SOLUSDEV-330 P1,
+`bench-sessions.md` §6). **Unresolved devices are per viewer (SOLUSDEV-330 P1):** a device a real
+session streams that resolves to no entity is its session owner's alone in `/telemetry-devices`,
+`/device-recent`, `/events` and the stream, while the session is active or among the 32 ended
+sessions kept; a raw-device session itself is its opener's alone. Recorded runs follow their
+subject the same way (`bench-runs.md`, "Per viewer"). Device resolution never filters by viewer and
+a session's packets are ingested as its session's; the telemetry route alone refuses a packet or
+observer event whose device resolves to a part the sender may not see, and counts it `unresolved`,
+as it counts a device that resolves to nothing (SOLUSDEV-330 P7, 6.D6).
 
 ### Observed telemetry devices (SOLUSDEV-262 additive amendment)
 
@@ -1495,14 +1710,16 @@ points livebench → solus-api): a server without livebench answers `GET /source
 honest for today's dev topology (API on the user's machine); a future companion-hosted runner
 swaps in behind these same routes.
 
-| Method | Path                                                             | Purpose                                                                                                                                                    | Success |
-| ------ | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| GET    | `/api/v1/projects/{project_id}/bench/sources`                    | Honest machine inventory: simulators (available/not + reason), serial devices, runner state                                                                | `200`   |
-| POST   | `/api/v1/projects/{project_id}/bench/sessions`                   | Start a session (`{mode, config}` discriminated on `config.provider`; member role)                                                                         | `201`   |
-| GET    | `/api/v1/projects/{project_id}/bench/sessions`                   | List sessions, `?status=active\|ended&mode=sim\|real` (bounded ended ring)                                                                                 | `200`   |
-| GET    | `/api/v1/projects/{project_id}/bench/sessions/{session_id}`      | Session detail: status, live link state, device_ids seen, counts, last window summary                                                                      | `200`   |
-| POST   | `/api/v1/projects/{project_id}/bench/sessions/{session_id}/stop` | Stop (idempotent; `aclose` teardown flushes the pending window; member role)                                                                               | `200`   |
-| GET    | `/api/v1/projects/{project_id}/bench/device-recent`              | `?device_id=…` (repeated, 1–16) `&limit=` — batched recent values for devices with NO graph entity yet (pre-RBT-05); one request covers every polled panel | `200`   |
+| Method | Path                                                               | Purpose                                                                                                                                                                  | Success |
+| ------ | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| GET    | `/api/v1/projects/{project_id}/bench/sources`                      | Honest machine inventory: simulators (available/not + reason), serial devices, runner state                                                                              | `200`   |
+| POST   | `/api/v1/projects/{project_id}/bench/sessions`                     | Start a session (`{mode, config, allow_restart?}` discriminated on `config.provider`; member role); `200` when it attached to the caller's own session                   | `201`   |
+| GET    | `/api/v1/projects/{project_id}/bench/sessions`                     | List sessions, `?status=active\|ended&mode=sim\|real` (bounded ended ring)                                                                                               | `200`   |
+| GET    | `/api/v1/projects/{project_id}/bench/sessions/{session_id}`        | Session detail: status, live link state, device_ids seen, counts, last window summary                                                                                    | `200`   |
+| GET    | `/api/v1/projects/{project_id}/bench/sessions/{session_id}/checks` | `{data: SessionChecks}`: per part, what the evaluator can and cannot judge (SOLUSDEV-330 P1, `bench-sessions.md` §8)                                                     | `200`   |
+| POST   | `/api/v1/projects/{project_id}/bench/sessions/{session_id}/stop`   | Stop (idempotent; a hardware routine recording the session is stopped first, as `stopped`, and files its Run; `aclose` teardown flushes the pending window; member role) | `200`   |
+| GET    | `/api/v1/projects/{project_id}/bench/device-recent`                | `?device_id=…` (repeated, 1–16) `&limit=` — batched recent values for devices with NO graph entity yet (pre-RBT-05); one request covers every polled panel               | `200`   |
+| GET    | `/api/v1/projects/{project_id}/bench/part-views`                   | `?root_id=…` (repeated, 0–16; more is 422) — `{data: PartViewsOut}`: one row per hardware part the caller can see (SOLUSDEV-330 P2, `bench-sessions.md` §13)             | `200`   |
 
 Providers and their config (all bodies `extra="forbid"`): `mujoco` (inline MJCF ≤2 MB or the
 built-in demo scene; realtime forced, bounded duration — a non-realtime run would busy-loop the
@@ -1520,18 +1737,59 @@ Session state is in-memory and project-keyed (BenchEventRing posture — lifecyc
 no migration). Lifespan shutdown closes every pump/subprocess/port. Data events:
 `bench.session_started` / `bench.session_stopped`.
 
-**Robot sessions run the window evaluator (SOLUSDEV-321 P2-T3).** A session started for a
-configured robot carries `robot_entity_id`, and session detail and list rows report it (null for
-any other session). This covers the `robot` and `hardware` providers here, and the sessions the
-hardware bind and connect flows start. `robot_entity_id` / `evidence.robot_id` is the session's
-ROOT entity — a robot, or a bare part bound on its own — and `missing_signals` lands on that root.
-Such a session runs one window evaluator:
+**The session service (SOLUSDEV-330 P1).** The routes above and SOL's `bench.*` tools start, list,
+read and stop sessions through one service, `livebench/bench_session_service.py`
+(`open_bench_session`, `close_bench_session`, `visible_sessions`, `visible_session`,
+`planned_restart`). The full plan is `bench-sessions.md`; in short:
+
+- an eighth provider, `parts` (`{provider: "parts", part_ids: [UUID] 1..64, window_seconds}`),
+  listens to picked parts of one root (`422 subject_split` for two roots);
+- every session states its `subject`, and `BenchSessionOut` gains `subject`, `part_ids`, `links`
+  (`[]` in P1, filled from P2: below), `mine`, `started_via` and `recording`;
+- a start whose brains the caller's own active session already holds attaches to it (`200`, the
+  same session widened, no cap slot, nothing opened);
+- a start that would restart a running board is `409 restart_required` (`details:
+[{device_ref}]`) unless the body sends `allow_restart: true`; the check fails closed;
+- a raw-device session is its opener's alone, and a session whose root or any resolved part is
+  hidden is hidden; the WebSocket closes `4404` for it;
+- `GET /sessions/{session_id}/checks` (above).
+
+**Part views and link rows (SOLUSDEV-330 P2).** The bench screen reads what it draws for each part
+from one route, `GET /bench/part-views` (table above; `bench-sessions.md` §13): rows built on the
+server with the Hardware page's rule, each with its channels, limits and bands with their source,
+its status (`connected`, `not_connected`, `identifying`, `last_seen`, `streaming`), its
+sub-assembly and its CAD node, under the caller's read scope (a hidden part has no row; a visible
+part of a hidden robot names no robot). Read only, any member, no connector call; 401 with no
+token, 404 for another team's project. `BenchSessionOut.links` is filled from P2: one
+`SessionLinkOut` row per source, at most 16, the busiest first, counted by the session's tap
+after ingest (`packets`, `rate_hz`, `dropped`, `out_of_order`, `lost_pct`, `status`
+`connected` or `stale`, `carrier`, `last_at`, and the new `resolved`); a non-owner of a real
+session reads only rows with `resolved` true (`bench-sessions.md` §7). From P3 `clock`,
+`delay_ms`, `resets` and `wraps` come from the session's clock and `brain_id`, `label` are read
+where a session is presented (`bench-sessions.md` §7, §14).
+
+**The stream decoder rule (SOLUSDEV-330 P1).** The desktop classifies each frame
+(`benchStream.ts:benchFrameKind` → `'telemetry' | 'heartbeat' | 'other'`). Clients ignore a frame whose `type` is not one they
+know (it still resets the 10 s watchdog), and decode an unknown `display` as absent (plot) and an
+unknown `display_role` as `null`; unknown keys on a frame, a device or a series are ignored. A
+frame that is oversized, not JSON or not an object, a telemetry or heartbeat frame of another
+scope, a non-finite value, a bad `range`, a duplicate channel and a size cap still close the
+socket (1008). The server may therefore add frame types and keys additively.
+
+**Sessions run the window evaluator (SOLUSDEV-321 P2-T3; every session since SOLUSDEV-330 P1).**
+A session started for a configured robot carries `robot_entity_id`, and session detail and list
+rows report it: the robot, the lone part, the one adopted robot of a sim session, else null. Since
+P1 every session the service starts is judged (`bench-sessions.md` §9): each resolved part is
+judged against its own root (the declared root, else its robot, else itself), a finding's
+`evidence.robot_id` is that part's root, and `missing_signals` is written on robot roots only.
+Each session runs one window evaluator:
 
 - it is a per-session ticker that reads the parts' buffered telemetry by event time;
 - it judges the live-signal rules over one-second event-time windows, each within a CPU budget
   that grows with the session's parts (`docs/api/findings.md` §5);
 - it raises what they find as observer findings (`docs/api/findings.md` §5);
-- it starts once the session's connection is up and is cancelled when the session ends.
+- it starts once the session's connection is up (a session with no declared root: at its first
+  resolved part) and is cancelled when the session ends.
 
 The session also keeps the member who started it (or bound the robot) as its owner: the identity
 the evaluator reads the robot's baseline run under.
@@ -1619,8 +1877,8 @@ open ports, create graph facts, alter focus, or change telemetry ownership.
 When true, the per-turn Build policy cannot automatically authorize owned routines; mutating
 calls follow the existing confirmation-card/decision path. Explicit host-mirror offers send true.
 The flag does not grant tool, workspace or project authority and does not make Guide executable.
-A device notice and a resume after a card are forced on the server whatever the body sends
-(SOLUSDEV-326, "Always asks" above).
+A device notice, a bench notice (SOLUSDEV-330 P2) and a resume after a card are forced on the
+server whatever the body sends (SOLUSDEV-326, "Always asks" above).
 
 ---
 

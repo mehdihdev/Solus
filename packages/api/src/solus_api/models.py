@@ -788,6 +788,76 @@ class CadPurgeRequest(UuidPkMixin, Base):
     )
 
 
+def _twin_time(*, moves: bool) -> Mapped[datetime]:
+    """A not-null time with a `now()` server default; `moves` also refreshes it on update."""
+    return mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow if moves else None,
+        server_default=text("now()"),
+    )
+
+
+class CadTwinMesh(UuidPkMixin, Base):
+    """One Live Bench twin mesh per CAD element at one export revision (SOLUSDEV-330 P8, spec
+    1.7; migration a33000080001). Its bytes are a retained artifact (`bench.twin_mesh`). It goes
+    with its project and its source; revocation never touches it (ADR-038 amendment, P8)."""
+
+    __tablename__ = "cad_twin_meshes"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "source_id", "document_key", "element_key", "export_revision",
+            "export_fingerprint", name="uq_cad_twin_meshes_export",
+        ),
+        Index("ix_cad_twin_meshes_team_status", "team_id", "status"),
+    )  # fmt: skip
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"))
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sources.id", ondelete="CASCADE"), index=True
+    )
+    document_key: Mapped[str] = mapped_column(String(64))
+    element_key: Mapped[str] = mapped_column(String(64))
+    export_revision: Mapped[str] = mapped_column(String(64))
+    export_fingerprint: Mapped[str] = mapped_column(String(128))
+    keys: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)  # [{key, triangles}], sorted
+    status: Mapped[str] = mapped_column(String(16))  # twin_types.MeshStatus
+    reason: Mapped[str | None] = mapped_column(String(32), default=None)  # when "refused"
+    artifact_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("artifacts.id", ondelete="SET NULL"), default=None
+    )
+    triangles: Mapped[int | None] = mapped_column(Integer, default=None)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
+    created_at: Mapped[datetime] = _twin_time(moves=False)
+    updated_at: Mapped[datetime] = _twin_time(moves=True)
+
+
+class BenchRunTwinPin(Base):
+    """A bench run's pinned twin: `TwinOut` JSON with `pinned` True, at most PIN_MAX_BYTES
+    (SOLUSDEV-330 P8, spec 1.7 and 1.14). Keyed by the run entity; goes with it and the project."""
+
+    __tablename__ = "bench_run_twin_pins"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("graph_entity.id", ondelete="CASCADE"), primary_key=True
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"))
+    pinned_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
+    pin: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    puts: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    updated_at: Mapped[datetime] = _twin_time(moves=True)
+
+
 class StripeCancelRequest(UuidPkMixin, Base):
     """A durable "cancel this Stripe customer's subscription" obligation, written in the
     SAME transaction as the account deletion that creates the duty (SOLUSDEV-313).
@@ -1236,7 +1306,7 @@ def artifact_is_accessible(
 
 # ------------------------------------------------------------------ .solus
 class SolusSection(enum.StrEnum):
-    """The seven sections of a project's `.solus` (SOLUSDEV-240, widened by SOLUSDEV-320;
+    """The eight sections of a project's `.solus` (SOLUSDEV-240, widened by SOLUSDEV-320, 330;
     docs/api/solus.md §1). Each entry may carry a `subsection`; the vocabulary per section
     lives in `services/solus_graph.SECTION_TREE`."""
 
@@ -1247,6 +1317,7 @@ class SolusSection(enum.StrEnum):
     ENVIRONMENT = "environment"
     MEMBERS = "members"
     HISTORY = "history"
+    TESTS = "tests"
 
 
 class SolusEntryKind(enum.StrEnum):
@@ -1646,6 +1717,83 @@ class Sync(UuidPkMixin, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )
+    # SOLUSDEV-330 P8 (a33000080002): null is a whole-source sync; `unchanged` reads `checked`.
+    unit_key: Mapped[str | None] = mapped_column(String(64), default=None)
+    unchanged: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+
+
+class SourceSyncUnit(UuidPkMixin, Base):
+    """One unit of a source (a document, or `""` the whole source): its sync policy and change
+    mark (SOLUSDEV-330 P8, spec 1.20, docs/schemas/sync-units.md; migration a33000080002).
+    Every read filters by `project_id` AND `team_id`; nothing is written into entity attrs."""
+
+    __tablename__ = "source_sync_units"
+    __table_args__ = (
+        UniqueConstraint("source_id", "unit_key", name="uq_source_sync_units_source_unit"),
+    )
+
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"))
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("sources.id", ondelete="CASCADE"), index=True
+    )
+    unit_key: Mapped[str] = mapped_column(String(64), default="", server_default=text("''"))
+    policy: Mapped[str | None] = mapped_column(
+        String(16), default=None
+    )  # SyncPolicy; null: default
+    changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    changed_via: Mapped[str | None] = mapped_column(String(16), default=None)  # NoticeVia
+    changed_verified: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true")
+    )
+    changed_token: Mapped[str | None] = mapped_column(String(128), default=None)
+    synced_token: Mapped[str | None] = mapped_column(String(128), default=None)
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    last_sync_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("syncs.id", ondelete="SET NULL"), default=None
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(  # who set the policy
+        ForeignKey("users.id", ondelete="SET NULL"), default=None
+    )
+    updated_at: Mapped[datetime] = _twin_time(moves=True)
+
+
+class NodeSyncReview(UuidPkMixin, Base):
+    """One person's staged sync of one unit, "Review changes" (SOLUSDEV-330 P8, spec 1.20 and
+    1.22; migration a33000080002). Read only by its `user_id`, filtered by `project_id` AND
+    `team_id`; `result` is purged at expiry or when the source is no longer connected."""
+
+    __tablename__ = "node_sync_reviews"
+    __table_args__ = (  # a33000080003: an index for every filter (A23 c)
+        Index(
+            "ix_node_sync_reviews_user_source_unit", "user_id", "source_id", "unit_key",
+            "created_at",
+        ),
+        Index("ix_node_sync_reviews_state_created", "state", "created_at"),
+        Index("ix_node_sync_reviews_source_id", "source_id"),
+        Index("ix_node_sync_reviews_entity_id", "entity_id"),
+        Index(
+            "ix_node_sync_reviews_kept_expires", "expires_at",
+            postgresql_where=text("result IS NOT NULL"),
+        ),
+    )  # fmt: skip
+
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"))
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"))
+    unit_key: Mapped[str] = mapped_column(String(64))
+    entity_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("graph_entity.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    state: Mapped[str] = mapped_column(String(16))  # ReviewState
+    reason: Mapped[str | None] = mapped_column(String(64), default=None)
+    base_sync_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, default=None)  # the stale check
+    base_cursor_digest: Mapped[str] = mapped_column(String(64))
+    calls: Mapped[int | None] = mapped_column(Integer, default=None)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)  # <= 16 MiB
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)  # <= 64 KiB
+    created_at: Mapped[datetime] = _twin_time(moves=False)
+    ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class PanelBinding(UuidPkMixin, TimestampMixin, Base):

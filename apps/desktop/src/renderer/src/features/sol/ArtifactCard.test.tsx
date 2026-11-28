@@ -72,8 +72,8 @@ describe('ArtifactCard', () => {
   it('files to the chosen section and shows the filed label; the row cannot file twice', async () => {
     const onFile = vi.fn(async () => {})
     const { rerender } = render(<ArtifactCard projectId="p1" artifact={SVG} onFile={onFile} />)
-    // Documentation is the default; the segmented control lists the seven sections.
-    expect(screen.getAllByRole('radio')).toHaveLength(7)
+    // Documentation is the default; the segmented control lists the eight sections.
+    expect(screen.getAllByRole('radio')).toHaveLength(8)
     expect(screen.getByRole('radio', { name: 'Documentation' })).toHaveAttribute(
       'aria-checked',
       'true'

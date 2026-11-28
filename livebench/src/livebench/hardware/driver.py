@@ -7,13 +7,20 @@ register map from the part definition. Adding a driver is a new module plus a re
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Protocol
+from collections.abc import Callable
+from typing import Any, ClassVar, Final, Literal, Protocol, get_args
 
 from pydantic import BaseModel
 from solus_api.hardware.config import HardwareConfig, ProtocolBinding, TransportKind
 
 from livebench.hardware.channel import TRANSPORT_ONLY_PARAM_KEYS, Channel
 from livebench.telemetry.stream_live import PacketSource
+
+#: Whose clock a driver's packets carry (SOLUSDEV-330 P3, decision 17): `host` stamps each packet
+#: when it is read, `device` carries the device's own time, `per_packet` decides line by line (a
+#: line with `ts_us` is the device's, one without is stamped on the host when it is read).
+DriverStamps = Literal["host", "device", "per_packet"]
+_DECLARED_STAMPS: Final[dict[str, DriverStamps]] = {name: name for name in get_args(DriverStamps)}
 
 
 class ProtocolDriver(Protocol):
@@ -24,6 +31,20 @@ class ProtocolDriver(Protocol):
     #: Python packages the driver needs on the host (SOLUSDEV-320); optional plugin
     #: metadata, read with `getattr` like `channel_roles`, never required of a plugin.
     requires_packages: ClassVar[tuple[str, ...]] = ()
+    #: Who stamps the driver's data; optional plugin metadata read with `getattr` like
+    #: `requires_packages` (undeclared reads `unknown`). It never decides whether a packet is
+    #: placed on a session's time axis; it says only who stamped it.
+    stamps: ClassVar[DriverStamps]
+    # SOLUSDEV-330 P12: two optional frame checks, read by the registry with
+    # `getattr` and never required of a plugin (an undeclared driver sends
+    # nothing behind a robot computer):
+    #   listen_frames(frame: bytes) -> bool
+    #       the frames a listen-only session behind a robot computer may send
+    #       (the driver's own read requests);
+    #   motion_frames(frame: bytes, motor_ids: frozenset[int]) -> bool
+    #       the frames a routine may add on such a session while it holds its
+    #       permit: one write to a motion register of one of the given motor
+    #       ids, never broadcast.
 
     def open(self, channel: Channel, params: BaseModel, config: HardwareConfig) -> PacketSource:
         """A packet source over an open channel. Called off-loop; may block briefly."""
@@ -61,6 +82,24 @@ class DriverRegistry:
         if not isinstance(declared, tuple) or any(not isinstance(p, str) for p in declared):
             return ()
         return declared
+
+    def listen_frames(self, driver_id: str) -> Callable[[bytes], bool] | None:
+        """A driver's listen-only frame check (KeyError: unknown driver);
+        undeclared -> None."""
+        check = getattr(self.get(driver_id), "listen_frames", None)
+        return check if callable(check) else None
+
+    def motion_frames(self, driver_id: str) -> Callable[[bytes, frozenset[int]], bool] | None:
+        """A driver's routine frame check (KeyError: unknown driver);
+        undeclared -> None."""
+        check = getattr(self.get(driver_id), "motion_frames", None)
+        return check if callable(check) else None
+
+    def stamps(self, driver_id: str) -> DriverStamps | Literal["unknown"]:
+        """Who stamps a driver's data (KeyError: unknown driver); undeclared or any other
+        value → `unknown`."""
+        declared = getattr(self.get(driver_id), "stamps", None)
+        return _DECLARED_STAMPS.get(declared, "unknown") if isinstance(declared, str) else "unknown"
 
     def validate_params(self, protocol: ProtocolBinding | None) -> BaseModel:
         """The driver's own model validates the config's parameters (unknown keys refused)."""

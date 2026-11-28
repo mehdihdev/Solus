@@ -58,9 +58,8 @@ async def _setup(
     )
     assert saved.status_code == 200, saved.text
     session_id = uuid.uuid4()
-    monkeypatch.setattr(
-        app.state.bench_sessions, "get", lambda p, s: _bench(session_id, status, ref)
-    )
+    # SOLUSDEV-330: each id is its own session (one running run records a session)
+    monkeypatch.setattr(app.state.bench_sessions, "get", lambda p, s: _bench(s, status, ref))
     return project, robot["id"], session_id
 
 
@@ -90,9 +89,12 @@ async def test_run_routes_answer_as_before(
         assert started.status_code == 201, started.text
         data = started.json()["data"]
         assert set(started.json()) == {"data"}
+        # SOLUSDEV-330: the recording service's answer adds the subject, the sessions, the
+        # record's flags and its recording mode to main's keys
         assert set(data) == {
             "id", "robot_id", "session_id", "name", "origin", "status", "started_at",
-            "ended_at", "packet_count", "drop_count", "artifact_id",
+            "ended_at", "packet_count", "drop_count", "artifact_id", "subject", "session_ids",
+            "recorded_count", "baseline", "pinned", "recording_mode",
         }  # fmt: skip
         assert (data["origin"], data["status"], data["ended_at"]) == ("live", "running", None)
         stopped = await client.post(url + "/" + data["id"] + "/stop", headers=alice_headers)
@@ -117,8 +119,9 @@ async def test_run_route_refusals_are_unchanged(
     url = f"/api/v1/projects/{project}/bench/runs"
     body = {"robot_id": robot, "session_id": str(session_id), "name": "R"}
     try:
-        for _ in range(4):
-            assert (await client.post(url, headers=alice_headers, json=body)).status_code == 201
+        for _ in range(4):  # SOLUSDEV-330: four sessions, each in its own run
+            each = {**body, "session_id": str(uuid.uuid4())}
+            assert (await client.post(url, headers=alice_headers, json=each)).status_code == 201
         full = await client.post(url, headers=alice_headers, json=body)
         assert full.status_code == 409
         assert full.json()["error"]["code"] == "run_limit"
@@ -166,6 +169,7 @@ async def _start(
     ids: Ids,
     routine: RoutineRecord | None = None,
     project: uuid.UUID | None = None,
+    session: uuid.UUID | None = None,
 ) -> Any:
     from solus_api.livebench.runs import service
 
@@ -175,7 +179,7 @@ async def _start(
             project_id=project or ids[0],
             user_id=ids[3],
             robot_id=ids[1],
-            session_id=ids[2],
+            session_id=session or ids[2],
             name="Routine: sweep shoulder_pan",
             bench_sessions=app.state.bench_sessions,
             captures=app.state.bench_runs,
@@ -298,8 +302,8 @@ async def test_service_start_refuses_what_the_route_refused(
 
     ids = await _ids(client, app, db, alice_headers, monkeypatch)
     try:
-        for _ in range(4):
-            await _start(app, db, ids)
+        for _ in range(4):  # SOLUSDEV-330: four sessions, each in its own run
+            await _start(app, db, ids, session=uuid.uuid4())
         with pytest.raises(APIError) as full:
             await _start(app, db, ids)
         assert (full.value.status_code, full.value.code) == (409, "run_limit")

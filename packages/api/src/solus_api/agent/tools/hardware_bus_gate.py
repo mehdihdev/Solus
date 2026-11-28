@@ -11,7 +11,7 @@ Who may write (ADR-043 clarification (a), Q3 = A): a device enumerated on THIS m
 machine the caller registered; unbound, it counts as the caller's, bound it must be hardware the
 caller can see that they onboarded or that records no onboarder. `BusCard` is `HostCard` without
 SSH: `plan` stamps `shown` at park, `rows`/`card` are pure functions of it, `invoke` runs only an
-approved card.
+approved card. An adapter behind a robot computer goes through `bus_route` (SOLUSDEV-330 P12).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import timedelta
 from typing import Any, ClassVar, Final
@@ -47,6 +47,7 @@ from solus_api.hardware.library import load_library
 from solus_api.hardware.sim_arm import device_words
 from solus_api.hardware.ssh_hosts import require_owner
 from solus_api.hardware.store import read_entity_config
+from solus_api.livebench.robot_link import bus_route
 from solus_api.models import ConversationTurn, GraphEntity, ToolConfirmation, TurnRole
 
 logger = logging.getLogger("solus.agent.tools.hardware_bus_gate")
@@ -64,7 +65,7 @@ _UNKNOWN_CONFIG: Final = "That config is not one of your authorized sources."
 _NO_BUS: Final = "Solus cannot write to this device's bus."
 _NO_INSPECTION: Final = "Inspect the device first: call hardware.inspect_device."
 _ROBOT_COMPUTER: Final = (
-    "Plug the adapter into this computer: writes over a robot computer are not built yet."
+    "That adapter is not connected to this computer or to a robot computer you connected."
 )
 _HELD_WORDS: Final = {
     "session": "Live Bench has this adapter open. Stop it there first.",
@@ -93,6 +94,7 @@ class BusTarget:
     source: str  # "config" | "library" | "answer" | "none"
     gate: str  # "owner" | "onboarder"
     device_label: str | None = None  # "Simulated arm" for the dev simulator, else None
+    route: dict[str, Any] | None = None  # behind a robot computer (bus_route), else None
 
     def stamp(self) -> dict[str, Any]:
         return asdict(self)
@@ -170,15 +172,32 @@ class _BusGate:
             user_id,
             local,
         )
+        self.routed: bus_route.RoutedDevice | None = None
+
+    async def routed_call[T](self, device_ref: str, step: Awaitable[T]) -> T:
+        try:
+            return await step
+        except bus_route.RouteRefusal as exc:
+            raise self.refuse(device_ref, str(exc), exc.code) from None
 
     def refuse(
         self, device_ref: str | None, message: str, code: ToolErrorCode = ToolErrorCode.INVALID_ARGS
     ) -> ToolException:
         return bus_refusal(self.project_id, self.user_id, device_ref, message, code)
 
+    async def route(self, device_ref: str) -> dict[str, Any] | None:
+        if self.routed is None:
+            return None
+        args = (self.session, self.project_id, self.user_id, self.local, self.routed)
+        return await self.routed_call(device_ref, bus_route.computer_route(*args))
+
     async def device(self, device_ref: str) -> dict[str, Any]:
         raw = await asyncio.to_thread(self.local.detect_devices)
         found = next((d for d in detected_devices_wire(raw) if d["device_ref"] == device_ref), None)
+        routed = bus_route.routed_device(self, device_ref, here=found is not None)
+        self.routed = await self.routed_call(device_ref, routed)
+        if self.routed is not None:
+            return self.routed.detected
         if found is None:
             raise self.refuse(device_ref, _ROBOT_COMPUTER, ToolErrorCode.UNAVAILABLE)
         return found
@@ -194,6 +213,8 @@ class _BusGate:
         self, device_ref: str
     ) -> tuple[GraphEntity, tuple[BusMotor, ...] | None, str | None, dict[str, Any]] | None:
         """The subject that binds the device, its mapped motors and its driver; None if unbound."""
+        if self.routed is not None:  # behind a robot computer: the stricter who-rule first
+            await self.routed_call(device_ref, bus_route.routed_rule(self, self.routed))
         found = (await binding_subjects(self.session, self.project_id, [device_ref])).get(
             device_ref
         )
@@ -399,6 +420,7 @@ async def bus_target(
     detected = await gate.device(device_ref)
     await gate.owner(device_ref)
     held = await gate.bound(device_ref)
+    route = await gate.route(device_ref)
     mapped: tuple[BusMotor, ...] | None = None
     subject: dict[str, str] | None = None
     driver_id: str | None = None
@@ -435,6 +457,7 @@ async def bus_target(
         source=source,
         gate="onboarder" if held is not None else "owner",
         device_label=device_words(device_ref),
+        route=route,
     )
 
 
@@ -527,7 +550,7 @@ class BusCard(_HardwareCard):
 
     async def preview(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         try:
-            rows = self.rows(args)
+            rows = [*self.rows(args), *bus_route.route_rows(args.get("shown") or {})]
         except ToolException as exc:
             raise PreviewRefusal(f"{exc} Nothing was applied.") from None
         if len(rows) > MAX_ROWS or not _complete_preview(rows):

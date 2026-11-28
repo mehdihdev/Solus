@@ -13,7 +13,7 @@ never carries a value.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from types import MappingProxyType
 from typing import Final
 
@@ -57,6 +57,9 @@ _COLLISION_READS: Final = 3
 _REPLY_LEN: Final = 8  # a Present_Position status reply: 6 overhead + 2 params
 _CALIBRATION_ONLY: Final = frozenset({"homing_offset", "min_limit", "max_limit"})
 _STEPS: Final = ("unlock", "write", "read back", "lock")
+_LINK_LOST: Final = "The adapter stopped answering during the write: it may have landed."
+_LEFT_UNLOCKED: Final = " The motor's memory may be left unlocked; power-cycle it."
+_CALIBRATION_FIELDS: Final = ("homing_offset", "min_limit", "max_limit")
 
 _REGISTER: Final = {
     "model": "Model_Number",
@@ -192,6 +195,9 @@ class FeetechBusOps:
     # ── checked writes ───────────────────────────────────────────────────────────
 
     def write(self, servo_id: int, field: str, value: int) -> WriteResult:
+        return self._link_guarded((field,), lambda: self._checked_write(servo_id, field, value))
+
+    def _checked_write(self, servo_id: int, field: str, value: int) -> WriteResult:
         rule = self._allowed_rule(servo_id, field, value)
         self._require_model(servo_id, rule)
         self._require_precondition(servo_id, rule)
@@ -203,6 +209,18 @@ class FeetechBusOps:
         if rule.area == "ram":
             return self._write_ram(servo_id, field, value, before)
         return self._write_eeprom(servo_id, field, value, before)
+
+    def _link_guarded(self, fields: tuple[str, ...], op: Callable[[], WriteResult]) -> WriteResult:
+        """`op` with the link-failure answer (spec 1.5); nothing is retried."""
+        self._sent, self._relocked = "", False
+        try:
+            return op()
+        except OSError as exc:
+            if not self._sent:  # before the first change frame
+                raise BusRefused("not_here", "The adapter stopped answering.") from exc
+            unlocked = self._sent == "eeprom" and not self._relocked
+            words = _LINK_LOST + _LEFT_UNLOCKED if unlocked else _LINK_LOST
+            raise BusUncertain(words, (*fields, "lock") if unlocked else fields) from exc
 
     @staticmethod
     def _allowed_rule(servo_id: int, field: str, value: int) -> FieldRule:
@@ -242,8 +260,12 @@ class FeetechBusOps:
             raise BusRefused("collision", "Several motors answer at this ID.")
 
     def _unlock(self, servo_id: int) -> None:
+        self._sent = "eeprom"  # the first change frame: marked before it is sent
         self._bus.write_register(servo_id, "Lock", 0)
-        if self._bus.read_register(servo_id, "Lock") != 0:
+        lock = self._bus.read_register(servo_id, "Lock")
+        if lock is None:  # unknown, not refused: the unlock may have landed (the uncertain answer)
+            raise OSError("the unlock was not read back")
+        if lock != 0:
             raise BusRefused(
                 "precondition", "the motor's memory would not unlock; nothing was changed"
             )
@@ -253,6 +275,7 @@ class FeetechBusOps:
         for servo_id in servo_ids:
             self._bus.write_register(servo_id, "Lock", 1)
             if self._bus.read_register(servo_id, "Lock") == 1:
+                self._relocked = True
                 return True
         return False
 
@@ -261,6 +284,7 @@ class FeetechBusOps:
         return self._bus.write_register(servo_id, _REGISTER[field], raw)
 
     def _write_ram(self, servo_id: int, field: str, value: int, before: int | None) -> WriteResult:
+        self._sent = "ram"  # the first change frame: marked before it is sent
         reply = self._send(servo_id, field, value)
         after = self.read(servo_id, field)
         self._log(servo_id, field, after == value, reply)
@@ -357,6 +381,9 @@ class FeetechBusOps:
         return max(0, min(_FULL_TURN - 1, base + _wrap(tick - mid)))
 
     def apply_calibration(self, servo_id: int, values: CalibrationValues) -> WriteResult:
+        return self._link_guarded(_CALIBRATION_FIELDS, lambda: self._calibrate(servo_id, values))
+
+    def _calibrate(self, servo_id: int, values: CalibrationValues) -> WriteResult:
         low, high, offset = values["range_min"], values["range_max"], values["homing_offset"]
         if not 0 <= low < high <= _FULL_TURN - 1 or abs(offset) > HOMING_OFFSET_MAX:
             raise BusRefused("out_of_range", "That calibration is outside what the motor holds.")

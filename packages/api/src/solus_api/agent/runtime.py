@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
     from solus_contracts.extension_manifest import ExtensionManifest
 
+    from solus_api.agent.bench_context_types import BenchScreenContext
     from solus_api.agent.confirmations import ParkedCall
     from solus_api.agent.deterministic import FactSources
     from solus_api.agent.drive.binding import FrontAppBinding
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from solus_api.connectors.registry import ConnectorRegistry
     from solus_api.connectors.secrets import SecretStore
     from solus_api.graph.live import LiveHub
+    from solus_api.livebench.bench_subject_types import BenchDeps
     from solus_api.livebench.sim_runs import RoutineReader, SimRunHook
     from solus_api.services.code_environment_adapter import EnvironmentFetch
     from solus_api.simulation.sessions_ledger import SessionsLedger
@@ -161,8 +163,10 @@ def build_sol_registry(
     enqueue_sim: "SimEnqueue | None" = None,
     artifact_max_bytes: int | None = None,
     hardware_local: Any | None = None,
+    bench: "BenchDeps | None" = None,
     hardware_bus_writes: bool = False,
     routine_host: Any | None = None,
+    node_sync: Any | None = None,
 ) -> ToolRegistry:
     """Assemble the tool set SOL may invoke for ONE request, each tool bound to the
     request's project scope by Solus code. v1 exposes the W0-04 reference tool; new
@@ -179,6 +183,9 @@ def build_sol_registry(
     package relays JSON only, so the reasoning import graph stays MCP-free."""
     registry = ToolRegistry()
     _register_scene(registry, session_factory, project_id, user_id, scene_enqueue)
+    from solus_api.agent.tools.workspace_sync_node import register_sync_node  # SOLUSDEV-330 P8-31
+
+    register_sync_node(registry, session_factory, project_id, user_id=user_id, link=node_sync)
     _register_presence(registry, presence_service, session_factory)
     _register_companion_deployment(registry, companion_deployment_service)
     registry.register(build_get_entity_tool(session_factory, project_id))
@@ -233,6 +240,16 @@ def build_sol_registry(
             bridge=bridge,
             team_id=team_id,
             bridge_call_cap_bytes=bridge_call_cap_bytes,
+        )
+        from solus_api.agent.tools.bench_registration import register_bench_tools  # SOLUSDEV-330
+
+        register_bench_tools(
+            registry,
+            session_factory,
+            project_id,
+            user_id=user_id,
+            deps=bench,
+            hardware_local=hardware_local,
         )
     # SOLUSDEV-321 P5 (R104, D10): SOL looks at one labelled view, as the requesting person;
     # absent without the person, their team and both stores (the guard is in the call).
@@ -1311,6 +1328,12 @@ class AgentRunContext:
     #: SOLUSDEV-326: a call's Solus-authored `working` line for its `tool_call` frame — the
     #: route binds `cards.working_line` to the turn's registry. A lookup, never a dispatch.
     working: Callable[[ToolCall], str | None] = _no_working_line
+    #: SOLUSDEV-330 P2: the person's Live Bench, for a bench turn; one fenced block, live turn.
+    bench: "BenchScreenContext | None" = None
+    #: SOLUSDEV-330 P2: called once per model call this turn notes (a bench notice's ledger).
+    on_model_call: Callable[[], None] | None = None
+    #: SOLUSDEV-330 P4-18: an answer Solus wrote before the turn (a stopped notice's write-up).
+    preset: DeterministicAnswer | None = None
 
 
 #: A proposed call → its result. The gate is inside; see `build_dispatch`.
@@ -1793,6 +1816,7 @@ class LlmRunner:
             if ctx.conversation_id is not None
             else prompt.new_nonce()
         )
+        from solus_api.agent.tools.bench_tool_types import LIST_RUNS, START_SESSION
         from solus_api.agent.tools.hardware_cards import HARDWARE_CARDS
         from solus_api.agent.tools.hardware_onboarding import LIST_DEVICES
 
@@ -1811,6 +1835,8 @@ class LlmRunner:
             hardware=LIST_DEVICES in offered_names,
             hardware_cards=not offered_names.isdisjoint(HARDWARE_CARDS),
             every_action_carded=ctx.force_confirmation,
+            bench=LIST_RUNS in offered_names,
+            bench_sessions=START_SESSION in offered_names,
         )
         # P1-T5: the model is offered every tool but the ones only the server drives (research).
         # P7: a GUI tool's knowledge note is read for the release on the asker's own machine.
@@ -1841,7 +1867,9 @@ class LlmRunner:
         # P1-T3: this turn's ceilings for that tier and what it has spent against them. Counting
         # starts with the planner's tie-break below, so a first-tier answer (no model call at
         # all) leaves every counter at zero.
-        turn_budget = TurnBudget(turn_limits(ctx.action_mode, tier, fixed_tokens=fixed_tokens))
+        turn_budget = TurnBudget(
+            turn_limits(ctx.action_mode, tier, fixed_tokens=fixed_tokens), on_call=ctx.on_model_call
+        )
         # P1-T1: the scope planner, before any prompt — anchors with their reasons, the names
         # the message resolves, ONE bounded graph pull, the turn's hints. build_context packs
         # its graph and pulls none of its own.
@@ -1873,7 +1901,7 @@ class LlmRunner:
         # P1-T2: the first tier — a lookup the scope's facts answer is answered here, with no
         # model call and no prompt; anything else goes on to the model with the same scope. A
         # `/web <q>` turn skips it: the person asked for the web, not for the graph (P1-T5).
-        answer = (
+        answer = ctx.preset or (
             await answer_first_tier(ctx.prompt, scope, ctx.facts, mode=ctx.sol_mode)
             if ctx.facts and ctx.research_query is None
             else None
@@ -2260,7 +2288,10 @@ class LlmRunner:
         # SOLUSDEV-319 slice 4: the front app's fenced block, after the live layers and
         # before the message — it varies per summon, so it stays out of the cached prefix.
         front = (front_app_block(nonce, ctx.front_app),) if ctx.front_app is not None else ()
-        text = "\n".join((context.fenced_suffix(nonce), *front, live))
+        from solus_api.agent.bench_context import bench_context_block  # P2: the bench block
+
+        bench = (bench_context_block(nonce, ctx.bench),) if ctx.bench is not None else ()
+        text = "\n".join((context.fenced_suffix(nonce), *front, *bench, live))
         turns.append(Turn(role="user", text=text, images=images))
         return tuple(turns)
 

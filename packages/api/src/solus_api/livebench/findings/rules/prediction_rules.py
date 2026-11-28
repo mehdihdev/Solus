@@ -138,6 +138,7 @@ class TempTrendToLimit:
     rule_id = "temp_trend_to_limit"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_ELECTRICAL
     needs = Needs(channels=("temperature",), facts=(fact_need("temperature", "limit"),))
+    judges: tuple[str, ...] = ()  # a forecast: a temperature steady over its limit raises nothing
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return Severity.WARNING
@@ -224,6 +225,7 @@ class TimeToLimit:
     rule_id = "time_to_limit"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_ELECTRICAL
     needs = Needs(channels=("current",), facts=(fact_need("current", "limit"),))
+    judges: tuple[str, ...] = ()  # a forecast: a value already at its limit is the other rules'
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return Severity.WARNING

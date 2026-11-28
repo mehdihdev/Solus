@@ -22,6 +22,7 @@ from solus_api.graph.packet import TelemetryPacket
 from solus_api.hardware.config import HardwareConfig, TransportKind
 
 from livebench.hardware.channel import Channel
+from livebench.hardware.driver import DriverStamps
 from livebench.plugins.lb06.lb06_lines import LineReader, LineTransportParams
 from livebench.telemetry.normalize import packet_from_json_payload
 
@@ -84,6 +85,7 @@ class Lb06Source:
 class Lb06Driver:
     driver_id: ClassVar[str] = "lb06"
     requires_packages: ClassVar[tuple[str, ...]] = ()
+    stamps: ClassVar[DriverStamps] = "per_packet"
     display_name: ClassVar[str] = "Solus telemetry (LB-06 lines)"
     transports: ClassVar[frozenset[TransportKind]] = LINE_TRANSPORTS
     params_model: ClassVar[type[BaseModel]] = LineTransportParams

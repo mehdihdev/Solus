@@ -1,0 +1,20 @@
+{
+  "type": "telemetry",
+  "project_id": "p",
+  "session_id": "s",
+  "devices": [
+    {
+      "device_id": "d",
+      "resolved_entity_id": "entity",
+      "signals": [
+        {
+          "signal": "position",
+          "display_role": "primary",
+          "display": "angle",
+          "range": { "min": -90, "max": 90 },
+          "points": [{ "timestamp": "2026-09-16T00:00:00Z", "value": 1, "unit": "rad" }]
+        }
+      ]
+    }
+  ]
+}

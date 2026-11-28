@@ -101,6 +101,11 @@ All under `/api/v1/projects/{project_id}`, ProjectCtx (non-member → 404), writ
 | POST   | `/edges/{edge_id}/confirm`                           | → `origin: manual`, `confidence: 1.0`; emits `graph.changed`                                                                           |
 | POST   | `/edges/{edge_id}/decline` `{reason?}`               | soft delete; emits `graph.changed`                                                                                                     |
 
+`/relations`, `/entities/{id}/relations` and `/graph` read through the graph-node scope
+(`GraphReadScope.entity_predicate` / `edge_predicate`), which leaves out a recording's findings and
+their `observed` edges by default; one caller, `snapshot.validate_references`, passes
+`include_recorded=True` (SOLUSDEV-330 P6, [findings.md §2a](findings.md)).
+
 Candidates never reach checkers, SOL context or impact: `graph/neighborhood.py:to_graph_context`
 drops them. They are visible on the canvas (dashed) and through this route only.
 

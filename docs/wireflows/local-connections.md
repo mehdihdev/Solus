@@ -13,8 +13,11 @@ to honest copy with disabled controls, never fabricated availability:
 - **Simulators** → Home › Connected accounts › **Simulation** tab
   (`features/workspace/SimulationPanel.tsx`): one row per simulator, `Start` opens
   `SimulatorStartModal` (see `home.md`).
-- **Devices** → Live Bench › **Connect a device** (`features/bench/ConnectDeviceModal.tsx`): the
-  header's button opens a dialog with the device rows (`DeviceRow`) and the unmatched sessions.
+- **Devices** → since SOLUSDEV-330 P2 there is no "Live Bench › Connect a device" modal and no
+  "Manage connections". A real session starts from Live Bench's add menu (`+ Add`,
+  [live-bench.md](live-bench.md) §7), from SOL (`bench.start_session`), or from the Hardware page
+  (`hardware-onboarding.md`). The menu item "Connect a device…" opens Live Bench with the add menu
+  open ([project-topbar.md](project-topbar.md)).
 - **Local tools** (Fusion) → Home › Connected accounts (their row's status line is the live bridge
   word; `Connect` opens the wizard's "Connect on this computer" step).
 
@@ -37,7 +40,12 @@ to honest copy with disabled controls, never fabricated availability:
 
 ## Flow 2 — connect a robot (the identity-safety flow)
 
-1. Live Bench › **Connect a device** lists every enumerated USB-serial device with exactly what
+Since SOLUSDEV-330 P2 this flow's dialog is gone from Live Bench (see "Where it lives"): hardware
+is onboarded on the Hardware page and added to the bench from the add menu, which starts its
+session (`provider: "robot"` or `"parts"`). The identity rules below still hold for the `serial`
+provider and the Hardware page. The steps record the removed dialog.
+
+1. Live Bench › **Connect a device** (removed in P2) listed every enumerated USB-serial device with exactly what
    recognition claims:
    board name or "unknown", `usb_bridge` renders as "USB-serial bridge — MCU unknown" with its
    confidence (the CH343 case), never a guessed board.
@@ -55,21 +63,29 @@ to honest copy with disabled controls, never fabricated availability:
 
 ## Flow 3 — see the data without a graph entity
 
-1. Live Bench (`features/bench/BenchScreen.tsx`): a focused graph entity behaves as before.
-2. **No focused entity but active sessions** → the device-keyed view (`DeviceBenchView`) renders
-   one panel per streaming `device_id` (from the sessions' `device_ids`), polling
-   `GET /bench/device-recent` — a connected arm is watchable BEFORE RBT-05 reconciles it into the
-   graph. When the device later resolves to an entity, the entity view is the home for its data
-   and the views converge (`device_id == external_ref`).
-3. The empty state stays honest and becomes actionable: "no telemetry yet — connect a device"
-   opens the Connect a device dialog in place.
+Since SOLUSDEV-330 P2 (`features/bench/BenchScreen.tsx`, [live-bench.md](live-bench.md)):
+
+1. The bench draws one window per part on it, from `GET /bench/part-views`, whether or not the
+   part streams yet; there is no focus on the bench and no device-keyed view.
+2. A device of a session the bench carries that resolves to no part shows in the Raw channels
+   window (§6 of live-bench.md): `device · signal`, its rate when its own link row counts one,
+   `No part` and `View raw`. Mapping it to a part is
+   P6. A plain connection's channels appear there when they resolve to nothing.
+3. An empty bench is one button, `Add to the bench`, that opens the add menu.
 
 ## Findings pane (SOLUSDEV-321)
 
+Removed from Live Bench in SOLUSDEV-330 P2: findings are the header's findings chip, its list of
+finding cards and the finding tags ([live-bench.md](live-bench.md) §10); the "Could not check"
+disclosure is the Data check window's "Cannot be checked yet". The card and its six actions below
+are unchanged (`features/bench/findings/FindingCard.tsx`), except that on the bench Explain more
+and Propose a fix open the SOL sidebar and go as Build with confirmation
+([sol-sidebar.md](sol-sidebar.md) §3); the rest of this section records the removed pane.
+
 Live Bench › right column, directly under LIVE REASONING (widget-canvas.md, 2026-09-15: "Findings
-follow under LIVE REASONING"). `features/bench/findings/FindingsPane.tsx`, mounted once by
-`BenchScreen` inside `DeviceBenchView`. It shows the durable findings the robot session's window
-evaluator raises (docs/api/findings.md §5); LIVE REASONING above it keeps the raw observer events.
+follow under LIVE REASONING"). The pane was mounted once by the bench screen. It showed the
+durable findings the robot session's window evaluator raises (docs/api/findings.md §5); LIVE
+REASONING above it kept the raw observer events.
 
 **Layout.**
 
@@ -145,9 +161,10 @@ Two findings marking one instant stay two markers. A marker without an id stays 
    callable yet"; connected ≠ callable. `Connect` opens the wizard's single step with the launch
    guidance ("Launch Fusion and enable Preferences → General → API → Fusion MCP Server").
 2. The onboarding catalog grows the same **generic `local-bridge` tile** derived entirely from
-   the same route — clicking opens guidance + bridge state (`LocalBridgeConnectModal`), never a
-   fake OAuth or file-picker flow. The next bridge-hosted tool (SolidWorks, AutoCAD) is a backend
-   catalog entry; zero frontend edits.
+   the same route — clicking opens the guidance (`LocalBridgeConnectModal`), which says
+   "Its status appears under Home › Connected accounts."; never a fake OAuth or file-picker flow.
+   The next bridge-hosted tool (SolidWorks, AutoCAD) is a backend catalog entry; zero frontend
+   edits.
 
 ## Empty/failure states (all honest)
 

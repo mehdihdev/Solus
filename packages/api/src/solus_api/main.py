@@ -42,6 +42,7 @@ from solus_api.core.config import Settings
 from solus_api.core.db import build_engine, build_sessionmaker
 from solus_api.core.errors import register_error_handlers
 from solus_api.core.logging import configure_logging
+from solus_api.core.process_guard import guard_process
 from solus_api.core.ratelimit import RateLimitMiddleware
 from solus_api.core.security import build_jwks_client
 from solus_api.core.startup_checks import report_pack_config, report_provider_refs
@@ -64,15 +65,22 @@ from solus_api.hardware.device_watch import DeviceWatcher, watcher_wanted
 from solus_api.hardware.guided import OPERATIONS
 from solus_api.hardware.routines import ROUTINES
 from solus_api.hardware.sim_arm import install_sim_arm
+from solus_api.livebench.bench_app_wiring import (
+    build_look_scheduler,
+    close_robot_pulls,
+    mount_bench_routers,
+    start_robot_pulls,
+    wire_bench_evidence,
+    wire_twin_meshes,
+)
 from solus_api.livebench.bench_router import BenchEventRing
-from solus_api.livebench.bench_router import router as bench_router
 from solus_api.livebench.findings.envelopes import EnvelopeCache
 from solus_api.livebench.findings.raised_fanout import RAISED, OnRaised
 from solus_api.livebench.findings.rules import SIGNAL_RULES
 from solus_api.livebench.findings.window_evaluator import WindowEvaluator
+from solus_api.livebench.local_media import LocalMediaRegistry
 from solus_api.livebench.runs.capture import RunCaptureManager
-from solus_api.livebench.runs.router import router as bench_runs_router
-from solus_api.livebench.scene.router import router as bench_scene_router
+from solus_api.livebench.runs.routine_stop import drain_routine_stops
 from solus_api.livebench.sessions import SessionManager, SessionView, load_local
 from solus_api.livebench.sim_runs import part_robot_lookup
 from solus_api.models import Base
@@ -127,6 +135,8 @@ from solus_api.routers import (
 from solus_api.routers.users import PANEL_APPROVALS_PER_MINUTE
 from solus_api.services.artifacts import FixedWindowLimiter
 from solus_api.services.cad_purge import run_startup_cad_purges
+from solus_api.services.node_sync.node_sync_routes import node_sync_router
+from solus_api.services.node_sync.staged_review import purge_stored_reviews, review_runner
 from solus_api.services.stripe_cancel import run_startup_stripe_cancels
 from solus_api.services.supabase_admin import build_supabase_admin
 from solus_api.services.upload_budget import UploadBudget
@@ -281,10 +291,14 @@ async def _guided_lifecycle(served: FastAPI, settings: Settings, cleanup: AsyncE
 def session_on_raised(served: FastAPI, view: SessionView) -> OnRaised | None:
     """A session's `on_raised`: the narrator bound to its owner, then each routine listening on
     the robot raised on (a warning stops a moving arm). A session with no owner gets none: no
-    narrator is billed for it, and a routine only ever runs on its caller's own session."""
+    narrator is billed for it, and a routine only ever runs on its caller's own session. A
+    SIMULATION session tells the narrator alone (the owner's decision, 2026-11-23): a warning
+    that exists only in a simulator never stops a real arm that is moving. While it stays
+    open it still refuses the next routine, which is onboarding's own check."""
     if view.owner_user_id is None:
         return None
-    return RAISED.combined(served.state.narrator.bound(view), view)
+    narrator = served.state.narrator.bound(view)
+    return narrator if view.sim else RAISED.combined(narrator, view)
 
 
 def create_app(settings: Settings | None = None, engine: AsyncEngine | None = None) -> FastAPI:
@@ -314,6 +328,7 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
     @asynccontextmanager
     async def lifespan(served: FastAPI) -> AsyncIterator[None]:
         configure_logging()
+        guard_process(inspectable=resolved_settings.api_process_inspectable)
         if resolved_settings.auto_create_tables:
             await create_all_tables(resolved_engine)
         await prepare_catalog(
@@ -330,6 +345,7 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
         await run_startup_cad_purges(
             served.state.sessionmaker, served.state.integration_cache.durable_store
         )
+        await purge_stored_reviews(served.state.sessionmaker)  # P8-30b: expired review results
         # SOLUSDEV-313: Stripe cancels due while no process ran. This IS awaited at boot, but
         # bounded: the drain runs under run_stripe_cancels_after_commit's INLINE_TIMEOUT_SECONDS
         # (15s) and never raises, so a slow or down Stripe delays startup by at most that
@@ -346,6 +362,7 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
             # Register before startup so partial startup and body failures also
             # release resources. ExitStack still closes later resources if one fails.
             cleanup.push_async_callback(served.state.graph_hub.stop)
+            cleanup.push_async_callback(review_runner(served.state).aclose)  # P8-30b: fetches end
             # SOLUSDEV-320 resolution 18 / SOLUSDEV-321 P0-T5: every published `graph.changed`
             # runs the one registration list (graph/graph_changed_fanout.py) — the budgets
             # re-queue (by name, when a queue exists, else inline) and the project-card drop.
@@ -365,9 +382,20 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
             cleanup.callback(served.state.graph_hub.on_graph_changed.close)
             # P2-T6: closes after the sessions (LIFO): no evaluator hears a closed narrator.
             cleanup.push_async_callback(served.state.narrator.aclose)
+            cleanup.push_async_callback(served.state.bench_looks.aclose)  # P7: after the sessions
+            cleanup.callback(served.state.bind_link_app, None)  # P10-14: after the sessions close
             cleanup.push_async_callback(served.state.bench_sessions.aclose_all)
+            # P4-17: closes after the captures (LIFO), so the shutdown's stops are written up
+            cleanup.push_async_callback(served.state.write_ups.aclose)
+            # K33 (g): after the runs (a stop hands its robot copy over), before the write-ups
+            cleanup.push_async_callback(close_robot_pulls, served.state)
+            start_robot_pulls(served.state)  # K34 (c): the leftovers' sweep from API start
             cleanup.push_async_callback(served.state.bench_runs.aclose)
+            cleanup.push_async_callback(served.state.bench_recordings.aclose)  # P6: before runs
             cleanup.push_async_callback(served.state.hardware_connections.aclose)
+            # Y3: stops in flight file their Runs before the connections (and the captures) close
+            cleanup.push_async_callback(drain_routine_stops)
+            wire_twin_meshes(served.state, cleanup)  # P8-09: mesh store, capture, runner close
             if served.state.device_watch is not None:
                 cleanup.push_async_callback(served.state.device_watch.stop)
             await _guided_lifecycle(served, resolved_settings, cleanup)
@@ -523,10 +551,14 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
         app.state.redis,
         getattr(app.state, "enqueue", None),
     )
+    from solus_api.livebench.looks.look_scheduler import change_sink, fan_out_raised
+
+    # SOLUSDEV-330 P7: the one look scheduler (looks outside a turn)
+    app.state.bench_looks = looks = build_look_scheduler(app.state, complete, telemetry_buffer)
     app.state.bench_sessions = SessionManager(
         app.state.telemetry_plumbing,
         observer_factory=getattr(app.state.bench_local, "session_observers", None),
-        event_sink=app.state.bench_events.record,
+        event_sink=change_sink(app.state.bench_events.record, looks),
         # SOLUSDEV-321 P2-T3: a robot session's window evaluator — its own ticker over the parts'
         # buffered telemetry, raising what the live-signal rules find. Built per session; the
         # artifact store (assigned below) is read when a session starts, for the baseline run.
@@ -539,13 +571,14 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
             app.state.envelope_cache,
             SIGNAL_RULES,
             app.state.bench_events,
-            on_raised=session_on_raised(app, view),
+            on_raised=fan_out_raised(session_on_raised(app, view), looks.bound(view)),
             artifacts=app.state.artifact_store,
             artifact_ttl_seconds=resolved_settings.artifact_ttl_seconds,
             cpu_budget_ms=observer.cpu_budget_ms,
             cpu_budget_ms_per_part=observer.cpu_budget_ms_per_part,
         ),
     )
+    app.state.bench_media = LocalMediaRegistry()  # SOLUSDEV-330 P5: cameras on this computer
     provider_factory = getattr(app.state.bench_local, "presence_provider", None)
     app.state.presence_provider = (
         provider_factory()
@@ -600,9 +633,16 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
     # + the §4.5 upload-route budgets (separate from the global rate limiter).
     app.state.artifact_store = build_artifact_store(resolved_settings)
     app.state.bench_runs = RunCaptureManager(
-        app.state.sessionmaker, app.state.artifact_store, app.state.bench_sessions
+        app.state.sessionmaker,
+        app.state.artifact_store,
+        app.state.bench_sessions,
+        spool_dir=resolved_settings.bench_recording_spool_dir,
+        data_root=resolved_settings.bench_data_root,
     )
     app.state.telemetry_plumbing.capture_sink = app.state.bench_runs.ingest
+    # SOLUSDEV-330: recordings from a file (P6), the scheduler's reads and decoder (P7), and
+    # the write-up of a stopped recording (P4-17), scheduled by every stop path
+    wire_bench_evidence(app.state, resolved_settings, complete)
     # SOLUSDEV-326 P8: the routine card reads the app's live state through the registry builder.
     # Only where a watcher runs: the same condition that ends routines at shutdown.
     app.state.routine_host = (
@@ -631,6 +671,10 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
     # in-memory fallback when Redis is unset or down.
     app.state.artifact_upload_request_limiter = UploadBudget("requests", 60, app.state.redis)
     app.state.artifact_upload_byte_limiter = UploadBudget("bytes", 3600, app.state.redis)
+    app.state.recording_import_byte_limiter = UploadBudget("recording-bytes", 3600, app.state.redis)
+    app.state.recording_import_user_byte_limiter = UploadBudget(
+        "recording-bytes-user", 3600, app.state.redis
+    )
 
     register_error_handlers(app)
     # SOLUSDEV-252 review M1: innermost, so a 411/413 still carries CORS headers
@@ -689,6 +733,7 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
     from solus_api.routers import source_revisions
 
     app.include_router(source_revisions.router)
+    app.include_router(node_sync_router)  # before sources: `/sources/sync-marks` is not an id
     app.include_router(sources.router)
     app.include_router(local_folder.router)
     app.include_router(code_environment.router)
@@ -721,12 +766,8 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
     # SOLUSDEV-321 P8: proposal outcomes and the caller's own usage rows, per project.
     app.include_router(outcomes.router)
     app.include_router(usage_turns.router)
-    from solus_api.livebench.stream import router as bench_stream_router
-
-    app.include_router(bench_stream_router)
-    app.include_router(bench_router)
-    app.include_router(bench_runs_router)
-    app.include_router(bench_scene_router)
+    # The bench's routers, in their order (livebench/bench_app_wiring.py: a new one goes there).
+    mount_bench_routers(app)
     app.include_router(bridge.router)
     app.include_router(orchestration.router)
     app.include_router(panel.router)

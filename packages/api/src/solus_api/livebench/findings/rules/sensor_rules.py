@@ -13,9 +13,10 @@
   the reading is judged alone.
 - `rate_drift`: any channel's rate over the last `RATE_WINDOW_SECONDS` (one over its median
   interval) is more than `RATE_DRIFT_MAX_FRACTION` off what is expected of it — the envelope's
-  `expected_hz` (a baseline's), else the channel's own rate before that window.
+  `expected_hz` (a baseline's, `measured` or `learned`), else the rate of the channel's measured
+  band (`WindowContext.bands`), else the channel's own rate before that window.
 - `stream_gap`: wall clock. A channel whose newest sample arrived more than `STREAM_GAP_PERIODS`
-  expected periods ago (the envelope's `expected_hz`, else the observed median interval; at least
+  expected periods ago (that same baseline rate, else the observed median interval; at least
   `STREAM_GAP_MIN_SECONDS`, one evaluator tick, since an arrival is stamped when a tick reads it).
   The semantics of `livebench/src/livebench/anomaly/observers.py:GapWatchdog` over the evaluator's
   arrival times, with its evidence keys `last_seen_seconds` and `timeout`: one hit per gap (the
@@ -38,6 +39,7 @@ from uuid import UUID
 from solus_contracts.relations import MatrixCell, RelationType
 
 from solus_api.checkers.interface import Severity
+from solus_api.livebench.findings.measure_limits import MEASURES, SIGNATURE
 from solus_api.livebench.findings.rules.rule_base import (
     COMMAND,
     Cause,
@@ -50,6 +52,7 @@ from solus_api.livebench.findings.rules.rule_base import (
     amount,
     blame,
     channel_for,
+    each_mode,
     entity_label,
     fact_need,
     is_new,
@@ -68,6 +71,10 @@ from solus_api.livebench.findings.rules.rule_base import (
     unit_of,
     unmet,
     window_evidence,
+)
+from solus_api.livebench.findings.rules.stream_measures import (
+    measure_out_of_range,
+    signature_frozen,
 )
 
 if TYPE_CHECKING:
@@ -128,6 +135,7 @@ class NoiseTracksMotorActivity:
     rule_id = "noise_tracks_motor_activity"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_ELECTRICAL
     needs = Needs()  # judged only on a part code reads, against the parts code commands
+    judges: tuple[str, ...] = ()
 
     severity = staticmethod(_severity)
 
@@ -209,18 +217,26 @@ def _frozen(
 
 
 class SensorFrozen:
-    """The position reads the same value while its command moves."""
+    """The position reads the same value while its command moves; on a camera (no position or
+    command channel), its frame signature stops changing (`stream_measures.signature_frozen`)."""
 
     rule_id = "sensor_frozen"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_SOFTWARE
-    needs = Needs(channels=("position", COMMAND))
+    needs = Needs(channels=("position", COMMAND), each=(SIGNATURE,))
+    judges: tuple[str, ...] = ()
 
     severity = staticmethod(_severity)
 
     def evaluate(self, ctx: WindowContext) -> list[RuleHit]:
+        if each_mode(self.needs, ctx.samples):  # a camera's frame signature (P5-07)
+            return signature_frozen(self, ctx)
         position_channel = channel_for(ctx.samples, "position")
         command_channel = channel_for(ctx.samples, COMMAND)
-        if unmet(self.needs, ctx) or position_channel is None or command_channel is None:
+        if (
+            unmet(self.needs, ctx, judges=self.judges)
+            or position_channel is None
+            or command_channel is None
+        ):
             return []
         rows = [(at, p, c) for at, p, c in paired(ctx, "position", COMMAND)]
         cut = judged(ctx, position_channel, command_channel)
@@ -266,19 +282,29 @@ class SensorFrozen:
 
 
 class SensorOutOfRange:
-    """The position reads past its limit while the command stays inside it."""
+    """The position reads past its limit while the command stays inside it; on a camera or a
+    lidar (no position channel), a stream measure past the limit a person set on the part
+    (`stream_measures.measure_out_of_range`)."""
 
     rule_id = "sensor_out_of_range"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_SOFTWARE
-    needs = Needs(channels=("position",), facts=(fact_need("position", "limit"),))
+    needs = Needs(channels=("position",), facts=(fact_need("position", "limit"),), each=MEASURES)
+    judges: tuple[str, ...] = (
+        "position.limit",
+        *(f"{quantity}.limit" for quantity in MEASURES),
+    )
 
     severity = staticmethod(_severity)
 
     def evaluate(self, ctx: WindowContext) -> list[RuleHit]:
+        measures = each_mode(self.needs, ctx.samples)
+        if measures:  # a camera's or a lidar's stream measures (P5-07)
+            return measure_out_of_range(self, ctx, measures)
         envelope = ctx.envelopes.get("position")
         channel, positions = readings(ctx, "position")
         band = envelope.limit if envelope is not None else None
-        if unmet(self.needs, ctx) or envelope is None or band is None or channel is None:
+        missing = unmet(self.needs, ctx, judges=self.judges)
+        if missing or envelope is None or band is None or channel is None:
             return []
         asked = {at: command for at, _, command in paired(ctx, "position", COMMAND)}
         found = [
@@ -334,23 +360,37 @@ def _rate(times: Sequence[datetime]) -> float | None:
 
 @dataclass(frozen=True)
 class Drift:
-    """A channel's rate against what was expected of it."""
+    """A channel's rate against what was expected of it, over the samples from `first` to
+    `last` it was measured on."""
 
     channel: str
     observed_hz: float
     expected_hz: float
     expected_source: str
     drift: float
+    first: datetime
+    last: datetime
+
+
+def _stated_rate(ctx: WindowContext, channel: str) -> tuple[float, str] | None:
+    """The rate a baseline gave the channel, and which: the envelope's `expected_hz` under the
+    source the envelope names for it (`measured` or `learned`), else the rate of the channel's
+    own measured band (`measured`); None with neither."""
+    envelope = ctx.envelopes.get(channel.rsplit(".", 1)[-1])
+    if envelope is not None and envelope.expected_hz:
+        return envelope.expected_hz, envelope.bounds_source.get("expected_hz", "learned")
+    band = ctx.bands.get(channel)
+    return (band.hz, "measured") if band is not None and band.hz else None
 
 
 def _expected_rate(
     ctx: WindowContext, channel: str, earlier: Sequence[datetime]
 ) -> tuple[float, str] | None:
-    """What the channel is expected to stream at, and where that comes from: the envelope's
-    `expected_hz` (`learned`), else its own rate before the window (`history`)."""
-    envelope = ctx.envelopes.get(channel.rsplit(".", 1)[-1])
-    if envelope is not None and envelope.expected_hz:
-        return envelope.expected_hz, "learned"
+    """What the channel is expected to stream at, and where that comes from: the rate a baseline
+    gave it (`_stated_rate`), else its own rate before the window (`history`)."""
+    stated = _stated_rate(ctx, channel)
+    if stated is not None:
+        return stated
     rate = _rate(earlier) if len(earlier) >= RATE_MIN_SAMPLES else None
     return (rate, "history") if rate else None
 
@@ -368,7 +408,7 @@ def _drift(ctx: WindowContext, channel: str, samples: Sequence[RecentSample]) ->
     rate, source = expected
     drift = abs(observed - rate) / rate
     return (
-        Drift(shown(channel), observed, rate, source, drift)
+        Drift(shown(channel), observed, rate, source, drift, recent[0], recent[-1])
         if drift > RATE_DRIFT_MAX_FRACTION
         else None
     )
@@ -380,6 +420,7 @@ class RateDrift:
     rule_id = "rate_drift"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_SOFTWARE
     needs = Needs()  # any channel
+    judges: tuple[str, ...] = ()
 
     severity = staticmethod(_severity)
 
@@ -402,6 +443,7 @@ class RateDrift:
             "expected_source": worst.expected_source,
             "drift": worst.drift,
             "channels": sorted(found.channel for found in drifting),
+            **window_evidence(worst.first, worst.last),
         }
         observed, expected = amount(worst.observed_hz, "Hz"), amount(worst.expected_hz, "Hz")
         headline = (
@@ -432,11 +474,11 @@ class Gap:
 
 
 def _period_of(ctx: WindowContext, channel: str) -> float | None:
-    """The channel's expected sample period: the envelope's `expected_hz`, else the median
-    interval of its samples; None with neither."""
-    envelope = ctx.envelopes.get(channel.rsplit(".", 1)[-1])
-    if envelope is not None and envelope.expected_hz:
-        return 1 / envelope.expected_hz
+    """The channel's expected sample period: the rate a baseline gave it (`_stated_rate`), else
+    the median interval of its samples; None with neither."""
+    stated = _stated_rate(ctx, channel)
+    if stated is not None:
+        return 1 / stated[0]
     rate = _rate([sample.timestamp for sample in ctx.samples.get(channel, ())])
     return 1 / rate if rate else None
 
@@ -476,6 +518,7 @@ class StreamGap:
     rule_id = "stream_gap"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_SOFTWARE
     needs = Needs()  # any channel
+    judges: tuple[str, ...] = ()
 
     severity = staticmethod(_severity)
 

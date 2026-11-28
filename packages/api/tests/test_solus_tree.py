@@ -46,7 +46,9 @@ def test_labels_and_fixed_subsections_are_the_route_plans() -> None:
     assert {s.value: list(subs) for s, subs in SUBSECTIONS.items() if subs} == {
         key: list(value) for key, value in FIXED_SUBSECTIONS.items()
     }
-    assert ADD_SOLUS_ENTRY_DESCRIPTOR.params["properties"]["section"]["enum"] == list(SECTIONS)
+    # SOLUSDEV-330 P9: `tests` is written only by SOL's save card, never by `add_solus_entry`.
+    addable = [section for section in SECTIONS if section != "tests"]
+    assert ADD_SOLUS_ENTRY_DESCRIPTOR.params["properties"]["section"]["enum"] == addable
 
 
 @pytest.mark.parametrize(

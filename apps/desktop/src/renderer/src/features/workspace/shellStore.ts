@@ -3,6 +3,7 @@
 // prototype alert-resolution / bench-anomaly / SOL-chat state together with
 // the fabricated demo data.
 import { create } from 'zustand'
+import type { BenchAddRequest } from '../bench/benchScreen.types'
 import type { HomePaneView } from './HomeAccountNav'
 
 export interface ShellToast {
@@ -38,6 +39,8 @@ export type ShellRoute =
   | { name: MainScreen }
   | { name: 'alert'; alertId: string }
   | { name: 'ext-page'; slug: string }
+  /** SOLUSDEV-330 P2: the widget canvas, opened from the Workspace's Live Bench card. */
+  | { name: 'widgets' }
 
 /** Stable per-destination key: the screen-in transition replays per navigation,
  *  and two extension pages are two destinations. */
@@ -64,6 +67,11 @@ export interface ShellState {
   /** SOLUSDEV-325: the Billing section the next Billing mount scrolls to and
    *  highlights (SOL's Add credits). Billing clears it on mount. */
   billingFocus: BillingFocus | null
+  /** SOLUSDEV-330 P2: "Show on Live Bench" requests the bench adds without replacing what is
+   *  there. At most `BENCH_ADD_LIMIT`, no duplicate; the bench drains it with `takeBenchAdd`. */
+  benchAdd: BenchAddRequest[]
+  /** SOLUSDEV-330 P2: the menu item "Connect a device…" asks the bench to open its add menu. */
+  benchAddMenu: boolean
 
   setToast: (toast: ShellToast) => void
   clearToast: () => void
@@ -74,18 +82,44 @@ export interface ShellState {
   clearBenchFinding: () => void
   requestBillingFocus: (focus: BillingFocus) => void
   clearBillingFocus: () => void
+  requestBenchAdd: (requests: readonly BenchAddRequest[]) => void
+  /** Returns the queued requests once and empties the queue. */
+  takeBenchAdd: () => BenchAddRequest[]
+  requestBenchAddMenu: () => void
+  /** Returns whether the add menu was requested, once, and clears the flag. */
+  takeBenchAddMenu: () => boolean
   reset: () => void
 }
+
+/** The most "Show on Live Bench" requests the shell keeps for the bench; later ones are dropped. */
+const BENCH_ADD_LIMIT = 64
 
 const INITIAL = {
   toast: null as ShellToast | null,
   lastMain: 'home' as MainScreen,
   homeView: null as HomePaneView | null,
   benchFinding: null as string | null,
-  billingFocus: null as BillingFocus | null
+  billingFocus: null as BillingFocus | null,
+  benchAdd: [] as BenchAddRequest[],
+  benchAddMenu: false
 }
 
-export const useShellStore = create<ShellState>((set) => ({
+/** `queue` with `requests` appended: no duplicate (same id and kind), the oldest kept. */
+function queueBenchAdd(
+  queue: readonly BenchAddRequest[],
+  requests: readonly BenchAddRequest[]
+): BenchAddRequest[] {
+  const seen = new Set(queue.map((r) => `${r.kind}:${r.id}`))
+  const added = requests.filter((r) => {
+    const key = `${r.kind}:${r.id}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  return [...queue, ...added.map((r) => ({ id: r.id, kind: r.kind }))].slice(0, BENCH_ADD_LIMIT)
+}
+
+export const useShellStore = create<ShellState>((set, get) => ({
   ...INITIAL,
 
   setToast: (toast) => set({ toast }),
@@ -97,5 +131,20 @@ export const useShellStore = create<ShellState>((set) => ({
   clearBenchFinding: () => set({ benchFinding: null }),
   requestBillingFocus: (billingFocus) => set({ billingFocus }),
   clearBillingFocus: () => set({ billingFocus: null }),
-  reset: () => set({ ...INITIAL })
+  requestBenchAdd: (requests) => {
+    if (requests.length === 0) return
+    set((s) => ({ benchAdd: queueBenchAdd(s.benchAdd, requests) }))
+  },
+  takeBenchAdd: () => {
+    const queued = get().benchAdd
+    if (queued.length > 0) set({ benchAdd: [] })
+    return queued
+  },
+  requestBenchAddMenu: () => set({ benchAddMenu: true }),
+  takeBenchAddMenu: () => {
+    const requested = get().benchAddMenu
+    if (requested) set({ benchAddMenu: false })
+    return requested
+  },
+  reset: () => set({ ...INITIAL, benchAdd: [] })
 }))

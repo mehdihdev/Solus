@@ -736,3 +736,134 @@ async def test_evaluator_hands_raised_findings_to_narrator(
     (packet,) = gateway.provider.packets
     assert len(packet["findings"]) == len(raised)
     assert {finding["evidence"]["robot_id"] for finding in packet["findings"]} == {str(arm.robot)}
+
+
+# ---------------------------------------------------------------------------- the session ledger
+
+
+def _ledgered_view(
+    project: uuid.UUID,
+    arm: FakeArm,
+    owner: uuid.UUID,
+    ledger: Callable[[str], None] | None,
+) -> SessionView:
+    """A robot session's view whose model calls land on `ledger` (SOLUSDEV-330 P1-17)."""
+    return SessionView(
+        project, uuid.uuid4(), arm.robot, owner, {arm.parts[2]: _streams(3)}, ledger=ledger
+    )
+
+
+async def test_a_flush_that_calls_counts_one_narrator_call_on_the_session(
+    engine: AsyncEngine,
+) -> None:
+    """A flush that makes its one call invokes the bound view's `ledger("narrator")` once, and
+    a view with no ledger narrates as before."""
+    maker = _maker(engine)
+    project, arm = await _arm(maker)
+    async with maker() as db:
+        owner = await _funded_user(db)
+        stalls = [await raise_finding(db, project, _observer_spec(arm, servo)) for servo in (2, 3)]
+        await db.commit()
+    noted: list[str] = []
+    counted = _narrator(maker, _NarrationGateway(_explained))
+    plain = _narrator(maker, _NarrationGateway(_explained))
+    on_raised = counted.bound(_ledgered_view(project, arm, owner, noted.append))
+    on_plain = plain.bound(_ledgered_view(project, arm, owner, None))
+    assert on_raised is not None and on_plain is not None
+
+    async def explained(finding_id: uuid.UUID) -> bool:
+        return bool((await _attrs(maker, finding_id))["explanation"])
+
+    try:
+        await on_raised(arm.robot, [stalls[0].id])
+        await on_plain(arm.robot, [stalls[1].id])
+        await _eventually(lambda: explained(stalls[0].id))
+        await _eventually(lambda: explained(stalls[1].id))
+        await asyncio.sleep(DEBOUNCE)
+    finally:
+        for narrator in (counted, plain):
+            await narrator.aclose()
+    assert noted == ["narrator"]
+
+
+async def test_a_blocked_or_failed_call_counts_nothing(
+    engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A 402 (an owner with no credits), a 429 (the frequency cap) and a call that fails count
+    nothing on the session: only the one call that went through is counted."""
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    maker = _maker(engine)
+    project, arm = await _arm(maker)
+    tag = uuid.uuid4().hex[:10]
+    async with maker() as db:
+        broke = User(supabase_user_id=f"sub-{tag}", email=f"{tag}@example.com")
+        db.add(broke)
+        await db.flush()
+        funded = await _funded_user(db)
+        stall = await raise_finding(db, project, _observer_spec(arm, 3))
+        slip = await raise_finding(db, project, _observer_spec(arm, 2, "tracking_error_slip"))
+        frozen = await raise_finding(db, project, _observer_spec(arm, 2, "sensor_frozen"))
+        await db.commit()
+
+    async def failing(query: str, **kwargs: Any) -> Completion:
+        raise RuntimeError("provider down")
+
+    unpaid = _NarrationGateway(_explained)
+    capped = _NarrationGateway(_explained, calls_per_minute=1)
+    narrators = (_narrator(maker, unpaid), _narrator(maker, capped), _narrator(maker, failing))
+    ledgers: tuple[list[str], list[str], list[str]] = ([], [], [])
+    bound = [
+        on_raised
+        for narrator, who, noted in zip(narrators, (broke.id, funded, funded), ledgers, strict=True)
+        if (on_raised := narrator.bound(_ledgered_view(project, arm, who, noted.append)))
+    ]
+    assert len(bound) == 3
+
+    async def slip_explained() -> bool:
+        return bool((await _attrs(maker, slip.id))["explanation"])
+
+    try:
+        await bound[0](arm.robot, [stall.id])
+        await bound[1](arm.robot, [slip.id])
+        await bound[2](arm.robot, [stall.id])
+        await _eventually(slip_explained)
+        await bound[1](arm.robot, [frozen.id])
+        await _eventually(lambda: len(unpaid.calls) == 1 and len(capped.calls) == 2)
+        await _eventually(lambda: "call failed" in caplog.text)
+        await asyncio.sleep(DEBOUNCE)
+    finally:
+        for narrator in narrators:
+            await narrator.aclose()
+    assert ledgers == ([], ["narrator"], [])
+    assert (await _attrs(maker, frozen.id))["explanation"] == ""
+
+
+async def test_a_ledger_that_raises_is_logged_and_never_stops_the_write(
+    engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A session ledger that raises is logged, and the reply is still written."""
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+    maker = _maker(engine)
+    project, arm = await _arm(maker)
+    async with maker() as db:
+        owner = await _funded_user(db)
+        stall = await raise_finding(db, project, _observer_spec(arm, 3))
+        await db.commit()
+
+    def broken(kind: str) -> None:
+        raise RuntimeError(f"ledger down for {kind}")
+
+    narrator = _narrator(maker, _NarrationGateway(_explained))
+    on_raised = narrator.bound(_ledgered_view(project, arm, owner, broken))
+    assert on_raised is not None
+
+    async def explained() -> bool:
+        return bool((await _attrs(maker, stall.id))["explanation"])
+
+    try:
+        await on_raised(arm.robot, [stall.id])
+        await _eventually(explained)
+    finally:
+        await narrator.aclose()
+    assert "finding narration ledger failed" in caplog.text
+    assert str(arm.robot) in caplog.text

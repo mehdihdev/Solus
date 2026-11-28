@@ -290,6 +290,9 @@ class Settings(BaseSettings):
     # recorded run on real servos is in the repo; even on, registration also needs a local runner
     # and the hub (not just a local API with a watcher).
     hardware_bus_writes: bool = False
+    # SOLUSDEV-330 P12 (Q3): writes, calibration and motion through a robot computer, on top of
+    # hardware_bus_writes. Off by default; read where a routed device is looked up (bus_route).
+    hardware_remote_bus_writes: bool = False
     # FP-01 LLM escalation (spec Part E). Off by default: the deterministic
     # matcher is fully functional without it. Read by the CALLER (FP-02 wiring)
     # to decide whether to build+pass an escalator — match() never reads this.
@@ -325,12 +328,44 @@ class Settings(BaseSettings):
     # recordings from (`SOLUS_BENCH_REPLAY_ROOT`). Unset (the default, and every deployed
     # environment) refuses replay sessions outright, for the reason `bench_data_root` does.
     bench_replay_root: Path | None = None
+    # SOLUSDEV-330 P4: where a recording's MCAP segments are spooled before upload
+    # (`SOLUS_BENCH_RECORDING_SPOOL_DIR`); unset, a directory under the system temp directory.
+    bench_recording_spool_dir: Path | None = None
+    # SOLUSDEV-330 P6: opening a recording from a file (docs/api/bench-runs.md, "Recordings from
+    # a file"). The setting NAMES are the contract. The team's byte budget an hour, checked
+    # against Content-Length before reading; one person's share of it, so no member alone spends
+    # the team's hour; and the import spool (`SOLUS_BENCH_RECORDING_IMPORT_SPOOL_DIR`), unset:
+    # `<the recording spool>/imports`.
+    bench_recording_import_bytes_per_hour_per_team: int = 2 * 1024**3
+    bench_recording_import_bytes_per_hour_per_user: int = 1024**3
+    bench_recording_import_spool_dir: Path | None = None
+    # SOLUSDEV-330 P2: the bench notice (action-gate §Cards 4). Per person: notices admitted per
+    # live session, else per run, else per project an hour; all of theirs per project an hour;
+    # and the seconds between two finding notices on one key (`routers/sol_bench_notice.py`).
+    bench_notice_cap: int = 6
+    bench_notice_hourly_ceiling: int = 30
+    bench_notice_finding_debounce_seconds: float = 15.0
     # SOLUSDEV-321 P4-T3: the circuit simulator the rung-3 SPICE job runs (`SOLUS_NGSPICE_BIN`),
     # pinned here and never looked up on PATH. Unset (the default), missing, or not a regular
     # executable file, the job says it is not available on this machine; the check is where it
     # runs (`simulation/providers/ngspice_provider.py:pinned_simulator`), so a bad path never stops
     # the server.
     ngspice_bin: Path | None = None
+    # SOLUSDEV-330 P7 (decision 43): Solus's decode-only video decoder build that looks read
+    # recorded H.264 with (`SOLUS_BENCH_LOOK_DECODER_BIN`), pinned here, never looked up on PATH.
+    # Unset (the default), missing, or not a regular executable file: the decoder is off and a look
+    # answers that it cannot read that video yet. The API image sets it to its own build.
+    bench_look_decoder_bin: Path | None = None
+    # SOLUSDEV-330 P6-29: at startup the API (and the ARQ worker) turn their dumpable flag off, so
+    # no other process of the same user can read their environment or memory
+    # (`core/process_guard.py`). The cost: no core dumps, and a debugger or `py-spy` needs root.
+    # A developer who wants to attach one sets `SOLUS_API_PROCESS_INSPECTABLE=1`. The test suite
+    # sets it, so pytest itself stays inspectable. Default False = protected.
+    api_process_inspectable: bool = False
+    # SOLUSDEV-330 C2 (owner, 2026-11-23): on a Linux kernel without Landlock a recording import's
+    # converter refuses to run; `SOLUS_CONVERTER_WITHOUT_LANDLOCK=1` (process env only, read by the
+    # parent) lets it run under seccomp alone, every file the API's user owns open to it.
+    converter_without_landlock: bool = False
     bridge_control_frame_max_bytes: int = 16_384
     #: `hello` alone is sized apart from the other control frames. It carries
     #: the FULL tool inventory — every advertised tool's JSON schema, for every
@@ -434,7 +469,14 @@ class Settings(BaseSettings):
             return SecretStr(raw.get_secret_value().replace("\\n", "\n"))
         return raw
 
-    @field_validator("bench_replay_root", "ngspice_bin", mode="before")
+    @field_validator(
+        "bench_replay_root",
+        "bench_recording_spool_dir",
+        "bench_recording_import_spool_dir",
+        "ngspice_bin",
+        "bench_look_decoder_bin",
+        mode="before",
+    )
     @classmethod
     def _empty_replay_root_is_unset(cls, raw: object) -> object:
         """An empty value is unset: `Path("")` would be the server's working directory. The same

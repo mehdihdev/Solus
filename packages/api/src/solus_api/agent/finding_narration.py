@@ -420,16 +420,28 @@ async def _packet(
 # ---------------------------------------------------------------------------- the narrator
 
 
+def _note_call(queue: _RobotQueue, robot: UUID) -> None:
+    """One `narrator` call on the queue's session ledger, if it has one; a ledger that raises is
+    logged and never stops the write."""
+    if queue.note is None:
+        return
+    try:
+        queue.note("narrator")
+    except Exception:
+        logger.exception("finding narration ledger failed robot=%s", robot)
+
+
 @dataclass
 class _RobotQueue:
     """One robot's narration between flushes: the ids heard since the last one (in order, each
-    once), the task that flushes them, when its last call went out (`loop.time()`) and whether a
-    block was said."""
+    once), the task that flushes them, when its last call went out (`loop.time()`), whether a
+    block was said, and the session ledger its calls are counted on (the latest heard)."""
 
     ids: dict[UUID, None] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
     called_at: float | None = None
     blocked: bool = False
+    note: Callable[[str], None] | None = None
 
 
 class Narrator:
@@ -464,21 +476,29 @@ class Narrator:
         owner = view.owner_user_id
         if owner is None:
             return None
-        project = view.project_id
+        project, ledger = view.project_id, view.ledger
 
         async def on_raised(robot_id: UUID, finding_ids: list[UUID]) -> None:
-            self.hear(project, owner, robot_id, finding_ids)
+            self.hear(project, owner, robot_id, finding_ids, note=ledger)
 
         return on_raised
 
     def hear(
-        self, project_id: UUID, owner_user_id: UUID, robot_id: UUID, finding_ids: Iterable[UUID]
+        self,
+        project_id: UUID,
+        owner_user_id: UUID,
+        robot_id: UUID,
+        finding_ids: Iterable[UUID],
+        *,
+        note: Callable[[str], None] | None = None,
     ) -> None:
-        """Records the robot's raised ids and arms its flush; returns at once."""
+        """Records the robot's raised ids and arms its flush; returns at once. `note` is the
+        session ledger the robot's next calls are counted on (SOLUSDEV-330 P1)."""
         if self._closed:
             return
         key = (project_id, owner_user_id, robot_id)
         queue = self._queues.setdefault(key, _RobotQueue())
+        queue.note = note
         queue.ids.update(dict.fromkeys(finding_ids))
         if queue.task is None and queue.ids:
             queue.task = asyncio.create_task(
@@ -569,6 +589,7 @@ class Narrator:
                     "finding narration call failed robot=%s: %s", robot, type(failed).__name__
                 )
                 return
+            _note_call(queue, robot)
             queue.blocked = False
             replies = _parse_replies(completion.text, len(told))
             if replies is None:

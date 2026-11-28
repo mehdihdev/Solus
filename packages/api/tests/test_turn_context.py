@@ -18,8 +18,10 @@ from solus_api.agent.turn_context import (
     CONNECTIVITY_REFUSAL,
     COUNTING_REFUSAL,
     PerceptionTurn,
+    bind_action_mode,
     bind_perception,
     bind_turn_id,
+    current_action_mode,
     current_perception,
     current_project_id,
     current_turn_id,
@@ -190,3 +192,40 @@ async def test_with_conversation_binds_the_routes_conversation_only_while_each_c
         await bound("boom")
     assert seen == [conversation, conversation]
     assert current_conversation_id() is None
+
+
+def test_no_action_mode_is_bound_outside_a_dispatch() -> None:
+    """SOLUSDEV-330 P1-13: a tool reads the turn's action mode only while the mode layer runs its
+    call; anywhere else (a route, the approval replay) there is none to read."""
+    assert current_action_mode() is None
+
+
+def test_a_bound_action_mode_reads_inside_its_block_and_restores_after() -> None:
+    with bind_action_mode("guide"):
+        assert current_action_mode() == "guide"
+        with bind_action_mode("do"):
+            assert current_action_mode() == "do"
+        assert current_action_mode() == "guide"
+    assert current_action_mode() is None
+
+
+def test_an_action_mode_block_that_raises_still_restores() -> None:
+    with bind_action_mode("do"):
+        with pytest.raises(RuntimeError), bind_action_mode("guide"):
+            raise RuntimeError("the call failed")
+        assert current_action_mode() == "do"
+    assert current_action_mode() is None
+
+
+async def test_two_dispatches_running_at_once_each_read_their_own_action_mode() -> None:
+    """A context variable is per task: a Guide turn never reads another person's Do."""
+    seen: dict[str, str | None] = {}
+
+    async def dispatch(mode: str) -> None:
+        with bind_action_mode(mode):
+            await asyncio.sleep(0)
+            seen[mode] = current_action_mode()
+
+    await asyncio.gather(dispatch("guide"), dispatch("do"))
+    assert seen == {"guide": "guide", "do": "do"}
+    assert current_action_mode() is None

@@ -6,10 +6,14 @@ The ceilings are `TurnLimits` (agent/turn_limits.py), chosen by the server; noth
 read from the request.
 """
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
 from solus_api.agent.turn_limits import TurnLimits
+
+logger = logging.getLogger("solus.agent.turn_budget")
 
 #: The ceilings a turn can reach, in the order `check()` reports them.
 BudgetLimit = Literal[
@@ -30,14 +34,21 @@ class TurnBudget:
     """One turn's counters. Rounds, tool calls, model calls and web calls only grow;
     `input_tokens` is the round in hand's alone and is replaced every round."""
 
-    def __init__(self, limits: TurnLimits) -> None:
+    def __init__(self, limits: TurnLimits, on_call: Callable[[], None] | None = None) -> None:
         self.limits = limits
+        #: SOLUSDEV-330 P2: told of every model call noted here (a notice turn's ledger).
+        self._on_call = on_call
         self.model_rounds = 0
         self.tool_calls = 0
         self.model_calls = 0
         self.web_searches = 0
         self.web_fetches = 0
         self.input_tokens = 0
+
+    @property
+    def counts_calls(self) -> bool:
+        """SOLUSDEV-330 P7: each call noted here is already counted by `on_call` (one kind)."""
+        return self._on_call is not None
 
     def note_model_round(self) -> None:
         """The round about to run. Noted before `check()`, so it counts against its own cap."""
@@ -46,8 +57,15 @@ class TurnBudget:
     def note_model_call(self) -> None:
         """One gateway call carrying this turn's id: a round, the planner's tie-break, a screen
         read — noted where the call is made, before it starts. A round's call is noted before
-        `check()`, so the call about to be made counts against its own cap."""
+        `check()`, so the call about to be made counts against its own cap. `on_call` hears it
+        after it is counted; a hook that fails is logged and the turn goes on."""
         self.model_calls += 1
+        if self._on_call is None:
+            return
+        try:
+            self._on_call()
+        except Exception:
+            logger.warning("model-call hook failed at call %d", self.model_calls, exc_info=True)
 
     def note_tool_calls(self, n: int) -> None:
         self.tool_calls += n

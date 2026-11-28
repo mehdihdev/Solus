@@ -10,8 +10,9 @@ from conftest import add_member, bearer, me
 from solus_api.core.errors import APIError
 from solus_api.graph.read_scope import GraphReadScope, bind_scope, visibility_attrs
 from solus_api.hardware.presence import PreparePresence, PresenceRefusalError
-from solus_api.models import GraphEntity, Project, SolusEntry
+from solus_api.models import Artifact, GraphEntity, Project, SolusEntry
 from solus_api.services.artifacts import fetch_artifact_bytes
+from solus_api.storage.artifact_store import ArtifactNotFoundError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from test_firmware_presence import fixture_service
@@ -245,3 +246,59 @@ async def test_a_presence_plans_documents_are_read_by_whoever_sees_the_plan(
     await put(False)
     assert await bob_reads() == hidden  # a teammate's copy goes out with the robot too
     assert await _copies(client, base, bob_headers, copies) == (0, [404] * 2)
+
+
+async def test_deleting_a_plans_documents_keeps_what_the_plan_reads(
+    app: Any, client: Any, alice_headers: Any, db: Any, tmp_path: Any
+) -> None:
+    """P5b review round 1 (#4, ruling R3.1): a presence plan's source and binary have an owner.
+    Deleting the two `.solus` documents prepare filed them as removes the entries and their
+    nodes only: the artifacts' rows and bytes stay, and the plan still reads and flashes them.
+    A plain upload's entry still deletes its artifact."""
+    service, robot, brain = await fixture_service(client, alice_headers, db, tmp_path)
+    service.store = app.state.artifact_store  # the store the delete route removes bytes from
+    body = PreparePresence(profile_id="uno_avr", kind="heartbeat", channel="uno.alive")
+    plan = uuid.UUID((await service.prepare(robot, brain, body))["plan_id"])
+    await db.commit()
+    base = f"/api/v1/projects/{service.project_id}"
+    attrs = (await db.get(GraphEntity, plan)).attrs
+    owned = [uuid.UUID(attrs[key]) for key in ("source_artifact_id", "binary_artifact_id")]
+    found = await db.execute(
+        select(SolusEntry.id, SolusEntry.entity_id).where(SolusEntry.artifact_id.in_(owned))
+    )
+    entries = [tuple(row) for row in found]
+    assert len(entries) == 2
+    upload = await client.post(
+        f"{base}/artifacts",
+        headers=alice_headers,
+        data={"media_type": "text/plain"},
+        files={"file": ("notes.txt", b"plain notes", "text/plain")},
+    )
+    assert upload.status_code == 201, upload.text
+    plain = upload.json()["data"]["artifact_id"]
+    filed = await client.post(
+        f"{base}/solus/documentation/entries",
+        headers=alice_headers,
+        json={"kind": "artifact", "artifact_id": plain, "name": "notes"},
+    )
+    assert filed.status_code == 201, filed.text
+
+    codes = [
+        (await client.delete(f"{base}/solus/entries/{entry_id}", headers=alice_headers)).status_code
+        for entry_id in [*(entry_id for entry_id, _ in entries), filed.json()["data"]["id"]]
+    ]
+
+    assert codes == [204] * 3
+    db.expire_all()
+    for artifact_id in owned:
+        held = await db.get(Artifact, artifact_id)
+        assert held is not None and (held.deleted_at, held.retained) == (None, True)
+    for _, node_id in entries:
+        document = await db.get(GraphEntity, node_id)
+        assert document is not None and document.deleted_at is not None
+    assert (await service.preview(plan))[-1]["after"] == "// status only"
+    assert (await service.execute(plan))["status"] == "flashed"
+    gone = await db.get(Artifact, uuid.UUID(plain))
+    assert gone is not None and gone.deleted_at is not None
+    with pytest.raises(ArtifactNotFoundError):
+        await app.state.artifact_store.get(plain)

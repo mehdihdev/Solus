@@ -1,26 +1,26 @@
 # Workspace navigation
 
-<!-- Updated: 2026-09-15 | SOLUSDEV-262 incremental boundaries -->
+<!-- Updated: 2026-11-19 | SOLUSDEV-330 P2 focus and widgets rows; SOLUSDEV-262 incremental boundaries -->
 
 Updated for SOLUSDEV-242 Phases 1–4. Authority: `docs/architecture/workspace-navigation.md`.
 
-| Boundary            | Implementation                                                          | Responsibility                                                          |
-| ------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Screen              | `features/graph/WorkspaceScreen.tsx`                                    | Graph, layout and shared focus integration                              |
-| Snapshot            | `features/graph/useWorkspaceGraph.ts`                                   | Complete entities/relations; project version/TTL; auth isolation        |
-| Navigator           | `features/graph/navigation/GraphNavigator.tsx`                          | Bounded cards, breadcrumbs, paging and cross-links                      |
-| Type declaration    | `features/graph/navigation/nodeTypes.ts`                                | Registry declares containment children                                  |
-| Index               | `features/graph/navigation/graphIndex.ts`                               | Deterministic forest; cycles/multiple parents; projected links          |
-| Geometry            | `features/graph/navigation/layout.ts`                                   | Visible-level positions and stable origin                               |
-| Interaction         | `features/graph/navigation/useGraphNavigation.ts`                       | Wheel, zoom, paths and draft drag coordinates                           |
-| Overview framing    | `features/graph/navigation/viewportFraming.ts`, `GraphZoomControls.tsx` | Fit/100% presentation; world coordinates remain intact                  |
-| Presentation groups | `features/graph/navigation/useGroupPositions.ts`                        | Local account/project group positions, never graph UUID writes          |
-| Proposals           | `features/graph/navigation/GraphSuggestions.tsx`                        | Existing authorized proposals, floating evidence and explicit decisions |
-| Persistence         | `features/graph/useWorkspaceLayout.ts`                                  | Captured-identity write queue, pruning, conflict retry                  |
-| Focus               | `features/workspace/focusStore.ts`, `useSharedFocus.ts`                 | Real entity selection and ancestry to Live Bench/widgets                |
-| HTTP client         | `lib/api/workspace.ts`                                                  | Relation pagination and typed layout API                                |
-| API                 | `routers/workspace_layout.py` → `services/workspace_layout.py`          | ProjectCtx, validation, locking, metadata event                         |
-| Storage             | `models.WorkspaceLayout`                                                | Project FK, JSONB positions, optimistic version                         |
+| Boundary            | Implementation                                                          | Responsibility                                                                                      |
+| ------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Screen              | `features/graph/WorkspaceScreen.tsx`                                    | Graph, layout and shared focus integration                                                          |
+| Snapshot            | `features/graph/useWorkspaceGraph.ts`                                   | Complete entities/relations; project version/TTL; auth isolation                                    |
+| Navigator           | `features/graph/navigation/GraphNavigator.tsx`                          | Bounded cards, breadcrumbs, paging and cross-links                                                  |
+| Type declaration    | `features/graph/navigation/nodeTypes.ts`                                | Registry declares containment children                                                              |
+| Index               | `features/graph/navigation/graphIndex.ts`                               | Deterministic forest; cycles/multiple parents; projected links                                      |
+| Geometry            | `features/graph/navigation/layout.ts`                                   | Visible-level positions and stable origin                                                           |
+| Interaction         | `features/graph/navigation/useGraphNavigation.ts`                       | Wheel, zoom, paths and draft drag coordinates                                                       |
+| Overview framing    | `features/graph/navigation/viewportFraming.ts`, `GraphZoomControls.tsx` | Fit/100% presentation; world coordinates remain intact                                              |
+| Presentation groups | `features/graph/navigation/useGroupPositions.ts`                        | Local account/project group positions, never graph UUID writes                                      |
+| Proposals           | `features/graph/navigation/GraphSuggestions.tsx`                        | Existing authorized proposals, floating evidence and explicit decisions                             |
+| Persistence         | `features/graph/useWorkspaceLayout.ts`                                  | Captured-identity write queue, pruning, conflict retry                                              |
+| Focus               | `features/workspace/focusStore.ts`, `useSharedFocus.ts`                 | Real entity selection and ancestry to the Workspace widgets view (the bench does not consume focus) |
+| HTTP client         | `lib/api/workspace.ts`                                                  | Relation pagination and typed layout API                                                            |
+| API                 | `routers/workspace_layout.py` → `services/workspace_layout.py`          | ProjectCtx, validation, locking, metadata event                                                     |
+| Storage             | `models.WorkspaceLayout`                                                | Project FK, JSONB positions, optimistic version                                                     |
 
 | `.solus` UI | `features/graph/useSolusNodes.tsx`, `SolusNodeContent.tsx`, `SolusComposer.tsx` | Real-node menus, inline editing, concrete deletion confirmation |
 | `.solus` actions | `features/graph/solusActions.ts`, `workspaceFocus.ts` | Existing upload/SOL/text flows, guarded refresh and focus invalidation |
@@ -51,8 +51,17 @@ No provider or sync dependency exists in the navigator. Physical robots follow i
 | Local evidence | `hardware/topology_proposals.py` | Native single-file grants → read-only, digest-bound extraction review |
 | Evidence parsers | `hardware/topology_evidence.py`, `hardware/topology_observations.py`; Live Bench `hardware/topology_extractors.py` | Bounded immutable firmware/config/onboard/schematic candidates |
 | Widget roots | `features/graph/widgetRegistrationProjection.ts`, `useWidgetRegistrations.ts` | Real persisted roots, one-time legacy reconciliation, postcommit graph refresh |
-| Bench sessions | `features/bench/BenchScreen.tsx`, `SavedRobotConnections.tsx` | No-focus discovery, accepted-config connection and explicit disconnected state |
-| Bench focus | `livebench/focus_scope.py`, `features/bench/DeviceBenchView.tsx` | Source-current robot/host reachability; bounded device batches and permanent scope epochs |
+| Bench screen | `features/bench/BenchScreen.tsx` and its folders `layout`, `data`, `windows`, `panels`, `header`, `addmenu`, `sessionsbar`, `actions`, `sol` | The bench of `docs/wireflows/live-bench.md` (SOLUSDEV-330 P2): part windows from one part-view read, sessions started from the add menu, SOL, or the Hardware page |
+| Bench focus | `livebench/focus_scope.py` | Source-current robot/host reachability for a focused device read; bounded device batches |
+| Widgets view | `features/workspace/widgets/WorkspaceWidgetsView.tsx`, `BenchCanvasHost.tsx` | The widget canvas as a view of its own, opened from the Live Bench card, with a Back button (moved from Live Bench in SOLUSDEV-330 P2) |
+| Simulation anchor | `features/graph/simulationAnchor.ts` | The client-only Simulation node (SOLUSDEV-330 P9): `account:simulation:<projectId>`, type `simulation_anchor`, the `integration` sentinel domain, never in a focus path or the layout PUT; the one-shot select request |
+| Simulation hook | `features/graph/useSimulationAnchor.ts` | The anchor merged into the Workspace snapshot, the one-shot select on mount, the panel's props |
+| Simulation panel | `features/graph/sidebar/SimulationSidebar.tsx` | Simulators, scene files, simulation models with `Run`, the project's tests from `.solus` › Tests, `Run on Live Bench`; names as text, a hidden part as `a part you cannot see` |
+| Simulation client | `features/graph/sidebar/simulationApi.ts` | Typed `GET …/bench/simulation` and its strict decoder, the stored-test decoder, a test's status words, part words |
+| Sync section | `features/graph/sync/SyncSection.tsx`, `useSyncSection.ts`, `SYNC_COPY` | SOLUSDEV-330 P8b: a source-backed node's Sync section (status, change chip, `Sync this node`, the policy radio, the cost box, the owner line, Used by), in the CAD node panel and the generic rail; read on open and on `graph.changed`, never polled |
+| Sync client | `features/graph/sync/syncApi.ts` | Typed sync routes (`docs/api/workspace.md` "Sync per node") and their strict decoders |
+| Review panel | `features/graph/sync/ReviewPanel.tsx` | `Review changes`: a staged sync's Used-by changes first, `Apply` with no connector call, `Discard` |
+| Badge feeder | `features/graph/sync/useSyncMarks.ts` | One marks read, again on `graph.changed`; feeds `sourceChanged` to `RobotTopologyGraph`'s `badgeFor` (the B5 slot) |
 
 The completed wiring, firmware diff, CAD review, retained run and provisioned deployment
 boundaries are mapped in [Hardware and Live Bench](livebench.md). Native source grants remain

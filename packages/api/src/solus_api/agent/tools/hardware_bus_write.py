@@ -34,6 +34,7 @@ from solus_api.hardware.guided import ROUTINE_MOVING_WORDS, WRITE_UNKNOWN_WORDS,
 from solus_api.hardware.guided_plan import SCAN_IDS, _rule_words
 from solus_api.hardware.interrupted import clear_interrupted
 from solus_api.hardware.routines import ROUTINES, RoutineRefused
+from solus_api.livebench.robot_link import bus_route
 from solus_api.livebench.sessions import DeviceBusyError
 
 logger = logging.getLogger("solus.agent.tools.hardware_bus_write")
@@ -94,6 +95,14 @@ def _bus_error(exc: BaseException) -> ToolException | None:
     return None
 
 
+async def routed_delay(tool: Any, target: Any) -> dict[str, int] | None:
+    """The relay's delay for a target behind a robot computer (None here), or the tool's refusal."""
+    try:
+        return await bus_route.relay_measured(tool.local, target)
+    except bus_route.RouteRefusal as exc:
+        raise bus_refusal(tool.project_id, tool.user_id, None, str(exc), exc.code) from None
+
+
 async def clear_stopped_notice(
     sessions: Any, project_id: uuid.UUID, user_id: uuid.UUID, robot_id: object
 ) -> None:
@@ -110,7 +119,8 @@ class BusWrite(BusCard):
     working_line = "Preparing to change one setting on a servo motor"
     description = (
         "Set a servo motor's ID (to one of the robot's motor IDs) or turn its torque off, on an "
-        "adapter plugged into this computer. `id` is the motor's current ID. Parks a card."
+        "adapter plugged into this computer or into a robot computer you connected. `id` is the "
+        "motor's current ID. Parks a card."
     )
     params = {
         "type": "object",
@@ -175,6 +185,7 @@ class BusWrite(BusCard):
             "area": rule["area"],
             "models": list(rule["models"]),
             "consequence": single_line(rule["consequence"], 120),
+            **({"delay": delay} if (delay := await routed_delay(self, target)) else {}),
         }
 
     def _check_id(self, ref: str, target: Any, current: int, value: int) -> None:
@@ -255,10 +266,12 @@ class BusWrite(BusCard):
         ref = target.device_ref
         if _stable(target.stamp()) != _stable(shown["target"]):
             raise self._refuse(ref, _CHANGED)
+        routed = {"routed": await routed_delay(self, target) is not None}
         handle = None
         try:
-            handle = await asyncio.to_thread(
-                self.local.open_bus,
+            handle = await bus_route.open_bus_owned(
+                self.local,
+                target.route,
                 ref,
                 target.driver_id,
                 target.params,
@@ -290,7 +303,7 @@ class BusWrite(BusCard):
                 [
                     (
                         "hardware.bus_written",
-                        {k: result[k] for k in ("field", "verified", "skipped")},
+                        {k: result[k] for k in ("field", "verified", "skipped")} | routed,
                     )
                 ],
             )

@@ -3,6 +3,7 @@ import type {
   BenchDeviceRecent,
   BenchSignalSeries
 } from '../../lib/api/resources'
+import { withinCodePoints } from './data/benchText'
 
 const DISPLAYS: readonly BenchChannelDisplay[] = [
   'plot',
@@ -29,9 +30,9 @@ function record(value: unknown): Record<string, unknown> {
     throw new Error('Invalid telemetry')
   return value as Record<string, unknown>
 }
+/** A string of 1 to `max` code points, as the server counts. */
 function text(value: unknown, max: number): string {
-  if (typeof value !== 'string' || !value.length || value.length > max)
-    throw new Error('Invalid telemetry text')
+  if (!withinCodePoints(value, max)) throw new Error('Invalid telemetry text')
   return value
 }
 function list(value: unknown, max: number): unknown[] {
@@ -42,10 +43,10 @@ function finite(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Invalid range')
   return value
 }
-/** A channel's declared display and display range (SOLUSDEV-326), checked like the rest. */
+/** A channel's declared display and display range (SOLUSDEV-326). An unknown display
+ * decodes as absent (a plot); the range is checked like the rest. */
 function presentation(row: Record<string, unknown>): Pick<BenchSignalSeries, 'display' | 'range'> {
   const display = DISPLAYS.find((known) => known === row.display)
-  if (row.display !== undefined && display === undefined) throw new Error('Invalid display')
   const shown = display ? { display } : {}
   if (row.range === undefined) return shown
   const range = record(row.range)
@@ -53,11 +54,14 @@ function presentation(row: Record<string, unknown>): Pick<BenchSignalSeries, 'di
   if (min >= max) throw new Error('Invalid range')
   return { ...shown, range: { min, max } }
 }
+/** A declared channel role; an unknown one decodes as `null` (no role). */
+function knownRole(role: unknown): BenchSignalSeries['display_role'] {
+  if (role === undefined || role === 'primary' || role === 'diagnostic') return role
+  return null
+}
 function series(value: unknown): BenchSignalSeries {
   const row = record(value)
-  const role = row.display_role
-  if (role !== undefined && role !== null && role !== 'primary' && role !== 'diagnostic')
-    throw new Error('Invalid role')
+  const role = knownRole(row.display_role)
   return {
     signal: text(row.signal, 128),
     display_role: role,
@@ -104,17 +108,32 @@ export function decodeBenchFrame(
   return devices
 }
 
-export function isBenchHeartbeat(raw: unknown, project: string, session: string): boolean {
+export type BenchFrameKind = 'telemetry' | 'heartbeat' | 'other'
+
+/** Classifies one stream frame. Oversized, non-JSON or non-object frames throw; a
+ * telemetry or heartbeat frame for another project or session throws; any other
+ * `type` (or none) is `'other'`, which clients ignore. */
+export function benchFrameKind(raw: unknown, project: string, session: string): BenchFrameKind {
   if (typeof raw !== 'string' || raw.length > 4_194_304) throw new Error('Invalid frame')
   const frame = record(JSON.parse(raw))
-  if (frame.type !== 'heartbeat') return false
+  if (frame.type !== 'telemetry' && frame.type !== 'heartbeat') return 'other'
   if (frame.project_id !== project || frame.session_id !== session)
-    throw new Error('Wrong heartbeat scope')
-  return true
+    throw new Error('Wrong frame scope')
+  return frame.type
 }
 
-/** A single authenticated read-only connection. Reconnect is bounded; REST is
- * available immediately on loss. No motion/control frames or URL credentials. */
+export function isBenchHeartbeat(raw: unknown, project: string, session: string): boolean {
+  return benchFrameKind(raw, project, session) === 'heartbeat'
+}
+
+/** Close codes after which the socket never comes back: a refused frame (1008) and the
+ * server's scope and auth refusals. A normal close (1000) may reconnect. */
+const FINAL_CLOSE_CODES: readonly number[] = [1008, 4400, 4401, 4403, 4404]
+/** Reconnects after this many failures in a row stop; a valid frame starts the count again. */
+const MAX_FAILURES_IN_A_ROW = 5
+
+/** A single authenticated read-only connection. Reconnect is bounded to five failures in a
+ * row; REST is available immediately on loss. No motion/control frames or URL credentials. */
 export function connectBenchStream(options: {
   baseUrl: string
   project: string
@@ -156,9 +175,10 @@ export function connectBenchStream(options: {
     current.onmessage = (event) => {
       if (!active()) return
       try {
-        if (!isBenchHeartbeat(event.data, options.project, options.session)) {
+        const kind = benchFrameKind(event.data, options.project, options.session)
+        if (kind === 'telemetry')
           options.receive(decodeBenchFrame(event.data, options.project, options.session))
-        }
+        if (kind !== 'other') attempts = 0
         watch()
       } catch {
         options.unavailable()
@@ -175,7 +195,7 @@ export function connectBenchStream(options: {
       if (!active()) return
       clearTimeout(deadline)
       options.unavailable([4401, 4403, 4404].includes(event.code))
-      if ([4400, 4401, 4403, 4404, 1000, 1008].includes(event.code) || attempts >= 5) return
+      if (FINAL_CLOSE_CODES.includes(event.code) || attempts >= MAX_FAILURES_IN_A_ROW) return
       retry = setTimeout(open, Math.min(1000 * 2 ** attempts++, 16_000))
     }
   }

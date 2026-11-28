@@ -54,8 +54,11 @@ function dispatchFrame(
   event: Exclude<ProjectEvent, { type: 'access.revoked' }>,
   handlers: FrameHandlers
 ): void {
-  if (event === 'ready') handlers.onReady?.()
-  else if (event === 'graph.changed') {
+  if (event === 'ready') {
+    // Frames lost while the socket was down: every findings reader reads again.
+    useLiveRevisionStore.getState().bump([findingsLiveKey(projectId)])
+    handlers.onReady?.()
+  } else if (event === 'graph.changed') {
     // Findings are graph nodes too: a committed change may have raised or cleared some.
     useLiveRevisionStore.getState().bump([findingsLiveKey(projectId)])
     handlers.onChanged()

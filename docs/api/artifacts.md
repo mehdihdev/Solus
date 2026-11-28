@@ -22,6 +22,9 @@ companion input) · API.md §1.4 conventions (envelope, errors, rate-limit heade
 **Amended under SOLUSDEV-252 P6** (tier-1, ADR-032 — agent-editable, the MR review is the
 approval gate): §6 documents the **PDF artifact kind** and the `read_document` flow, the
 first SERVER-SIDE producer and consumer of artifact bytes (no HTTP route added).
+**Amended under SOLUSDEV-330 P7** (tier-1): §3 documents two more owned kinds, a look's stills
+and its note (`bench.look_still`, `bench.look_note`), reserved on upload and read only through
+the look routes.
 **Consumers:** the companion (BRG-04) uploading bulk MCP tool output (KiCad/EDA exports) that a
 `tool_result` references instead of inlining; the sync acquirer (T4c/KiCad MCP sync worker) that
 fetches the bytes exactly once; SOL vision/analysis steps that lazily fetch an artifact's bytes.
@@ -126,6 +129,61 @@ the anti-forgery anchor of §4.3. All other columns above already exist (`models
 Unknown id, another project's artifact, soft-deleted (consumed/expired), or a `PRIVATE`
 artifact you didn't create → `404` (no existence oracle — mirrors `agent-tool.md` §6's
 "NOT_FOUND, not UNAUTHORIZED").
+
+**A bench run's own files (SOLUSDEV-330 P4).** In a member's view (`current_scope(project_id).viewer_id`
+set), the metadata route, the content route (§4) and `fetch_artifact_bytes` answer the same `404`
+as for an unknown artifact for a bench recording segment (`source_tool` `bench.recording`,
+`services/artifacts.py:RECORDING_TOOL`) and for a run's sensor file (`source_tool`
+`bench.run_sensor`, `RUN_SENSOR_TOOL`, the mark a run's save gives each sensor file it lists), for
+every member, the run's recorder included: those files are read per viewer through the run's own
+routes only ([bench-runs.md](bench-runs.md), "A run's files"). The artifact's own `source_tool`
+decides, so the refusal holds after its run's attrs change or the run is deleted; a sensor file of
+a run saved before P4 carries no mark and is served as before (a stated residual). The system view,
+which the run routes read in, is not refused. The upload route (§2) refuses `source_tool`
+`bench.recording` and `bench.run_sensor` (`422 validation_error`, `source_tool is reserved`), so
+no member can file bytes as either.
+
+**Look stills and notes (SOLUSDEV-330 P7).** A look at a bench camera that raises a warning keeps
+at most 3 stills and its words as two owned kinds ([bench-sessions.md](bench-sessions.md) §16,
+[findings.md](findings.md) §5): `bench.look_still` (`services/artifacts.py:LOOK_STILL_TOOL`,
+`image/jpeg`) and `bench.look_note` (`LOOK_NOTE_TOOL`, `application/json`, at most 4 KiB).
+
+- **Reserved on upload.** Both join `OWNED_TOOLS` (the reserved-kinds set the upload check reads,
+  so it narrows what an upload may name), so the upload route refuses either name
+  (`422 validation_error`, `source_tool is reserved`) and no member can file bytes as a look's.
+- **Refused by every generic route.** The run-file rule (`_run_file`) holds both kinds, so the
+  metadata route, the content route (§4) and `fetch_artifact_bytes` answer `404`, as for an
+  unknown artifact, to every member, the look's billed person included; the system view is not
+  refused. They are read only through the look routes (`GET .../bench/looks/{finding_id}` and
+  `.../stills/{artifact_id}`, bench-sessions.md §16.7), after the finding, the camera's
+  visibility (and, for a recording, the run's) and the artifact's kind were checked, and the
+  bytes are then read under the system view.
+- **How they are stored.** As a run's video segment is: the bytes first, then the row
+  (`media_type`, `source_tool` the kind, `tool_call_id` the look's bucket: the live camera
+  session's id, or the run id), then `retained = True`, so neither the TTL sweep nor one-shot
+  consumption (§4.2) touches them. A failure after the bytes were stored deletes those bytes.
+  `tool_call_id` holding the bucket makes the bound one query: the live rows of the two kinds
+  with that `tool_call_id` in the project hold at most 8 MiB (`LOOK_BUCKET_MAX_BYTES`; stills
+  are dropped from the last first, the note always fits).
+- **The note's JSON** (keys in this order): `{"version": 1, "look_id", "finding_id", "run_id": <the run id, or null>, "camera_id", "trigger", "at": <the moment, ISO>, "sees", "what", "stills": [{"artifact_id", "at", "width", "height"}]}`.
+  `finding_id` is filled after the raise, in the same transaction.
+- **Lifetime** (decision 38, 7.3: "kept with the run when the session is recorded, else as long
+  as the finding"). Both kinds are `retained`. A live look made while its camera session records
+  carries that run's id in its finding's evidence and in its note (`run_id`), and its finding is
+  filed into the run at the stop, so its stills belong to the run: the run's delete must delete
+  them. A look at a recording carries its run's `run_id` likewise. Any other live look's stills
+  live as long as its finding row. No path deletes a finding row or a run today, so in practice
+  they stay until such a delete exists; that delete must remove every look artifact whose note
+  names the run (`run_id`) or the finding (`finding_id`), and those its evidence names
+  (`still_ids`, `note_id`).
+
+**Twin meshes (SOLUSDEV-330 P8).** `bench.twin_mesh` (`services/artifacts.py:TWIN_MESH_TOOL`,
+`application/json`, `retained`, no `.solus` entry) joins the reserved source tools (`OWNED_TOOLS`
+and the run-file rule `_run_file`): never uploaded (the upload route refuses the name, `422
+validation_error`, `source_tool is reserved`), never served by the generic routes (`404` to every
+member), never claimed by a run import as a sensor file; read only through the twin's mesh route
+for a CAD node the viewer may read ([bench-scene.md](bench-scene.md) "The twin"); deleted with its
+source and its project, bytes included ([twin-meshes.md](../schemas/twin-meshes.md)).
 
 ## 4. GET /api/v1/projects/{project_id}/artifacts/{artifact_id}/content — bytes (member+)
 
@@ -258,6 +316,9 @@ checks; (b) there is **no bucket infrastructure yet** (F11 — dev runs on the l
 (`ProjectCtx` + `artifact_is_accessible` + one-shot bookkeeping). When F11 lands the bucket and a
 real >8 MiB need arrives, presigning becomes a scoped follow-up amendment to this file.
 
+A recording file takes its own route (bench-runs.md, 'Recordings from a file'), not the artifact
+upload (SOLUSDEV-330 P6).
+
 ---
 
 ## 6. PDF artifacts and the `read_document` flow (SOLUSDEV-252 P6)
@@ -275,10 +336,10 @@ document kept files it into the project `.solus`, which flips `retained` (§4.2)
 
 **Two sources, one shape.**
 
-| `source`                  | What happens                                                                                                                                                                     |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{"url": "https://…"}`    | `documents/fetch.py` fetches it (SSRF guard below), then `create_artifact` mints the PDF artifact above; the tool returns its `artifact_id` so a later call can re-read the pages |
-| `{"artifact_id": "…"}`    | `services.artifacts.fetch_artifact_bytes` reads a PDF already in this project                                                                                                    |
+| `source`               | What happens                                                                                                                                                                      |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{"url": "https://…"}` | `documents/fetch.py` fetches it (SSRF guard below), then `create_artifact` mints the PDF artifact above; the tool returns its `artifact_id` so a later call can re-read the pages |
+| `{"artifact_id": "…"}` | `services.artifacts.fetch_artifact_bytes` reads a PDF already in this project                                                                                                     |
 
 Exactly one of the two; both (or neither) → `invalid_args`.
 

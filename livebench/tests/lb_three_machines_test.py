@@ -665,5 +665,7 @@ def test_synthetic_scene_run_observers_preserve_machine_and_unit_boundaries() ->
         changed = manifest.packets[50]
         assert SessionObservers().add(changed) == []  # reconnect never inherits another baseline
     first, second = list(manifests.values())[:2]
-    with pytest.raises(ValueError, match="same robot"):
+    # SOLUSDEV-330 P1: a run may be of a part, so two runs compare when they share a root or a
+    # recorded part; two different robots share neither.
+    with pytest.raises(ValueError, match="share a root or a recorded part"):
         compare(first, second)

@@ -17,13 +17,19 @@ from typing import Any, cast
 import pytest
 from conftest import me
 from fastapi import FastAPI
+from fixtures.session_clocks import fixed_arrival_clock
 from httpx import AsyncClient
 from solus_api.connectors.live import LiveStatus
 from solus_api.graph.codec import from_wire
 from solus_api.hardware import detection_service
 from solus_api.hardware.connections import HardwareConnections, connection_state
 from solus_api.hardware.host_topology import LocalHostProvider
-from solus_api.hardware.local_runtime import BrainsConnection
+from solus_api.hardware.local_runtime import (
+    BrainsConnection,
+    SessionPlan,
+    plan_session,
+    prepare_session,
+)
 from solus_api.livebench.sessions import (
     DeviceBusyError,
     DeviceNotFoundError,
@@ -33,7 +39,7 @@ from solus_api.livebench.sessions import (
 from solus_api.models import GraphEntity
 from sqlalchemy.ext.asyncio import AsyncSession
 from test_bench_robot_provider import _configure, _robot_project, _robot_session_body
-from test_bench_router import FakeLocal, TapConn, wire_packet
+from test_bench_router import T0, FakeLocal, TapConn, wire_packet
 from test_hardware_identity_list import _brain, _two_brains
 from test_sessions import FakeConn
 
@@ -291,6 +297,93 @@ async def test_every_brain_opens_for_the_requesting_member(
     assert claims == [(uuid.UUID(project), uuid.UUID(alice))] * 3  # two brains, then the single
 
 
+# ------------------------------------------------- SOLUSDEV-330 P1: only the brains asked for
+
+
+async def _two_brain_plan(
+    client: AsyncClient, headers: dict[str, str], app: FastAPI, local: Any, config: dict[str, Any]
+) -> tuple[SessionPlan, uuid.UUID]:
+    """The session plan of a robot saved with `config`, and the member it is prepared for."""
+    account = uuid.UUID((await me(client, headers))["id"])
+    project, robot = await _robot_project(client, headers)
+    await _save_config(client, headers, project, {**config, "entity_id": robot})
+    async with app.state.sessionmaker() as session:
+        subject = await session.get(GraphEntity, uuid.UUID(robot))
+        assert subject is not None
+        return await plan_session(local, session, uuid.UUID(project), subject), account
+
+
+async def test_prepare_session_with_only_refs_prepares_that_brain_and_reports_no_other(
+    client: AsyncClient, alice_headers: dict[str, str], app: FastAPI
+) -> None:
+    """A session of picked parts opens only the brains that carry them: a brain left out is
+    neither prepared nor opened, and is not this session's to call unreachable."""
+    local = app.state.bench_local = _BrainsLocal("AAA")  # unplugged, and never tried
+    plan, account = await _two_brain_plan(
+        client, alice_headers, app, local, _two_brains(uuid.uuid4())
+    )
+
+    opener = await prepare_session(local, plan, account, only_refs=frozenset({"usb:BBB"}))
+
+    assert [ref for _, ref, _ in opener.documents] == ["usb:BBB"]
+    assert opener.unreachable == {}
+    assert opener.device["device_ref"] == "usb:BBB"
+    assert opener.label == "Robot Follower (usb:BBB)"
+    await opener.open()
+    assert local.attempts == ["BBB"]
+    assert "unreachable" not in opener.device
+
+
+async def test_prepare_session_with_only_refs_skips_a_brain_this_host_cannot_open(
+    client: AsyncClient, alice_headers: dict[str, str], app: FastAPI
+) -> None:
+    """A brain with no device bound, or reached through another computer, is reported only by
+    a session that asked for it."""
+    local = app.state.bench_local = _BrainsLocal()
+    onboard = {
+        "kind": "onboard",
+        "binding": {"kind": "usb_serial", "binding": "CCC"},
+        "via": "usb:AAA",
+        "protocol": {"driver_id": "relay", "params": {}},
+    }
+    config = {
+        "schema_version": 2,
+        "identity": [_brain("AAA", "left-driver"), onboard, {"kind": "mcu"}],
+        "provenance": {"identity": USER},
+    }
+    plan, account = await _two_brain_plan(client, alice_headers, app, local, config)
+
+    only_first = await prepare_session(local, plan, account, only_refs=frozenset({"usb:AAA"}))
+    with_remote = await prepare_session(
+        local, plan, account, only_refs=frozenset({"usb:AAA", "usb:CCC"})
+    )
+
+    assert [ref for _, ref, _ in only_first.documents] == ["usb:AAA"]
+    assert only_first.unreachable == {}
+    assert with_remote.unreachable == {
+        1: ("usb:CCC", "This brain is reached through another computer.")
+    }
+
+
+async def test_prepare_session_with_no_only_refs_prepares_every_brain_as_before(
+    client: AsyncClient, alice_headers: dict[str, str], app: FastAPI
+) -> None:
+    local = app.state.bench_local = _BrainsLocal("BBB")
+    plan, account = await _two_brain_plan(
+        client, alice_headers, app, local, _two_brains(uuid.uuid4())
+    )
+
+    default = await prepare_session(local, plan, account)
+    stated = await prepare_session(local, plan, account, only_refs=None)
+
+    for opener in (default, stated):
+        assert [ref for _, ref, _ in opener.documents] == ["usb:AAA", "usb:BBB"]
+        assert opener.unreachable == {}
+    await stated.open()
+    assert local.attempts == ["AAA", "BBB"]
+    assert stated.device["unreachable"] == [{"device_ref": "usb:BBB", "error": NOT_CONNECTED}]
+
+
 # ------------------------------------------------------------------------- a busy device
 
 
@@ -424,11 +517,12 @@ async def test_every_start_path_refuses_a_robot_confirmed_on_another_machine(
 # --------------------------------------------------------------------------- a lone part
 
 
-async def test_a_lone_parts_session_resolves_its_telemetry_and_runs_no_robot_evaluator(
+async def test_a_lone_parts_session_resolves_its_telemetry_and_is_judged_under_the_part_itself(
     client: AsyncClient, alice_headers: dict[str, str], app: FastAPI
 ) -> None:
     """A detected board kept as a part on its own is keyed by its device ref, so what it streams
-    lands on it; its session carries its own channels and is not a robot's to judge."""
+    lands on it; its session carries its own channels and is judged under the part itself
+    (SOLUSDEV-330 P1: every session is judged)."""
     views: list[SessionView] = []
 
     class _EvaluatorRecorder:
@@ -437,7 +531,9 @@ async def test_a_lone_parts_session_resolves_its_telemetry_and_runs_no_robot_eva
             return asyncio.create_task(asyncio.sleep(3600))
 
     app.state.bench_sessions = SessionManager(
-        app.state.telemetry_plumbing, evaluator_factory=lambda view: _EvaluatorRecorder()
+        app.state.telemetry_plumbing,
+        evaluator_factory=lambda view: _EvaluatorRecorder(),
+        clock=fixed_arrival_clock(T0),  # SOLUSDEV-330 P3: its packets are dated T0
     )
     local = app.state.bench_local = _BrainsLocal()
     project, _ = await _robot_project(client, alice_headers)
@@ -475,7 +571,8 @@ async def test_a_lone_parts_session_resolves_its_telemetry_and_runs_no_robot_eva
         )
     ).json()["data"]
     assert detail["counts"] == {"ingested": 1, "unresolved": 0}
-    assert views == []
+    (view,) = views
+    assert view.root_of(uuid.UUID(part["id"])) == uuid.UUID(part["id"])
     await app.state.bench_sessions.aclose_all()
 
 

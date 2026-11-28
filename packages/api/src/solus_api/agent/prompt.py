@@ -265,8 +265,8 @@ _HARDWARE_LOOK: Final = (
     "you cannot identify streaming as it is rather than guess. Listening is free; "
 )
 HARDWARE_NOTE: Final = _HARDWARE_LOOK + (
-    "anything that "
-    "restarts, writes to, flashes or moves hardware, or writes the graph, parks a card. "
+    "anything that restarts, writes to, flashes or moves hardware, or adds, links or changes "
+    "hardware in the workspace, parks a card. "
     "A robot computer is reached over SSH: hardware.find_hosts connects to nothing; contacting "
     "a name only you gave, trusting a new host key, installing the agent, allowing a folder, "
     "writing a file and restarting a service each park a card; reading a found computer's host "
@@ -283,6 +283,30 @@ HARDWARE_READS_NOTE: Final = _HARDWARE_LOOK + (
 NO_HARDWARE_NOTE: Final = (
     "Hardware tools run only on a local Solus API; this API is hosted, so what is plugged into "
     "the person's computer is out of your reach here — say so when asked to find or onboard it."
+)
+#: SOLUSDEV-330 P1-18: how SOL reasons on the bench, where the run reads are registered
+#: (`agent/tools/bench_registration.py`). ONE constant, byte-stable and vendor-free, like the
+#: hardware note. No camera sentence before a tool can look at one (P7): the prompt never promises
+#: a tool the turn does not offer.
+BENCH_NOTE: Final = (
+    "The bench holds live sessions and recorded ones. Before you judge a part, say what can and "
+    "cannot be checked yet: a part with no limit and no baseline has nothing to be judged "
+    "against. A datasheet or config limit outranks a band measured in a baseline. Compare with "
+    "an earlier session only when bench.list_runs shows one, or with a simulation result. When "
+    "a part has no reference, offer a baseline through ask_user; bench.set_baseline is a card "
+    "the person approves."
+)
+#: Where the session tools are registered too (a local API): they only listen or record.
+BENCH_SESSIONS_NOTE: Final = (
+    "In Build, bench.start_session, bench.stop_session and bench.record only listen or record, "
+    "and run at once; a start that would restart a running board parks an approval first. "
+    "Stopping a session or its recording also stops a hardware routine running in it: the arm "
+    "holds where it is."
+)
+#: Added to the sessions note when every other action of the turn parks a card.
+_BENCH_SESSIONS_CARDED: Final = (
+    "That holds also now, while every other action parks a card: listening, stopping and "
+    "recording run at once."
 )
 #: Build's line when every action the turn proposes parks a card (`force_confirmation`: the
 #: Hardware page always sends it, SOLUSDEV-326).
@@ -416,6 +440,17 @@ def _mode_line(action_mode: ActionMode, *, every_action_carded: bool) -> str:
     )
 
 
+def _bench_note(bench: bool, bench_sessions: bool, every_action_carded: bool) -> str | None:
+    """The bench's note for the turn's bench tools, or None when it offers no run read."""
+    if not bench:
+        return None
+    if not bench_sessions:
+        return BENCH_NOTE
+    if every_action_carded:
+        return f"{BENCH_NOTE} {BENCH_SESSIONS_NOTE} {_BENCH_SESSIONS_CARDED}"
+    return f"{BENCH_NOTE} {BENCH_SESSIONS_NOTE}"
+
+
 def system_prompt(
     mode: SolMode,
     custom_instruction: str | None = None,
@@ -429,6 +464,8 @@ def system_prompt(
     hardware: bool | None = None,
     hardware_cards: bool = True,
     every_action_carded: bool = False,
+    bench: bool = False,
+    bench_sessions: bool = False,
 ) -> str:
     """The ONLY instruction text in the prompt. Solus-authored end to end — no
     ingested content ever reaches this position (ADR-016 for the mode note).
@@ -463,6 +500,11 @@ def system_prompt(
     the note is `HARDWARE_READS_NOTE`.
     `every_action_carded` is the request's `force_confirmation`: Build's line then says every
     action parks a card.
+
+    `bench` (SOLUSDEV-330) says whether the turn carries the bench's run reads: True adds
+    `BENCH_NOTE` after the hardware note; `bench_sessions` whether it carries the session tools
+    too, which adds `BENCH_SESSIONS_NOTE` (and, with `every_action_carded`, that they still run
+    at once).
     """
     # Function-local: expertise reads the graph's models, which this module never loads;
     # front_app imports this module.
@@ -480,6 +522,8 @@ def system_prompt(
     if hardware is not None:
         local = HARDWARE_NOTE if hardware_cards else HARDWARE_READS_NOTE
         parts.append(local if hardware else NO_HARDWARE_NOTE)
+    if (bench_note := _bench_note(bench, bench_sessions, every_action_carded)) is not None:
+        parts.append(bench_note)
     if front_app is not None:
         parts.append(route_note(front_app))
     fence = nonce or new_nonce()

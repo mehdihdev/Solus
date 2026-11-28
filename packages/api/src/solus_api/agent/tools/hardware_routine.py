@@ -45,8 +45,10 @@ from solus_api.hardware.routines import (
 from solus_api.hardware.runtime import brains_of, resolve_runtime_config
 from solus_api.hardware.store import robot_root
 from solus_api.livebench.findings.raised_fanout import RAISED, SEVERE, severe_ids
+from solus_api.livebench.robot_link import bus_route
 from solus_api.livebench.runs import service as runs_service
 from solus_api.livebench.runs.models import RoutineRecord
+from solus_api.livebench.sessions import SessionNotFoundError
 from solus_api.models import GraphEntity, SolMode, User
 
 logger = logging.getLogger("solus.agent.tools.hardware_routine")
@@ -69,6 +71,10 @@ OPEN_FINDING: Final = (
 CHANGED: Final = "What this card showed has changed. Nothing moved."
 DRIFT: Final = "The arm moved since this card; ask again."
 DID_NOT_START: Final = "The routine did not start. Nothing moved."
+RECORDING_FIRST: Final = (
+    "Stop the recording of {robot} first: a routine files its own run. Nothing moved."
+)
+EVERY_JOINT: Final = "Put every joint this routine moves on Live Bench first."
 NO_FRESH: Final = "{robot} has no fresh readings yet: wait a moment and ask again."
 SIM_NOTE: Final = "Sim is evidence, not proof of safety."
 _ID: Final = {"type": "string", "pattern": "^[0-9a-fA-F-]{36}$"}
@@ -236,11 +242,22 @@ class RunHardwareRoutine(BusCard):
                 target, brain, live, bench = await self._arm(session, robot_id, name)
                 wires = await self._wires(session, target, brain, live)
                 shown = await self._plan_from(session, asked, wires, starts, robot_id, name)
+                try:  # SOLUSDEV-330 P12: behind a computer the measured fit (R19, R5); here R22
+                    delay = await bus_route.routine_fit(self.local, target, shown["plan"], live)
+                    if delay is None:
+                        await bus_route.calibrated_through(
+                            session, self.project_id, self.user_id, brain, shown["plan"]["joints"]
+                        )
+                except bus_route.RouteRefusal as exc:
+                    raise self._refuse(str(exc), exc.code) from None
+        self._require_heard(shown["plan"], bench, name)  # at the plan and again at the launch
         shown.update(
             session_id=str(bench),
             device_ref=target.device_ref,
             device_label=target.device_label,
             asked=asked,
+            route=target.route,
+            **({"delay": delay} if delay else {}),
         )
         return shown, {k: float(w["start"]) for k, w in wires.items() if w["start"] is not None}
 
@@ -271,7 +288,13 @@ class RunHardwareRoutine(BusCard):
             for s in self._active_real_sessions()
             if s.robot_entity_id == robot_id and s.status == "active"
         }
+        refs = bus_route.routed_refs(brains)  # SOLUSDEV-330 P12 (D1): a bus behind a robot computer
+        if refs and self.bench_sessions is not None:
+            robots = set(live.values())
+            for sid, held in self.bench_sessions.holders(self.project_id, self.user_id, refs):
+                live.update({r: sid for r in held if sid in robots and r not in live})
         bound = [b for b in brains if b.identity is not None]
+        bound = bus_route.bus_brains(bound)  # an adapter behind a computer, never the computer
         mine = [b for b in bound if b.identity is not None and b.identity.device_ref in live]
         chosen = (mine or bound)[:1]
         if not chosen or chosen[0].identity is None:
@@ -280,12 +303,13 @@ class RunHardwareRoutine(BusCard):
         target = await bus_target(session, self.project_id, self.user_id, self.local, ref)
         if not mine or (target.subject or {}).get("id") != str(robot_id):
             raise self._refuse(NO_SESSION.format(robot=name), ToolErrorCode.UNAVAILABLE)
-        return target, pick, await self._ticks(ref, name), live[ref]
+        return target, pick, await self._ticks(ref, name, target.route), live[ref]
 
-    async def _ticks(self, ref: str, name: str) -> dict[int, int]:
+    async def _ticks(self, ref: str, name: str, route: Any = None) -> dict[int, int]:
+        facade = bus_route.local_for(self.local, route)  # SOLUSDEV-330 P12: behind a computer
         try:
             ticks = await asyncio.to_thread(
-                self.local.live_ticks, ref, project_id=self.project_id, user_id=self.user_id
+                facade.live_ticks, ref, project_id=self.project_id, user_id=self.user_id
             )
         except Exception as exc:
             if not _is_bus_refusal(exc):
@@ -366,6 +390,16 @@ class RunHardwareRoutine(BusCard):
         if open_ones:
             raise self._refuse(OPEN_FINDING.format(robot=name), ToolErrorCode.UNAVAILABLE)
 
+    def _require_heard(self, plan: Mapping[str, Any], bench: uuid.UUID, name: str) -> None:
+        try:  # what the caller's session listens to: its resolved parts, as the evaluator judges
+            if self.bench_sessions.owner_of(self.project_id, bench) != self.user_id:
+                raise SessionNotFoundError(str(bench))  # a teammate's session is not judged
+            heard = {str(part) for part in self.bench_sessions.roots_of(self.project_id, bench)}
+        except SessionNotFoundError:
+            raise self._refuse(NO_SESSION.format(robot=name), ToolErrorCode.UNAVAILABLE) from None
+        if any(joint["part_id"] not in heard for joint in plan["joints"]):
+            raise self._refuse(EVERY_JOINT, ToolErrorCode.UNAVAILABLE)
+
     def _require_run_slot(self) -> None:
         if _live_run_count(self.captures, self.project_id, None) >= runs_service.MAX_PROJECT_RUNS:
             raise self._refuse(RUNS_FULL_WORDS, ToolErrorCode.UNAVAILABLE)
@@ -412,6 +446,8 @@ class RunHardwareRoutine(BusCard):
         starts = {j["part_id"]: float(j["start"]) for j in stored["plan"]["joints"]}
         again, live = await self._derive(dict(stored["asked"]), starts)
         again["conversation_id"] = stored["conversation_id"]
+        again.pop("delay", None)  # SOLUSDEV-330 P12: measured again; only the route must match
+        stored.pop("delay", None)
         if json.loads(json.dumps(again)) != stored:
             raise self._refuse(CHANGED, ToolErrorCode.UNAVAILABLE)
         if _start_moved(stored["plan"], live):
@@ -475,6 +511,8 @@ class RunHardwareRoutine(BusCard):
     def _run_refusal(self, exc: APIError, robot: str) -> ToolException:
         if exc.code == "run_limit":
             return self._refuse(RUNS_FULL_WORDS, ToolErrorCode.UNAVAILABLE)
+        if exc.code == "already_recording":
+            return self._refuse(RECORDING_FIRST.format(robot=robot), ToolErrorCode.UNAVAILABLE)
         if exc.code in ("not_found", "session_inactive"):
             return self._refuse(NO_SESSION.format(robot=robot), ToolErrorCode.UNAVAILABLE)
         logger.warning("run refused project=%s code=%s", self.project_id, exc.code)
@@ -494,7 +532,7 @@ class RunHardwareRoutine(BusCard):
         """Start the runner thread; the reservation outlives a cancel until the thread returns."""
         task = asyncio.ensure_future(
             asyncio.to_thread(
-                self.local.start_routine,
+                bus_route.local_for(self.local, stored.get("route")).start_routine,
                 stored["device_ref"],
                 stored["plan"],
                 project_id=self.project_id,
@@ -505,6 +543,12 @@ class RunHardwareRoutine(BusCard):
             return await asyncio.shield(task)
         except asyncio.CancelledError:
             task.add_done_callback(lambda done: self._orphan(op, done))
+            raise
+        except Exception as exc:  # SOLUSDEV-330 P12: a routed start's refusal says why
+            ROUTINES.release(op)
+            words = getattr(exc, "words", None) if _is_bus_refusal(exc) else None
+            if words is not None and stored.get("route") is not None:
+                raise self._refuse(str(words), ToolErrorCode.UNAVAILABLE) from None
             raise
         except BaseException:
             ROUTINES.release(op)
@@ -562,6 +606,7 @@ class RunHardwareRoutine(BusCard):
             "joints": len(plan["joints"]),
             "duration_s": plan["duration_s"],
             "from_sim": bool(stored["sim"]),
+            "routed": stored.get("route") is not None,  # SOLUSDEV-330 P12
         }
         try:
             async with self.sessions() as session:
@@ -622,6 +667,9 @@ class _Callbacks(RoutineParking):
         return _live_run_count(self.tool.captures, project_id, run_id)
 
     async def on_end(self, op: RoutineOperation, reason: str, detail: str | None) -> None:
+        if callable(revoke := getattr(op.handle, "revoke", None)):
+            revoke()  # SOLUSDEV-330 P12: a routed run's motion permit ends before anything else
+        detail = bus_route.BR_SLOW_LINK if reason == "slow_link" and not detail else detail
         self.unsubscribe()
         try:
             await super().on_end(op, reason, detail)

@@ -28,6 +28,12 @@
 > `constraints/budgets`, and `history` as a view over `activities`. Route plan: `docs/api/solus.md`
 > §1–§3, §9. ADR-034 amendment text is proposed in the SOLUSDEV-320 completion report.
 >
+> **SOLUSDEV-330 P9 (2026-11-22): an eighth section, Tests** (`tests`, no subsections): the
+> project's saved bench tests, each a `sol` entry whose text is the test's name and whose payload
+> is the test (a routine and a pass rule, by part id). Only SOL's card `bench.save_test` creates
+> one; any member renames, edits or deletes one through the `.solus` routes. Route plan:
+> `docs/api/solus.md` §1 ("The `tests` section"), §2.1, §3.2.
+>
 > Governing docs: DECISIONS.md ADR-034 (this design), ADR-021 (branch discipline), ADR-027 (graph
 > schema conventions), ADR-030 (parse committed Git exports, not live plugins), ADR-032 (two-tier
 > governance), CLAUDE.md §7 (security).

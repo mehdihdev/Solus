@@ -863,8 +863,8 @@ def test_the_prompt_promises_cards_only_where_the_card_tools_are() -> None:
     full = system_prompt(SolMode.EXPERT, hardware=True, nonce="n0")
     reads = system_prompt(SolMode.EXPERT, hardware=True, hardware_cards=False, nonce="n0")
 
-    assert "or writes the graph, parks a card" in full
-    assert "writes the graph" not in reads and "hardware.inspect_device" in reads
+    assert "or adds, links or changes hardware in the workspace, parks a card" in full
+    assert "changes hardware in the workspace" not in reads and "hardware.inspect_device" in reads
     assert "adding hardware to the workspace is not available on this api" in reads.lower()
     hosted = system_prompt(SolMode.EXPERT, hardware=False, hardware_cards=False, nonce="n0")
     assert hosted == system_prompt(SolMode.EXPERT, hardware=False, nonce="n0")
@@ -886,7 +886,9 @@ async def test_the_runner_keys_the_card_sentence_on_the_card_tools(
 
     system = model.seen[0].system
     assert "hardware.inspect_device" in system
-    assert ("or writes the graph, parks a card" in system) is (hub is not None)
+    assert ("or adds, links or changes hardware in the workspace, parks a card" in system) is (
+        hub is not None
+    )
     assert ("is not available on this API" in system) is (hub is None)
 
 

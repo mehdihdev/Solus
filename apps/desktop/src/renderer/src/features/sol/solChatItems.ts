@@ -7,6 +7,8 @@ import { toResearchSources } from './researchSources'
 import { toThinkingInfo } from './thinking'
 import type { SolTurn } from './solApi'
 import type { ChatItem } from './solChatStore'
+import { QUESTION_TOOL } from '../../lib/api/card'
+import { RESTORED_APPROVALS_HEADING, RESTORED_QUESTIONS_HEADING } from './sidebar/sidebarCopy'
 import {
   toAnswerSourceInfo,
   toBudgetReachedInfo,
@@ -327,10 +329,12 @@ export function withRestored(
   const restored = approvals.filter(
     (c) => !liveIds.has(c.confirmationId) && !decided(c.confirmationId)
   )
+  const asks = restored.every((c) => c.tool === QUESTION_TOOL)
+  const heading = asks ? RESTORED_QUESTIONS_HEADING : RESTORED_APPROVALS_HEADING
   const awaiting: ChatItem[] = restored.length
     ? [
         {
-          ...blankItem(`approvals-${conversationId}`, 'assistant', 'Awaiting your approval'),
+          ...blankItem(`approvals-${conversationId}`, 'assistant', heading),
           confirmations: restored
         }
       ]

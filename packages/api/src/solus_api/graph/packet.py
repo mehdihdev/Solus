@@ -12,6 +12,8 @@ Two clocks, deliberately: `timestamp` is the wall-clock instant (what windows bu
 correlates telemetry with commits and CAD edits), while `seq` is the producer's MONOTONIC
 per-device counter. Real robot clocks drift and get NTP-corrected backwards; `seq` is what
 survives that, so consumers detect drops and reordering from `seq`, never from `timestamp` deltas.
+How a session places a producer's own clock on its time axis is
+`docs/contracts/telemetry-packet.md` §3 (SOLUSDEV-330 P3).
 
 Everything a device sends is UNTRUSTED input (CLAUDE.md §7): sizes and counts are bounded and
 numeric values must be finite, so a malformed or hostile packet is rejected at the boundary and

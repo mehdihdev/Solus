@@ -1,0 +1,47 @@
+{
+  "comment": "P10-04: the ROS reader's argv (spec 1.5) for two settings, and the digests of its golden template and code. <READER_TEMPLATE>, <READER_CODE> and <RUN_DIR> stand for ros_reader.READER_TEMPLATE, ros_reader.READER_CODE and the test's run folder.",
+  "template_sha256": "db6d67ea371ae011dddb5bc71e57bfd05d5a0908e31f1931c721c3b601ef3da5",
+  "code_sha256": "caa33ddc4e24294d462192bddd933d36f2125678d0cbe8171dd44a173dd4caeb",
+  "cases": [
+    {
+      "ros": {
+        "distro": "jazzy",
+        "domain": 231,
+        "rmw": "rmw_fastrtps_cpp",
+        "workspace": null
+      },
+      "argv": [
+        "/bin/sh",
+        "-c",
+        "<READER_TEMPLATE>",
+        "sh",
+        "jazzy",
+        "231",
+        "rmw_fastrtps_cpp",
+        "-",
+        "<RUN_DIR>",
+        "<READER_CODE>"
+      ]
+    },
+    {
+      "ros": {
+        "distro": "humble",
+        "domain": null,
+        "rmw": null,
+        "workspace": "/home/u/ws"
+      },
+      "argv": [
+        "/bin/sh",
+        "-c",
+        "<READER_TEMPLATE>",
+        "sh",
+        "humble",
+        "-",
+        "-",
+        "/home/u/ws",
+        "<RUN_DIR>",
+        "<READER_CODE>"
+      ]
+    }
+  ]
+}

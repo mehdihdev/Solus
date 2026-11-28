@@ -26,6 +26,7 @@ from solus_api.livebench.runs.models import (
     RunFinding,
     RunManifest,
 )
+from solus_api.livebench.runs.run_changes import config_rows_changed
 from solus_api.livebench.scene.part_bindings import JointRange, finite_number
 
 #: The one scale table (`envelopes.convert_unit`), shared with the window evaluator.
@@ -134,52 +135,39 @@ def findings(run: RunManifest) -> dict[str, Any]:
     return {"findings": cards, "insufficient": insufficient}
 
 
-def _series(run: RunManifest) -> dict[tuple[str, str], dict[int, tuple[float, str | None]]]:
+#: The thinning grid's unit (`SampleGrid` cuts its cells in whole microseconds).
+_SERIES_US: Final = timedelta(microseconds=1)
+
+
+def _series(
+    run: RunManifest, cell: int = 0
+) -> dict[tuple[str, str], dict[int, tuple[float, str | None]]]:
     result: dict[tuple[str, str], dict[int, tuple[float, str | None]]] = {}
-    # Each run's first recorded sample is elapsed zero. Producer clock offset is
-    # not a physical divergence. Millisecond alignment never interpolates gaps.
+    # Under the budget (`cell` 0) each run's first recorded sample is elapsed zero: producer
+    # clock offset is not a physical divergence, and millisecond alignment never interpolates
+    # gaps. A thinned comparison (SOLUSDEV-330 P4, review S4.2) slots a sample on the grid the
+    # recorder thinned on (`SampleGrid`: `cell` ms from the run's own `started_at`) and keeps a
+    # slot's first sample, as the thinning kept a cell's first packet.
     if not run.packets:
         return result
-    start = min(packet.timestamp for packet in run.packets)
+    start = run.started_at if cell > 0 else min(packet.timestamp for packet in run.packets)
     for packet in run.packets:
-        elapsed = round((packet.timestamp - start).total_seconds() * 1000)
+        if cell > 0:
+            slot = (packet.timestamp - start) // _SERIES_US // (cell * 1000)
+        else:
+            slot = round((packet.timestamp - start).total_seconds() * 1000)
         for name, value in packet.values.items():
-            result.setdefault((packet.device_id, name), {})[elapsed] = (
-                value,
-                packet.units.get(name),
-            )
+            held = result.setdefault((packet.device_id, name), {})
+            if cell == 0 or slot not in held:
+                held[slot] = (value, packet.units.get(name))
     return result
-
-
-def _config_changes(baseline: RunManifest, candidate: RunManifest) -> list[dict[str, Any]]:
-    changes = []
-    before_parts = {part.entity_id: part for part in baseline.parts}
-    for part in candidate.parts:
-        old = before_parts.get(part.entity_id)
-        if old is not None:
-            for key in (
-                "position_min",
-                "position_max",
-                "position_unit",
-                "code_site",
-                "cad_revision",
-            ):
-                if getattr(old, key) != getattr(part, key):
-                    changes.append(
-                        {
-                            "entity_id": str(part.entity_id),
-                            "field": key,
-                            "before": getattr(old, key),
-                            "after": getattr(part, key),
-                        }
-                    )
-    return changes
 
 
 def _divergences(
     baseline: RunManifest, candidate: RunManifest
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    before, after = _series(baseline), _series(candidate)
+    cell = max(baseline.sample_cell_ms, candidate.sample_cell_ms)
+    before, after = _series(baseline, cell), _series(candidate, cell)
     divergences = []
     insufficient: list[dict[str, Any]] = []
     for identity in sorted(before.keys() | after.keys()):
@@ -284,16 +272,27 @@ def _finding_deltas(baseline: RunManifest, candidate: RunManifest) -> list[dict[
     return sorted(deltas, key=lambda d: (_CHANGE_ORDER[d["change"]], d["rule_id"], d["subjects"]))
 
 
+def _comparable(baseline: RunManifest, candidate: RunManifest) -> bool:
+    """Two runs compare when they are of one root (a robot, or a lone part), or record at least
+    one part in common (SOLUSDEV-330 P1: a run is of a subject, not always of a robot)."""
+    old, new = baseline.subject, candidate.subject
+    if old is None or new is None:
+        return False
+    if old.root_id is not None and old.root_id == new.root_id:
+        return True
+    return bool(set(old.part_ids) & set(new.part_ids))
+
+
 def compare(baseline: RunManifest, candidate: RunManifest) -> dict[str, Any]:
     """The two runs' differences. A baseline that is the twin's run is a simulation's expectation
     (`expected_source = sim`), and when exactly one run is the twin's, the real one is read
     against it under `evidence` (P4-T5, the section at the end)."""
-    if baseline.robot_id != candidate.robot_id:
-        raise ValueError("runs must belong to the same robot")
+    if not _comparable(baseline, candidate):
+        raise ValueError("runs must share a root or a recorded part")
     divergences, insufficient = _divergences(baseline, candidate)
     expected: ExpectedSource = "sim" if _twin_of(baseline) is not None else "baseline_run"
     result: dict[str, Any] = {
-        "config_changes": _config_changes(baseline, candidate),
+        "config_changes": config_rows_changed(baseline, candidate),
         "source_snapshots_changed": _sources(baseline) != _sources(candidate),
         "divergences": divergences,
         "clamp_attributions": _clamps(baseline, candidate),
@@ -639,6 +638,7 @@ def twin_run(
     marker = RevisionSnapshot(entity_id=sim_result_id, kind=kinds.SIM_RESULT, name=TWIN_SNAPSHOT)
     return RunManifest(
         robot_id=real.robot_id,
+        subject=real.subject,
         started_at=real.started_at,
         packets=[packet for _, packets in laid for packet in packets],
         parts=[part for part, _ in laid],

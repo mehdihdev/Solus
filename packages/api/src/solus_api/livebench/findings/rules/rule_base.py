@@ -15,6 +15,9 @@ fires again from history. `now` and `last_sample_at` are wall clock and only `st
 them; every other rule works in event time. `peers` holds the same robot session's other parts
 (part → channel → samples, the same shape); a rule reaches a peer only through a fact edge.
 `prior_hits` holds the part's latest hit of each rule this session (only `stream_gap` reads it).
+`bands` holds what a baseline session measured on the part's channels (`attrs.measured`, by
+channel name, each band in its own unit): a channel outside the six quantities has no envelope,
+so its band is all a rule can hold it against.
 
 **Units.** Samples arrive in the unit of their quantity's envelope (the evaluator converts or drops
 any other), a peer's in the unit its own envelope would carry; rules compare numbers and never
@@ -27,6 +30,8 @@ the last dotted segment (two candidates: neither). `Needs.channels` are quantity
 `Needs.relations` relation types — met by any fact edge of that type in `ctx.graph`, which the
 evaluator builds through `to_graph_context`, so a candidate edge never reaches a rule — and
 `Needs.facts` envelope slots, `<quantity>.<slot>`. A rule whose needs are unmet fires nothing.
+`Needs.each` (SOLUSDEV-330 P5) switches a part with no channel of `channels` to its stream
+measures, judged one quantity at a time (`each_mode`, `judged_names`).
 
 **Blame.** The part, the bus(es) that `drives` it, the brain `hardware_connected_to` each bus. The
 code site (the `commands` edge's `firmware_symbol` evidence) goes to `evidence.code_site`, never
@@ -51,11 +56,14 @@ from solus_contracts.relations import EvidenceKind, MatrixCell, RelationType
 
 from solus_api.agent.tools.untrusted import redact_text
 from solus_api.checkers.interface import Severity
+from solus_api.livebench.findings.measure_limits import MEASURE_SET_IN
+from solus_api.livebench.findings.session_check_types import UnmetNeed
 
 if TYPE_CHECKING:
     from solus_api.agent.interfaces import GraphContext
     from solus_api.graph.packet import RecentSample
     from solus_api.livebench.findings.envelopes import Bound, Envelope
+    from solus_api.livebench.findings.measured_bands import MeasuredBand
 
 #: The longest span of history any rule here reads (the temperature trend's fit). The evaluator
 #: keeps at least this much of each channel.
@@ -86,9 +94,20 @@ _SET_IN: Final = {
         "or the scene joint bound to it"
     ),
     "velocity": f"the part's limits (`velocity_max`) {_LIMITS}",
+    **MEASURE_SET_IN,
+}
+
+#: The longest each string field of an `UnmetNeed` may be, read off the model itself.
+_NEED_CHARS: Final[dict[str, int]] = {
+    name: next(
+        m.max_length for m in UnmetNeed.model_fields[name].metadata if hasattr(m, "max_length")
+    )
+    for name in ("rule_id", "name", "set_in", "text")
 }
 
 type CauseKind = Literal["software_command", "actuator", "mechanical_load", "electrical_supply"]
+#: What a rule can lack: a channel of a quantity, a relation, or a fact (an envelope slot).
+type NeedKind = Literal["channel", "relation", "fact"]
 #: (event time, current, position, command): one aligned row, as the run analysis builds it.
 type StillRow = tuple[datetime, float, float, float]
 #: (event time, value) of one signal.
@@ -114,6 +133,15 @@ class Needs(BaseModel):
     channels: tuple[str, ...] = ()
     relations: tuple[str, ...] = ()
     facts: tuple[FactNeed, ...] = ()
+    each: tuple[str, ...] = ()
+    """SOLUSDEV-330 P5 (decision 26): the stream quantities a live-signal rule judges on their own.
+    It is a mode switch: it applies only to a window whose part has no channel of `channels`, and
+    then `channels` and `facts` are not asked. In that mode the rule judges, one quantity at a time,
+    each quantity of `each` the window has exactly one channel of: a quantity whose
+    `<quantity>.limit` the rule's `judges` names is judged once that limit is stated and is reported
+    unmet until then, whatever the other quantities lack; a quantity its `judges` does not name (a
+    frame signature, which has no limit) needs only its channel. Empty, the default, changes
+    nothing; no matrix rule sets it."""
 
 
 class Cause(BaseModel):
@@ -159,16 +187,24 @@ class WindowContext:
     tolerance: float
     judged_through: Mapping[str, datetime] = field(default_factory=dict)
     peers: Mapping[UUID, Mapping[str, tuple[RecentSample, ...]]] = field(default_factory=dict)
+    bands: Mapping[str, MeasuredBand] = field(default_factory=dict)
 
 
 class SignalRule(Protocol):
     """A live-signal rule: what it needs, the matrix cell it speaks for, the severity of a hit
     (computed from the hit's evidence) and a pure `evaluate`, which returns [] while `unmet`
-    names anything."""
+    names anything.
+
+    `judges` is a statement about the rule, read by the session's checks and never by a rule: the
+    `<quantity>.<slot>` bounds it compares the present reading of that quantity's own channel
+    with, on that comparison alone, so that with its needs met no hit means the reading is inside
+    the bound. Empty for a rule that reads a bound only together with something else, compares a
+    command with it, or forecasts. A rule that states a bound needs that channel and that fact."""
 
     rule_id: str
     matrix_cell: MatrixCell | None
     needs: Needs
+    judges: tuple[str, ...]
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity: ...
 
@@ -375,20 +411,82 @@ def _channel_gap(samples: Mapping[str, object], quantity: str) -> str | None:
     return f"{quantity} channel" if count == 0 else f"one {quantity} channel, not {count}"
 
 
-def unmet(needs: Needs, ctx: WindowContext) -> tuple[str, ...]:
+def each_mode(
+    needs: Needs, samples: Mapping[str, object], *, streamed: bool = False
+) -> tuple[str, ...]:
+    """The quantities of `needs.each` judged in this window: () when `each` is empty or a
+    quantity of `needs.channels` has a channel; else those of `each` with exactly one channel.
+    With `streamed`, those of `each` with at least one channel: the mode applies when there is
+    one, and a quantity with several is in it but not judged (which is meant is not known)."""
+    if not needs.each or any(channels_named(samples, q) for q in needs.channels):
+        return ()
+    counts = {q: len(channels_named(samples, q)) for q in needs.each}
+    return tuple(q for q, n in counts.items() if n == 1 or (streamed and n > 1))
+
+
+def _gaps(
+    needs: Needs, ctx: WindowContext, judges: Sequence[str] = ()
+) -> Iterator[tuple[NeedKind, str, str | None, str]]:
+    """(kind, name, where a person states it, the text `unmet` gives) of each thing `needs` asks
+    of the window that it lacks: the channels, then the relations, then the facts. In `each`
+    mode (a quantity of `each` streamed, none of `channels`): each quantity of `each` with
+    several channels (`one <quantity> channel, not N`), then the limit of each quantity with
+    exactly one that the rule `judges` whose slot is not stated."""
+    if streamed := each_mode(needs, ctx.samples, streamed=True):
+        judged = each_mode(needs, ctx.samples)
+        facts = [fact_need(quantity, "limit") for quantity in judged]
+        needs = Needs(
+            channels=tuple(quantity for quantity in streamed if quantity not in judged),
+            facts=tuple(fact for fact in facts if fact.name in judges),
+        )
+    for quantity in needs.channels:
+        if (gap := _channel_gap(ctx.samples, quantity)) is not None:
+            yield "channel", quantity, None, gap
+    present = {edge.relation_type for edge in ctx.graph.edges}
+    for relation in needs.relations:
+        if relation not in present:
+            yield "relation", relation, None, f"{relation} relation"
+    for fact in needs.facts:
+        if envelope_slot(ctx.envelopes, fact.name) is None:
+            yield "fact", fact.name, fact.set_in, f"{fact.name} (set it in {fact.set_in})"
+
+
+def unmet(needs: Needs, ctx: WindowContext, *, judges: Sequence[str] = ()) -> tuple[str, ...]:
     """What `needs` asks of the window that it lacks, as the robot's `missing_signals` lists it:
     `<quantity> channel`, `<relation> relation`, `<quantity>.<slot> (set it in …)`. Empty: the
-    rule can judge."""
-    present = {edge.relation_type for edge in ctx.graph.edges}
-    return (
-        *(gap for q in needs.channels if (gap := _channel_gap(ctx.samples, q)) is not None),
-        *(f"{r} relation" for r in needs.relations if r not in present),
-        *(
-            f"{fact.name} (set it in {fact.set_in})"
-            for fact in needs.facts
-            if envelope_slot(ctx.envelopes, fact.name) is None
-        ),
+    rule can judge. `judges`, the rule's, is read only in `each` mode (`each_mode`)."""
+    return tuple(text for *_, text in _gaps(needs, ctx, judges))
+
+
+def unmet_needs(
+    needs: Needs, ctx: WindowContext, *, rule_id: str, judges: Sequence[str] = ()
+) -> tuple[UnmetNeed, ...]:
+    """What `unmet` says, one row a gap, for the session's checks: the rule that asks, the kind
+    of need, its name, where a person states it (facts only) and `unmet`'s own text. Each field
+    is cut to the length its model allows, so a long name is shortened here, never refused."""
+    return tuple(
+        UnmetNeed(
+            rule_id=rule_id[: _NEED_CHARS["rule_id"]],
+            kind=kind,
+            name=name[: _NEED_CHARS["name"]],
+            set_in=set_in[: _NEED_CHARS["set_in"]] if set_in is not None else None,
+            text=text[: _NEED_CHARS["text"]],
+        )
+        for kind, name, set_in, text in _gaps(needs, ctx, judges)
     )
+
+
+def judged_names(needs: Needs, judges: Sequence[str], ctx: WindowContext) -> tuple[str, ...]:
+    """The `judges` bounds the rule compares the window's readings with. In `each` mode, per
+    quantity: the `<quantity>.limit` of each quantity it judges whose slot is stated. Else the
+    `judges` of no `each` quantity while the rule lacks nothing (none while it lacks anything).
+    A quantity with several channels is in the mode and judged by none."""
+    if each_mode(needs, ctx.samples, streamed=True):
+        limits = {f"{quantity}.limit" for quantity in each_mode(needs, ctx.samples)}
+        return tuple(n for n in judges if n in limits and envelope_slot(ctx.envelopes, n))
+    if unmet(needs, ctx, judges=judges):
+        return ()
+    return tuple(name for name in judges if name.partition(".")[0] not in needs.each)
 
 
 # ---------------------------------------------------------------------------- blame

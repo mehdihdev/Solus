@@ -90,23 +90,54 @@ configured entity is hidden; and SOL's context: neighborhood, anchors, retrieval
 cache is keyed by viewer), telemetry (the `get_telemetry` tool and the context's telemetry
 section leave out a hidden entity's signals) and the project card, which lists a hidden robot on
 its onboarder's card only. It covers Live Bench: focus and stream frames, and the project-wide
-routes — `/bench/sessions` leaves out a session whose robot is hidden (its detail and stop are
-404), `/bench/recent/{entity_id}` is 404, and `/bench/summary`, `/bench/telemetry-devices`,
-`/bench/events` and `/bench/device-recent` leave out what lands on a hidden entity. A bench
-run is seen by whoever sees its robot: `/bench/runs` leaves out a hidden robot's run, every route
+routes — `/bench/sessions` leaves out a session whose root or any part it resolved is hidden,
+and a raw device session for anyone but its opener (its detail, stop and checks are 404;
+[bench-sessions §6](bench-sessions.md), SOLUSDEV-330 P1), `/bench/recent/{entity_id}` is 404, and `/bench/summary`, `/bench/telemetry-devices`,
+`/bench/events` and `/bench/device-recent` leave out what lands on a hidden entity (and an
+unresolved device is its session owner's alone). `/bench/part-views` (SOLUSDEV-330 P2,
+[bench-sessions §13](bench-sessions.md)) follows the same viewer rule: a hidden part has no row,
+and a visible part of a hidden robot names no robot. A bench
+run is seen by whoever sees every root of what it recorded (its robot or lone part, the root
+each recorded session states and the root of every part a session resolved): `/bench/runs`
+leaves out a hidden robot's run, every route
 naming one (detail, compare, findings, narrate, baseline, pin, stop) and SOL's `get_run` are 404,
 the run's saved manifest is the 404 of an unknown artifact (`/artifacts/{id}` and its
 `/content`), and the `.solus` document its finished run was filed as is left out of `.solus` and
-search
-([bench-runs](bench-runs.md)). A presence plan is seen by whoever sees its robot in the same way:
+search. A run the reader may see is read without the parts hidden from them: the part, its
+snapshots, findings and packets, and the rows of the robot's recorded configuration that wired
+it, are left out of the detail, findings, narrate and compare
+routes and of SOL's run tools, by one shared loader
+([bench-runs](bench-runs.md), "Per viewer"). The saved manifest of such a run cannot be
+filtered, so it is the same 404 on `/artifacts/{id}` and its `/content` for a reader the loader
+would leave anything out for; they read the run through the run routes. In a recording of a
+real session whose record says so (`real_sessions`), the packets of a device that resolved to
+no part are the recorder's alone, in the run and in its saved manifest. A recording of
+simulated sessions only, a simulator routine's run, an import (`POST /runs/import`), and a
+recording saved before records stated `real_sessions` are not filtered this way: everyone who may
+read the run reads those packets and its saved manifest ([bench-runs](bench-runs.md), "Per
+viewer"); a recording opened from a file (SOLUSDEV-330 P6) is filtered like a real session's
+(`real=True`): its unmapped channels are its importer's alone ([bench-runs](bench-runs.md),
+"Recordings from a file"). A test in `.solus` names parts by id only; a teammate reads its name,
+rule ids and part ids, never a hidden part's name.
+A presence plan is seen by whoever sees its robot in the same way:
 the plan, a wiring proposal and the two `.solus` documents the plan was filed as are left out of
 the entity lists, `.solus` and search, the plan is 404 by id, and its source and binary are the
 404 of an unknown artifact (`/artifacts/{id}`, its `/content`, and SOL's document reads). Filing
-a hidden manifest, source or binary by id (`POST …/solus/{section}/entries`) is that 404 too and
-writes nothing. A copy anyone who sees it files that way is as visible as the run or plan: its
+a manifest, source or binary that is that 404 for the caller, by id
+(`POST …/solus/{section}/entries`), is that 404 too and writes nothing. A copy anyone who sees it files that way is as visible as the run or plan: its
 `document` node takes the owner's visibility keys when filed and moves with the robot on
 Add/Remove from graph, so a teammate neither lists, searches nor deletes a copy of what is hidden
-from them. A flash writes its status onto the plan as it stands, so a Remove from graph
+from them. A run's saved manifest that is only withheld from a reader (the run is theirs to read,
+but the loader would leave something out for them) is filed only by a reader it is not withheld
+from, such as its recorder: the copy is listed
+by name and size to everyone who sees the run, but a reader it is withheld from gets the 404 of
+an unknown entry when reading or deleting it, so their delete removes nothing. Whoever deletes a
+copy removes only the entry, its node and its edges: the manifest, source or binary has an owner,
+so its row and bytes stay, and the run or plan still reads it ([solus](solus.md) §5). A run's own files
+(a full-rate segment, a sensor or video file) are never filed by id: that is the 404 of an
+unknown artifact for every member, its recorder included. An upload filed into `.solus` is no
+import's sensor file: an import naming one is the 404 of an unknown sensor, and the upload and
+its entry stay as they were. A flash writes its status onto the plan as it stands, so a Remove from graph
 during the upload keeps the plan hidden. And it
 covers the hardware reads (`/parts`, `/unassigned`,
 `/robots/{id}/topology` and its nodes, `/robots/{id}/config`, `/entities/{id}/config`,
@@ -137,6 +168,9 @@ device and CAD propose responses, and deciding it is 404.
 The onboarder sees their hardware everywhere except on the Workspace canvas
 ([workspace-navigation](../architecture/workspace-navigation.md)).
 
+(SOLUSDEV-330 P10) A robot computer's streams follow the same rule as its other hardware
+([bench-sessions §17](bench-sessions.md)).
+
 **What keeps working.** Telemetry resolution never filters by viewer, and its cache is not keyed
 by one. A bench session's pump, tap and window evaluator run in the system view, whoever started
 the session, and so do a run capture's checkpoints. Findings, runs and Live Bench sessions
@@ -158,9 +192,15 @@ someone else can see names it: 409
 `conflict` saying what to do ("Add <robot> to the graph first, then put <part> on it.", or
 "Remove it from <robot>'s wiring first."), before anything is written. A part out of the graph
 wired into hardware in the graph joins the graph (above). A config node takes its subject's,
-and `sync_topology` stamps the robot's own nodes. A bench run takes its robot's keys at every save,
-and so does the `.solus` document a
-finished run is filed as. A part taken off a robot keeps what it had. The generic routes
+and `sync_topology` stamps the robot's own nodes. A bench run takes, at every save, the keys of
+the first of its roots that is out of the graph (its subject's root first), else its subject
+root's; a run that recorded a raw device session beside other sessions is its opener's alone
+(bench-runs.md, "Per viewer"). So does the `.solus` document a
+finished run is filed as. A part's own runs (recorded while no robot contained it) and their
+filed documents follow the part wherever its keys are stamped: put on a robot out of the graph
+they hide with it, joining the graph on a robot in the graph they join with it, and they move
+with its robot when the robot is added or removed (SOLUSDEV-330 P1). A part taken off a robot
+keeps what it had. The generic routes
 (`POST`/`PATCH /entities`, `POST /hardware/entities`) refuse `in_graph`/`onboarded_by` as
 unknown fields (422). A connector sync keeps them, and a connector's own properties can neither
 set nor clear them.
@@ -174,7 +214,12 @@ The body is strict (a non-boolean or an unknown field is 422). The route needs t
 visible to the caller, else 404. It must be a live manual robot root or a manual part that no
 robot contains. A robot's part is 409 `conflict` (it moves with its robot), and so is a
 connector-owned entity. A robot moves together with its own hardware, as listed above, and with
-its bench runs and their `.solus` documents. Adding never changes a part's onboarder: a part on
+its bench runs and their `.solus` documents, and with the own runs of the manual parts on it
+(those recorded while the part was on no robot). A lone part's own runs and their filed
+documents move with the part, as a robot's do (SOLUSDEV-330 P1). A run of several roots moves
+with a root unless another of its roots is still out of the graph; it then stays hidden, and
+moves with the last of them. A robot and the parts on it move together, so none of them holds
+such a run back. A run that is one member's alone (`only_for`) never moves. Adding never changes a part's onboarder: a part on
 the robot keeps its own, and one out of the graph joins only as the caller's (409 otherwise).
 Either way the project's environment spec is recomputed with the same commit. Only the recorded
 onboarder takes hardware out: anyone else gets 403 `forbidden` ("Only the person who onboarded this
@@ -535,6 +580,14 @@ fits the prompt's result cap: rows left out are counted in `more`. A service's r
 model as `not_found` (404), `unavailable` (409, 503), `invalid_args` only when the service says the
 request itself was invalid (`validation_error`), and otherwise `tool_error`: a file the runner
 cannot parse is never the model's arguments to fix.
+
+SOL's `bench.*` session tools (`bench.list_sessions`, `bench.start_session`, `bench.stop_session`,
+`bench.record`; [bench-tools.md](bench-tools.md), SOLUSDEV-330 P1) share this registration
+condition: a person, a local runner and `app_env` not `production`. Since then the hardware note
+of SOL's prompt says: "anything that restarts, writes to, flashes or moves hardware, or adds,
+links or changes hardware in the workspace, parks a card." (listening and recording run with
+no card). The robot-computer sentence comes after it ("Robot computers over SSH", "What parks a
+card").
 
 | Tool (no card)              | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1140,7 +1193,9 @@ teardown the relay's process group is killed and no close is sent.
   "The helper on the computer is not the one the card showed. Nothing was recorded." It then
   measures the clock against this laptop (eight round trips, method `ssh-relay-rtt8`) and records
   it on the brain. Event `hardware.agent_installed` `{brain_id, python, offset_ms}`. Answer
-  `{host_id, python, offset_ms}`.
+  `{host_id, python, offset_ms}`. (SOLUSDEV-330 P10) Live Bench's streamer is a second file under
+  `~/.solus/stream/` with its own card (`bench.install_streamer`, docs/api/bench-tools.md §14);
+  the relay agent's footprint above is unchanged.
 - `hardware.approve_host_folder` `{host_id, path}`. Card "Approve: let SOL read a folder", with the
   folder's real path. Refused before and after the robot resolves the path if it is the root, a
   home folder, a system directory, or keeps credentials (`.ssh`, `.gnupg`, `.solus`). The robot
@@ -1440,12 +1495,16 @@ not the caller's answered card in this conversation: "That answer is not one of 
 
 #### Who may write
 
-The writes run only in the local API, on this machine, while the serial owner hands it the port.
+The writes run only in the local API, on this machine, while the serial owner hands it the port:
+an adapter plugged into this computer, or one behind a robot computer the person connected
+(§"Behind a robot computer", ADR-043 as clarified 2026-11-23).
 A device qualifies when all of these hold (ADR-043 clarification (a)):
 
-- It is enumerated on this machine now (`local.detect_devices()`, which opens nothing). A device
-  behind a robot computer is refused: "Plug the adapter into this computer: writes over a robot
-  computer are not built yet."
+- It is enumerated on this machine now (`local.detect_devices()`, which opens nothing), or it is
+  behind a robot computer (§"Behind a robot computer"). Neither, or bound only by hardware the
+  caller cannot see: "That adapter is not connected to this computer or to a robot computer you
+  connected." Plugged in here while the caller's own robot also names it behind a robot computer
+  the caller connected: R17's words.
 - This local API's machine is the caller's in the project (`ssh_hosts.require_owner`; otherwise
   404 `not_found`, "Machine not found").
 - If it is bound to a robot or part: the caller can see it, and either the caller onboarded it
@@ -1462,6 +1521,124 @@ off). Off, all five tools are unregistered: `hardware.bus_write`, `hardware.run_
 `hardware.guided_step`, `hardware.save_calibration` and `hardware.calibration_file`. The person
 turns it on, on purpose, for the first real write. Registration also needs a local runner and the
 app's hub (`test_hardware_bus_registration.py`: "the bus tools need the setting and a local runner").
+
+Writes, calibration and motion through a robot computer also need
+`SOLUS_HARDWARE_REMOTE_BUS_WRITES=1` (`hardware_remote_bus_writes`, default off); while it is off,
+only the caller's own robots are read for the answer: "Writes through a robot computer are turned
+off on this computer. Nothing was written."
+
+#### Behind a robot computer (SOLUSDEV-330 P12)
+
+Solus code on this machine makes every check, write, read-back and the 10 Hz loop; the relay agent
+only carries the bytes over the pinned SSH connection. Nothing on the robot computer writes to a bus
+on its own.
+
+Who may write or move through a robot computer, in this order, for an adapter that is not
+enumerated on this machine:
+
+0. The setting `SOLUS_HARDWARE_REMOTE_BUS_WRITES` is off: only the caller's own data is read (the
+   robots they can see and onboarded that name the adapter behind a robot computer they
+   connected). One found: "Writes through a robot computer are turned off on this computer. Nothing
+   was written." (R12). None: R1. Nothing else is read or answered.
+1. A robot or part the caller can see binds the adapter behind a robot computer. None, or only one
+   the caller cannot see: "That adapter is not connected to this computer or to a robot computer you
+   connected." (R1, the same words and code for both).
+2. This local API's machine is the caller's in the project, as above.
+3. The binding subject is a robot the caller onboarded: no onboarder recorded, or not a robot: "Add
+   this adapter to your robot first: Solus writes through a robot computer only to an adapter on a
+   robot you added. Nothing was written." (R15). Another member's, or any other subject that binds
+   the same adapter and is not the caller's: "Only the person who added it can change its motors."
+   (R16, nothing named).
+4. The caller connected that robot computer, it is held and its pin on file is the record's:
+   otherwise "Connect this robot computer yourself first" (R2) or onboarding's other words. Every
+   live robot holding that computer must be the caller's, else R16. A relay agent that is missing or
+   out of date: "Install the agent first (hardware.install_agent)" (R3).
+
+Then the driver, the rules and the motors are checked as on this machine. An adapter plugged in here
+that the caller's own robot also names behind a robot computer the caller connected is refused:
+"This adapter is plugged into this computer, and your robot's config also names it behind a robot
+computer: unplug one, or if you moved it here, change the robot's config first. Nothing was
+written." (R17). A teammate's config naming the same adapter behind their computer changes nothing
+for the caller and is never named.
+
+Each card is approved only on the machine that parked it and toward the address it showed: the
+stored target holds the computer's id, key, address, user and port and this API's machine node
+(otherwise the card's changed words). A card parked before this change is answered with its changed
+words: ask again.
+
+A write starts only when the slowest of 8 pings to the relay is at most 100 ms, measured at park and
+again at approval, and again before each guided step that writes (once more if the first 8 are
+over, since the step's own status reads share the link), outside any database session; the delay
+is shown, not compared. A step refused this way is not used up: its card is parked again, under
+the operation's lock, only while the operation is live; if it ended meanwhile, the press answers
+"These guided steps are over (Solus restarted, or they ended). Nothing was written." and no card is
+parked. Over it: "The
+robot computer answers too slowly for a write right now (slowest <b> ms of 8 tries; at most 100
+ms). Nothing was written." (R4)
+
+The relay drops a write that reaches it more than 0.5 s after it was sent (`until`, the robot's
+monotonic time from an offset Solus learns from the relay's hello and from 8 pings at park,
+approval, a routine's start, every 20 s while a guided operation holds the bus and every 30 s while
+a session listens). The offset is the largest relay-clock-minus-reply-time of the pings, so it can
+only err early: a write on a slow return leg may be dropped, a late one never lands. A dropped write and a dead link read the same: "The adapter stopped answering
+during the write: it may have landed." and, on a routed card, "If it landed, it reached the robot
+computer within 0.5 s of being sent." A routine's motion frame is checked once more just before
+it leaves this computer, after the input resets it waited on have settled: it is not sent when a
+Stop came, its permit ended (revoked, expired or replaced) or the session ended while it waited,
+and its 0.5 s counts from that check.
+
+The bus must be quiet: an open listens 0.25 s before anything is sent, and every input reset counts
+what it threw away. During a write every reset's count is read before the next frame goes out, so a
+byte nobody asked for stops the frame after it (when it arrives just before the first change frame,
+that frame is stopped and the answer is the cautious R6b below). Steps on one held adapter run one
+at a time (a status check waits for a write in progress), so no check can turn this off. A
+read-only step is judged when it ends. A send is at most 256 bytes.
+
+- Not quiet, or a stray byte before a write: "Another program is talking on this bus on the robot
+  computer: stop it there first." + " Nothing was written." (R6).
+- A stray byte during a register write: "Another program started talking on this bus on the robot
+  computer during the write: it may have landed." [+ " The motor's memory may be left unlocked;
+  power-cycle it." when the unlock was sent and not undone] + " It was not retried: check the motor
+  before trying again." (R6b).
+- Two motors at one ID are not another program: the bytes a check (or a write's refusal) threw away
+  while finding them are those motors', and the answer is the check's own ("Replies collided: more
+  than one motor is answering", or "Several motors answer at this ID."). A write to one ID that is
+  stopped for such bytes before its first change frame asks again, as a read, whether more than one
+  motor answers at that ID: if so the answer is "Several motors answer at this ID." and nothing was
+  written; otherwise it is R6.
+- An unlock whose read-back of the lock is lost reads as the link lost after the unlock (it may have
+  landed, with the unlocked sentence), never "nothing was changed"; only a definite locked read-back
+  keeps "the motor's memory would not unlock; nothing was changed". This holds on this computer too.
+- The port is held on the robot (`busy`, `ebusy`): "That device is in use by another program on the
+  robot computer." + " Nothing was written." (R7).
+- The adapter is gone: "The adapter is no longer connected." + " Nothing was written." (R11).
+- The adapter stops answering in a read-only step: "The adapter stopped answering." (+ " Nothing was
+  written." where the tool adds it) (R11b).
+- The relay is lost between the measure and the open: the relay's own fixed sentence (for example
+  "Solus could not reach the robot computer over SSH.") + " Nothing was written." where the tool
+  adds it (R11c).
+
+A changed relay agent means each robot computer answers "Install the agent first
+(hardware.install_agent)" until the person approves the install card again.
+
+The card rows, appended after the tool's own rows (the bus write, guided, calibration and routine
+cards; the card's title, body and `more` are unchanged):
+
+1. "Computer": `<label>` (route `label`, "user@host").
+2. "Path": `This computer → SSH → <label> → <adapter>` (route `adapter`, the device ref).
+3. "Delay": a write `slowest <b> ms of 8 tries (at most 100 ms)`; a routine `typical <a> ms, slowest
+<b> ms a bus exchange (<k> measured)`, typical and slowest to 0.1 ms (from `shown["delay"]`; the
+   delay at park). A routine's stored `shown` always has `route` (null on this computer) and, only
+   behind a robot computer, `delay` `{typical_ms, slowest_ms, measured}`; the delay is measured
+   again at approval and is the one key allowed to differ; a routine card parked before P12-12
+   reads changed.
+4. "Be there": `Approve only beside the arm, with its power switch in reach.`
+5. "If the link drops": a write `If it lands, it reaches <label> within 0.5 s of being sent; otherwise
+it is dropped there.`; a routine `The arm holds its last goal with torque on. If <label> stops
+answering, Solus cannot turn torque off: cut the servo power.`
+
+Only these rows name the robot computer's login and address; refusals and logs say "the robot
+computer".
 
 #### The allowlist (approved in chat 2026-11-21, Q14)
 
@@ -1506,7 +1683,7 @@ answer_id?}` (the source choice as above). `id` is the motor's current ID (1 to 
   again, opens the bus, and for an ID write requires exactly one responder, at `id`: "Connect only
   the motor you want to change: 2 answer." / "The motor that answers is at ID 3, not 1." Answers
   `{field, id, before, after, verified, skipped}`, and the event `hardware.bus_written` carries
-  `field`, `verified`, `skipped` only. A refused write wrote nothing. An uncertain one names what
+  `field`, `verified`, `skipped` and `routed` only. A refused write wrote nothing. An uncertain one names what
   may have changed and is never retried ("…It was not retried: check the motor before trying
   again.").
 - `hardware.run_guided` (approval card) `{device_ref, config_id? | platform_id? | answer_id?,
@@ -1549,17 +1726,33 @@ alternative?}`; `primary` is required on a step that does not write (a write ste
   alone and the usual 30-minute TTL. It is decided through `POST .../sol/confirmations/{id}`:
 
   - Approve re-runs the step's check and performs only the step's stored write. Ok: the next step
-    parks; the last step ends the operation `done` and carries the plan's receipt ("6 motor IDs
-    set" / "calibration readings taken"). A failed check on a step that does not write (a plain
-    step or a record step) repeats it, with the check's line on the card. A failed check on a
-    writing step ends the operation (`check_failed`) with the check's own line, for example "2 motors
-    answer (IDs 1, 2): connect only one" (the words come from `livebench/hardware/bus_checks.py`),
-    and nothing is written. A step that is not
-    the current one ends it (`mismatch`: "That is not the current step, so the guided steps ended.
-    Nothing was written."). A write that may have landed ends it (`uncertain`): "The write did not
-    confirm in time and may have landed. It was not retried." An adapter that goes away ends it
-    (`mismatch`): "The adapter went away. Nothing more was written." Another end word is "The motors
-    did not answer, so the guided steps ended."
+    parks; the last step ends the operation `done` and carries the plan's receipt ("6 motor IDs set"
+    / "calibration readings taken"). A failed check on a step that does not write (a plain step or a
+    record step) repeats it, with the check's line on the card. A failed check on a writing step
+    ends the operation (`check_failed`) with the check's own line, for example "2 motors answer (IDs
+    1, 2): connect only one" (the words come from `livebench/hardware/bus_checks.py`), and nothing
+    is written. A step that is not the current one ends it (`mismatch`: "That is not the current
+    step, so the guided steps ended. Nothing was written."). A write that may have landed ends it
+    (`uncertain`), with the write's own words, for example "The write did not confirm in time and
+    may have landed. It was not retried." This includes an adapter, or a robot computer's link, that
+    is lost DURING the step's write: the step reports that its write may have landed (after a
+    torque-off, with "The arm is now limp: support it."), not "Nothing more was written.", and the
+    status poll does not end the operation while a step is being approved (SOLUSDEV-330). An adapter
+    or link that goes away between steps ends it (`mismatch`): "The adapter went away. Nothing more
+    was written." If the step's write confirmed before the loss, the operation goes on: the next
+    status read of a step that reads the bus ends it that way, and a step with no check ends at its
+    press or when its card expires (its status poll reads nothing). An approval that is cancelled while its write is in flight (the app
+    disconnected, or the tool's 30 s bound) ends the operation (`uncertain`) and Solus says in the
+    thread "The guided steps ended: The write did not confirm in time and may have landed. It was not
+    retried. Nothing more was written." (after a torque-off with the limp line); a link lost after
+    that adds nothing. While a step is being approved, the timer and a deleted conversation leave the
+    operation to that press, which reports its own end; past the 60-minute cap plus 10 s the timer
+    ends it anyway. If the operation was ended (a restart, or that cap) while a step's write was in
+    flight and the write confirmed, the press says "The step's write confirmed, then the guided steps
+    ended." (with the end's own detail); if the write may have landed, the press keeps its own words
+    and adds the end's. Stated: if the operation ends while the NEXT card is being parked after a
+    confirmed write (only a restart or that cap), the press still says "Nothing was written.". Another end word is
+    "The motors did not answer, so the guided steps ended."
   - Reject is the card's second button, "Stop" or the plan's alternative. It ends the operation
     (`stopped` or `alternative`) and frees the adapter at once. A reject of a pending step is not
     counted against the decision frequency cap, and its HTTP request uses its own bucket at the read
@@ -1578,21 +1771,25 @@ alternative?}`; `primary` is required on a step that does not write (a write ste
 - `hardware.save_calibration` (approval card) `{robot_id, operation_id}` or `{robot_id, source_ref}`
   (`robot_id` is required in both forms; the schema's `oneOf` demands exactly one source). From an
   operation: its readings, kept 30 minutes after it ended `done` with middle and range recorded
-  ("Those readings are gone (kept 30 minutes) or incomplete: calibrate again."). From a file: one
-  of the member's authorized sources, parsed by the codec of the config the robot was bound from;
-  its motor IDs must equal the robot's ("The file's motor IDs (1-6) do not match `<robot>`'s
-  (1-5).") and its values must pass the rules. Solus computes the values; the model sends none.
-  One row per joint "`<name>` · ID n" → "offset o · range lo–hi" (plus "full turn" for a wrapped
-  joint). Card "Approve: save this calibration", primary "Save", secondary "Redo", receipt
-  "`<robot>`: calibration saved". On approval, per motor: torque must read 0 ("Turn torque off
-  first"), then offset and limits are written and read back, then the part's `PartCalibration` is
-  written ([hardware config](../schemas/hardware-config.md), "A saved calibration"). A motor that
-  fails is named, and its motor and config are left unchanged; the verified ones stay saved, and
-  a partial save carries no receipt. A motor written whose config then fails to save is named as
-  "Its motor was written but its config was not saved: it changed meanwhile." The card also has an
-  "Each motor" row: "unlock its memory, write, read back, lock it again".
-  From an operation, the readings are bound to the project and adapter (`device_ref`) they were
-  taken on: readings from another adapter or project are refused in plain words ("Nothing was
+  ("Those readings are gone (kept 30 minutes) or incomplete: calibrate again."). From a file: one of
+  the member's authorized sources, parsed by the codec of the config the robot was bound from; its
+  motor IDs must equal the robot's ("The file's motor IDs (1-6) do not match `<robot>`'s (1-5).")
+  and its values must pass the rules. Solus computes the values; the model sends none. One row per
+  joint "`<name>` · ID n" → "offset o · range lo–hi" (plus "full turn" for a wrapped joint). Card
+  "Approve: save this calibration", primary "Save", secondary "Redo", receipt "`<robot>`:
+  calibration saved". On approval, per motor: torque must read 0 ("Turn torque off first"), then
+  offset and limits are written and read back, then the part's `PartCalibration` is written
+  ([hardware config](../schemas/hardware-config.md), "A saved calibration"). A motor that fails is
+  named, and its motor and config are left unchanged; the verified ones stay saved, and a partial
+  save carries no receipt. One motor's write has 10 s (`MOTOR_DEADLINE_S`), on this computer and
+  behind a robot computer: past it that motor reads "The write did not confirm in time and may have
+  landed. It was not retried. Its motor may have changed; its config was left unchanged.", it is not
+  retried, and each later motor is not written and reads "Not written: an earlier motor did not
+  confirm in time. Its motor and config were left unchanged." A motor written whose config then
+  fails to save is named as "Its motor was written but its config was not saved: it changed
+  meanwhile." The card also has an "Each motor" row: "unlock its memory, write, read back, lock it
+  again". From an operation, the readings are bound to the project and adapter (`device_ref`) they
+  were taken on: readings from another adapter or project are refused in plain words ("Nothing was
   written."), so a leader arm's readings cannot land on a follower. The card carries a "Readings"
   row naming the source ("Guided steps on `<device_ref>` at HH:MM" or "File `<source_ref>`"), kept
   in `shown`. Readings are good for one save: they are dropped once saved with no failure, and a
@@ -1642,16 +1839,18 @@ Each carries ids, counts and reasons, never calibration values. They are stored 
 consented to data collection (ADR-011). The confirmation row, the decision turn, the outcome row
 and the log line exist for everyone (ADR-043 clarification (c)).
 
-| Event                        | Payload keys                   |
-| ---------------------------- | ------------------------------ |
-| `hardware.bus_written`       | `field`, `verified`, `skipped` |
-| `hardware.guided_started`    | `steps`, `writes`              |
-| `hardware.guided_step`       | `step`, `ok`, `wrote`          |
-| `hardware.guided_ended`      | `reason`, `steps_done`         |
-| `hardware.calibration_saved` | `joints`, `written`, `failed`  |
+| Event                        | Payload keys                             |
+| ---------------------------- | ---------------------------------------- |
+| `hardware.bus_written`       | `field`, `verified`, `skipped`, `routed` |
+| `hardware.guided_started`    | `steps`, `writes`, `routed`              |
+| `hardware.guided_step`       | `step`, `ok`, `wrote`, `routed`          |
+| `hardware.guided_ended`      | `reason`, `steps_done`, `routed`         |
+| `hardware.calibration_saved` | `joints`, `written`, `failed`, `routed`  |
 
 The three guided events carry no `operation_id` in their payload (as built, 2026-11-22), so they do
 not name the operation; their payloads are counts and reasons only.
+
+`routed` is true when the write went through a robot computer.
 
 #### Residuals
 
@@ -1673,6 +1872,22 @@ not name the operation; their payloads are counts and reasons only.
 - A step left open holds the adapter for up to 60 minutes; Live Bench says busy meanwhile.
 - An early press on a write step ends the whole plan. The disabled primary is the guard; a lagging
   status line can still let a fast press through.
+- Behind a robot computer (SOLUSDEV-330 P12), the accepted limits (Q7 1, 2, 4 and 5; 3, 6 and 7
+  are under the routines' Residuals):
+  - Solus cannot check where the person is (the card's "Be there" row).
+  - If the robot computer stops answering, Solus cannot turn torque off: cut the servo power. The
+    servo's own protection may drop the arm minutes later.
+  - A foreign master is caught at open, at a routine's start and by any byte left for Solus to
+    throw away; a frame that overlaps Solus's own shows only as a failed read; one that stays
+    silent as another user is invisible (proven by
+    `test_foreign_frame_overlapping_a_read_fails_it`).
+  - A compromised robot computer can falsify every reading and read-back that crosses it, and move
+    the arm without Solus; records say `routed`. Solus itself never writes a goal outside the
+    stored calibrated range (the span rule, §"Stops and end reasons").
+- An adapter moved from the robot computer to this computer is refused (R17) until its robot's
+  config names it here.
+- Not measured here: real round trips to a Pi 5 or a Jetson Orin Nano, an FTDI adapter's latency
+  timer, and whether the SSH user may open the port (`dialout`).
 
 ### Motion routines (SOLUSDEV-326 P8)
 
@@ -1715,10 +1930,12 @@ Solus derives everything below from stored sources, never from the model's argum
 approval run the same derivation (§"What approval runs").
 
 1. **The caller's own live session.** An active real Live Bench session of the caller, same project,
-   on the robot's adapter. Another member's session gets the same words, so the refusal leaks
-   nothing.
-2. **The bus gate.** The P7 `bus_target` gate on the robot's adapter (the owner or onboarder rule,
-   this machine, a robot computer refused).
+   on the robot's adapter; behind a robot computer, the caller's own session of this robot whose
+   first device is that computer and which holds the adapter (a robot computer is never the bus a
+   routine moves). Another member's session gets the same words, so the refusal leaks nothing.
+2. **The bus gate.** The P7 `bus_target` gate on the robot's adapter (the owner or onboarder rule;
+   on this machine, or behind a robot computer the caller connected: §"Behind a robot computer"; a
+   routine there also needs a measured fit, §"Refusals (exact words)": R5, R19).
 3. **Each joint.** Its servo id from the bus map, its calibrated span (`range_max` minus
    `range_min`, or a full turn), its config limits (`position_min_<unit>`, `position_max_<unit>`,
    `velocity_max`, see [hardware config](../schemas/hardware-config.md), "Motion reads") and the start
@@ -1748,44 +1965,83 @@ approval run the same derivation (§"What approval runs").
 
 Words in quotes are exact. A refusal writes nothing.
 
-| Condition                                                                            | Words                                                                                                                                                                                     |
-| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No own live session on the adapter                                                   | "Connect <robot> on Live Bench first: the run needs its live readings to stop safely."                                                                                                    |
-| Adapter held by something else                                                       | The P7 words for the holder (for example "a guided hardware step is using it")                                                                                                            |
-| Robot computer                                                                       | "Plug the adapter into this computer: writes over a robot computer are not built yet." (P7 words)                                                                                         |
-| Not the adapter's owner or onboarder                                                 | "Only the person who added it can change its motors." (P7 words)                                                                                                                          |
-| Robot not visible                                                                    | 404 `not_found`, "No such robot."                                                                                                                                                         |
-| Guide mode                                                                           | "This turn only explains: Solus does not move hardware here. Describe the routine and its steps instead."                                                                                 |
-| Joint not on this robot                                                              | "<part id> is not a joint of this robot." (the part's entity id, as the model sent it)                                                                                                    |
-| Joint not calibrated                                                                 | "<joint> is not calibrated: Calibrate it first." (`<joint>` is the joint's label)                                                                                                         |
-| Joint has no reading yet                                                             | "<joint> has no reading yet."                                                                                                                                                             |
-| Joint outside its limits at start                                                    | "<joint> is outside its limits: move it by hand first." (a start inside the edge margin is fine)                                                                                          |
-| Joint at its limit, move toward the edge                                             | "<joint> is at its limit: it cannot move that way."                                                                                                                                       |
-| Config speed limit not a positive number                                             | "<joint>'s speed limit in its config is not a positive number: fix the config first."                                                                                                     |
-| Joint has no room to move between its bounds                                         | "<joint> has no room to move."                                                                                                                                                            |
-| Speed above zero                                                                     | "A speed must be above zero." (and "<joint> has no usable speed: refused.")                                                                                                               |
-| Segment faster than the config allows                                                | "<joint> would move faster than its config allows (<velocity_max> <unit>/s): slow the routine down."                                                                                      |
-| Adapter busy with another write                                                      | "The adapter is busy with another write: try again in a moment."                                                                                                                          |
-| Bus write, guided run, calibration save or board flash while a routine moves the arm | "A routine is moving this arm: press Stop first. Nothing was written." (the same words for a bus write, a guided run, a calibration save and a board flash; code: `ROUTINE_MOVING_WORDS`) |
-| Routine stopped before it started                                                    | "The routine was stopped before it started." (the start's outcome, nothing moved)                                                                                                         |
-| Magnitude above the cap                                                              | "<joint> would move more than 20% of its range: a routine may not."                                                                                                                       |
-| Segment faster than the cap                                                          | "<joint> would move faster than 20% of its range a second: a routine may not."                                                                                                            |
-| Duration above 5 s                                                                   | "A routine lasts at most 5 seconds."                                                                                                                                                      |
-| More than 8 joints                                                                   | "A routine moves at most 8 joints."                                                                                                                                                       |
-| More than 16 waypoints                                                               | "A routine has at most 16 waypoints."                                                                                                                                                     |
-| Waypoint times not ascending within 0 to duration                                    | "Waypoint times must rise from 0 to the duration."                                                                                                                                        |
-| Sweep bounds not ordered                                                             | "The sweep's lower end must be below its upper end."                                                                                                                                      |
-| Open warning or critical finding                                                     | "Clear the open warning on <robot> first: Solus does not move it while one is open."                                                                                                      |
-| Four runs active                                                                     | "Four runs are already active. Stop one first."                                                                                                                                           |
-| Another routine on this adapter                                                      | "A routine is already running on this adapter. Stop it first."                                                                                                                            |
-| Own routine on another adapter                                                       | "You already have a routine running. Stop it first."                                                                                                                                      |
-| Start pose moved at approval                                                         | "The arm moved since this card; ask again."                                                                                                                                               |
-| Config or readings changed at approval                                               | "What this card showed has changed. Nothing moved."                                                                                                                                       |
-| Routine failed to start                                                              | "The routine did not start. Nothing moved."                                                                                                                                               |
-| Done pressed while moving                                                            | "Still moving: press Stop to stop it."                                                                                                                                                    |
-| Sim run not found or hidden                                                          | 404 `not_found`, "No such sim run."                                                                                                                                                       |
+| Condition                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Words                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No own live session on the adapter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | "Connect <robot> on Live Bench first: the run needs its live readings to stop safely."                                                                                                                                                                                                                                                                                                            |
+| Adapter held by something else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | The P7 words for the holder (for example "a guided hardware step is using it")                                                                                                                                                                                                                                                                                                                    |
+| Robot's session already being recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | "Stop the recording of <robot> first: a routine files its own run. Nothing moved." (SOLUSDEV-330, decided 2026-11-23)                                                                                                                                                                                                                                                                             |
+| A joint the routine moves is not listened to by the caller's bench session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | "Put every joint this routine moves on Live Bench first." (SOLUSDEV-330, decided 2026-11-23: a parts session, or a joint with no reading yet)                                                                                                                                                                                                                                                     |
+| Robot computer: writes through one are turned off (R12)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | "Writes through a robot computer are turned off on this computer. Nothing was written."                                                                                                                                                                                                                                                                                                           |
+| Robot computer: the adapter is not on a robot the caller added (R15)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | "Add this adapter to your robot first: Solus writes through a robot computer only to an adapter on a robot you added. Nothing was written."                                                                                                                                                                                                                                                       |
+| Robot computer: the link is too slow for the joints this routine moves (R5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | "The robot computer answers too slowly to move <n> joints at 10 Hz (<e> ms a bus exchange; at most <m> ms for this routine): move fewer joints or use a wired link. Nothing moved."                                                                                                                                                                                                               |
+| Robot computer: fewer than 64 bus exchanges measured yet (R19)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | "Solus is still measuring the link to the robot computer: try again in a few seconds. Nothing moved."                                                                                                                                                                                                                                                                                             |
+| Robot computer: the slowest of 8 pings is over 100 ms at the start (R4b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | "The robot computer answers too slowly for a routine right now (slowest <b> ms of 8 tries; at most 100 ms). Nothing moved."                                                                                                                                                                                                                                                                       |
+| Routine on this computer, a joint whose current calibration the caller saved through a robot computer (R22: decided by the caller's save that wrote the part's current config version of its current config entry (versions restart at 1 when an entry is deleted and made again), read from the `calibration.saved` history row that save's run writes in its own transaction, naming the entry (routed refuses, local clears; when two such rows match, a routed one refuses; a row naming no entry or another entry decides nothing); a card is approved before it runs, so an approved save that wrote nothing decides nothing. When no save of the caller's wrote the current version (a later edit moved it, the save's outcome cannot be read, or its row was written before rows named the entry), any approved routed save of the caller's on that source and part refuses: fail closed; a teammate's never refuses) | "<joint>'s calibration was saved through a robot computer: save it again with its adapter on this computer first. Nothing moved."                                                                                                                                                                                                                                                                 |
+| Robot computer: another program talks on the bus at the start (R6, routine)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | "Another program is talking on this bus on the robot computer: stop it there first. Nothing moved."                                                                                                                                                                                                                                                                                               |
+| Robot computer: no bus exchange within 1 s of the quiet pause                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | "The adapter stopped answering. Nothing moved."                                                                                                                                                                                                                                                                                                                                                   |
+| Robot computer: a ping or settle fails at the start                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | the relay's own fixed sentence (for example "Solus could not reach the robot computer over SSH.")                                                                                                                                                                                                                                                                                                 |
+| Not the adapter's owner or onboarder                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | "Only the person who added it can change its motors." (P7 words)                                                                                                                                                                                                                                                                                                                                  |
+| Robot not visible                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | 404 `not_found`, "No such robot."                                                                                                                                                                                                                                                                                                                                                                 |
+| Guide mode                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | "This turn only explains: Solus does not move hardware here. Describe the routine and its steps instead."                                                                                                                                                                                                                                                                                         |
+| Joint not on this robot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | "<part id> is not a joint of this robot." (the part's entity id, as the model sent it)                                                                                                                                                                                                                                                                                                            |
+| Joint not calibrated                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | "<joint> is not calibrated: Calibrate it first." (`<joint>` is the joint's label)                                                                                                                                                                                                                                                                                                                 |
+| Joint has no reading yet                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | "<joint> has no reading yet."                                                                                                                                                                                                                                                                                                                                                                     |
+| Joint outside its limits at start                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | "<joint> is outside its limits: move it by hand first." (a start inside the edge margin is fine)                                                                                                                                                                                                                                                                                                  |
+| Joint at its limit, move toward the edge                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | "<joint> is at its limit: it cannot move that way."                                                                                                                                                                                                                                                                                                                                               |
+| Config speed limit not a positive number                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | "<joint>'s speed limit in its config is not a positive number: fix the config first."                                                                                                                                                                                                                                                                                                             |
+| Joint has no room to move between its bounds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | "<joint> has no room to move."                                                                                                                                                                                                                                                                                                                                                                    |
+| Speed above zero                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | "A speed must be above zero." (and "<joint> has no usable speed: refused.")                                                                                                                                                                                                                                                                                                                       |
+| Segment faster than the config allows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | "<joint> would move faster than its config allows (<velocity_max> <unit>/s): slow the routine down."                                                                                                                                                                                                                                                                                              |
+| Adapter busy with another write                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | "The adapter is busy with another write: try again in a moment."                                                                                                                                                                                                                                                                                                                                  |
+| Bus write, guided run, calibration save or board flash while a routine moves the arm                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | "A routine is moving this arm: press Stop first. Nothing was written." (the same words for a bus write, a guided run, a calibration save and a board flash; code: `ROUTINE_MOVING_WORDS`)                                                                                                                                                                                                         |
+| Routine stopped before it started                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | "The routine was stopped before it started." (the start's outcome, nothing moved)                                                                                                                                                                                                                                                                                                                 |
+| Magnitude above the cap                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | "<joint> would move more than 20% of its range: a routine may not."                                                                                                                                                                                                                                                                                                                               |
+| Segment faster than the cap                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | "<joint> would move faster than 20% of its range a second: a routine may not."                                                                                                                                                                                                                                                                                                                    |
+| Duration above 5 s                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | "A routine lasts at most 5 seconds."                                                                                                                                                                                                                                                                                                                                                              |
+| More than 8 joints                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | "A routine moves at most 8 joints."                                                                                                                                                                                                                                                                                                                                                               |
+| More than 16 waypoints                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | "A routine has at most 16 waypoints."                                                                                                                                                                                                                                                                                                                                                             |
+| Waypoint times not ascending within 0 to duration                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | "Waypoint times must rise from 0 to the duration."                                                                                                                                                                                                                                                                                                                                                |
+| Sweep bounds not ordered                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | "The sweep's lower end must be below its upper end."                                                                                                                                                                                                                                                                                                                                              |
+| Open warning or critical finding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | "Clear the open warning on <robot> first: Solus does not move it while one is open."                                                                                                                                                                                                                                                                                                              |
+| Four runs active                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | "Four runs are already active. Stop one first."                                                                                                                                                                                                                                                                                                                                                   |
+| Another routine on this adapter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | "A routine is already running on this adapter. Stop it first."                                                                                                                                                                                                                                                                                                                                    |
+| Own routine on another adapter                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | "You already have a routine running. Stop it first."                                                                                                                                                                                                                                                                                                                                              |
+| Start pose moved at approval                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | "The arm moved since this card; ask again."                                                                                                                                                                                                                                                                                                                                                       |
+| Config or readings changed at approval                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | "What this card showed has changed. Nothing moved."                                                                                                                                                                                                                                                                                                                                               |
+| Routine failed to start on this computer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | "The routine did not start. Nothing moved."                                                                                                                                                                                                                                                                                                                                                       |
+| Routine failed to start behind a robot computer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | its own words: R19 or R5 (the fit is checked again), R4b, R6, "The adapter stopped answering. Nothing moved.", the seam's session words ("Connect the robot on Live Bench first.", "Nothing is connected on that adapter.", "Live Bench is paused on that adapter."), "A routine is already running on this adapter. Stop it first." or the relay's own sentence; the Run is closed `not_started` |
+| Done pressed while moving                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | "Still moving: press Stop to stop it."                                                                                                                                                                                                                                                                                                                                                            |
+| Sim run not found or hidden                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 404 `not_found`, "No such sim run."                                                                                                                                                                                                                                                                                                                                                               |
 
 The sim-specific refusals are in §"from_sim_run".
+
+In R5, `<n> joints` reads `1 joint` for one; `<e>` is the figure of the term that refused,
+rounded up: the prepare's average round trip (its cost divided by 46J, which is r95 before a write
+is measured), the tick's time an exchange (`(fit − others_ms) / (2J + 1.2N)`), or the larger when
+both refused, so it is always above `<m>`; and `<m>` is
+`min(floor((80 − others_ms) / (2J + 1.2N)), floor(500 / (46J)))`
+([architecture](../architecture/hardware-onboarding.md), "Motion"): a routine is refused (R5) when
+J × (w95 + r95) + 1.2 × N × r95 + others_ms exceeds 80 ms, or when its prepare (23 bus exchanges a
+joint, the most the servo plugin's prepare makes: 22 with torque off, 23 with torque already on,
+each under a change step, so every exchange first waits one relay round trip for its input reset's
+reply, where a sweep read costs one. The gate times a change-step write from before that settle to
+its reply, so a measured write already holds it. That is J × (18 × 2 × r95 + 5 × max(w95, 2 ×
+r95)): 18 reads at two sweep reads each, and 5 writes at the larger of the measured write and two
+sweep reads, each settle counted once) cannot finish within 0.5 s, and R5's "at most <m> ms" is the
+smaller of the two bounds. A joint's prepare makes at most 23 bus exchanges (18 reads and 5 writes
+with torque already on, 22 with torque off), and the fit bounds 23 exchanges a joint at two round
+trips each (the exchange and its settle), counting a measured write's settle once. R5's "<e> ms a
+bus exchange" is that prepare's average round trip when prepare is what refused, and the tick's
+time an exchange when the 80 ms term refused; its "at most" is always under it. Two limits of
+that bound, as built: in the fresh state (fewer than 64 writes measured) the bound can sit 1 to 4
+ms (under 0.5%) under the prepare measured in the lock, which includes about 0.1 to 0.2 ms of
+local work between exchanges that the gate does not time; and for about 2 s after a routine, the
+goals' read-backs (two round trips each) fill the reads ring, so r95 reads high and a fit run then
+may refuse a routine that would fit (it fails closed: a refusal, never an unsafe admit). The
+quiet check at a routine's start (R6) pauses the
+session's sends and judges the bus after the input reset of an exchange begun after the pause
+began is settled (an exchange already in flight when the pause began does not count). The other
+refusals behind a robot computer are in §"Behind a robot computer".
 
 #### The approval card
 
@@ -1846,29 +2102,54 @@ the motion. That is the one change in order (decided by the orchestrator, P8 bri
 Stop, a warning, a gap and the rest all end the loop at its next tick. None of them waits for a
 write to finish.
 
-| Reason                 | Cause                                                                                                                                                                                                      |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `done`                 | The motion finished and the hold read back.                                                                                                                                                                |
-| `stopped`              | Stop pressed: the running row's reject, or the Live Bench Stop. A Run's own Stop on the Runs route also stops the routine that filed it.                                                                   |
-| `finding`              | A warning or critical finding on the robot or its parts. Info findings are ignored.                                                                                                                        |
-| `stream_gap`           | No fresh sweep for more than 0.5 s, the port closed or reconnected, or the evaluator's own `stream_gap` finding.                                                                                           |
-| `tracking`             | The present position is more than 10% of the span from the commanded one for 0.5 s.                                                                                                                        |
-| `start_drift`          | At the first stop check, a joint's present position is more than 2% of its span from the start pose the card showed. The goal is still the present reading, so the arm does not move, and torque stays on. |
-| `uncertain`            | A goal read-back did not match, or a write may have landed. Solus holds where it can and never retries.                                                                                                    |
-| `prepare_failed`       | A prepare read-back failed before motion.                                                                                                                                                                  |
-| `session_ended`        | The caller's live session ended. No write follows.                                                                                                                                                         |
-| `timeout`              | Past `duration_s` plus 10 s (the registry's hard cap).                                                                                                                                                     |
-| `restart`              | API restart or shutdown (`end_all`).                                                                                                                                                                       |
-| `conversation_deleted` | The conversation holding the running row was deleted.                                                                                                                                                      |
+| Reason                 | Cause                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `done`                 | The motion finished and the hold read back.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `stopped`              | Stop pressed: the running row's reject, or the Live Bench Stop. A Run's own Stop on the Runs route also stops the routine that filed it, and so does closing the bench session its Run records (any caller of `close_bench_session`: the session Stop route, SOL's `bench.stop_session`): the arm holds where it is and the routine files its Run. Behind a robot computer, a goal still waiting on the link when Stop is pressed is never sent; when the runner is held up past the registry's 2 s wait, the Run is filed and the routine's permit revoked: no frame leaves this computer after that, no hold is written, and a frame already sent reaches the robot computer within 0.5 s of being sent or is dropped there.                                                                                       |
+| `finding`              | A warning or critical finding on the robot or its parts. Info findings are ignored.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `stream_gap`           | No fresh sweep for more than 0.5 s, the port closed or reconnected, or the evaluator's own `stream_gap` finding.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `tracking`             | The present position is more than 10% of the span from the commanded one for 0.5 s.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `start_drift`          | At the first stop check, a joint's present position is more than 2% of its span from the start pose the card showed. The goal is still the present reading, so the arm does not move, and torque stays on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `slow_link`            | Behind a robot computer only: a move started more than 0.25 s late, or a goal returned more than 0.25 s after its tick began (a goal held back after that wait, by a Stop or the end of its permit, was not sent and counts the same): the link to the robot computer could not keep the 10 Hz moves. Solus then holds where the arm is, unless the last goal or prepare call took more than 0.5 s: then no hold is written and the arm keeps its last goal (the note: "The link to the robot computer stalled, so no hold was written: the arm keeps its last goal with torque on. If the robot computer does not answer, cut the servo power."). On any bus, when the last goal or prepare call took more than 0.5 s, no hold is written; on this computer the note reads "No hold was written: the link stalled." |
+| `uncertain`            | A goal read-back did not match, or a write may have landed. Solus holds where it can and never retries. Also when the link fails mid-goal, when the relay drops a late write, or when a byte Solus did not ask for shows on the bus (a stray byte that ends the session first ends the routine `session_ended`; the note then is "Another program is talking on this bus on the robot computer: stop it there first.").                                                                                                                                                                                                                                                                                                                                                                                              |
+| `prepare_failed`       | A prepare read-back failed before motion. Prepare reads each joint again just before torque goes on, and leaves torque off if it moved more than one step. When torque is already on, or its state cannot be read, the second read comes before the goal is written; if the joint moved more than one step, or the read fails, nothing is written to that joint and its torque stays as it was. The routine's note then names the joint: "<joint> moved while Solus prepared it, so Solus wrote nothing more to it. Nothing moved." A joint whose reading lies outside its full stored calibrated range gets no write at all, and the hold writes no goal for it either.                                                                                                                                             |
+| `session_ended`        | The caller's live session ended without a close (its connection was lost, or it ended under the routine some other way); a close stops the routine first as `stopped`. No write follows.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `timeout`              | Past `duration_s` plus 10 s (the registry's hard cap).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `restart`              | API restart or shutdown (`end_all`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `conversation_deleted` | The conversation holding the running row was deleted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+
+After prepare, the runner waits up to 0.5 s (polling every half tick, and honouring a Stop at each
+pass) for a sweep newer than the end of prepare; if none comes it ends `stream_gap`. The plan's
+clock starts only after that sweep, so prepare takes none of the routine's timeline. A prepare
+call longer than 0.5 s means no hold is written only when the routine ends before its first goal
+call (a Stop or a gap while it waits for the sweep, or an end at the first check); once a goal has
+been called, the last goal call decides.
 
 A routine also refuses to start while a warning or critical finding is open (above). The Run's
 manifest may also say `not_started` (a start that never moved; it is not a routine end reason).
 
+**A simulation's warning** (SOLUSDEV-330, decided 2026-11-23). A warning raised in a simulation
+session of the robot (its evidence says `sim: true`), for example by a saved test running in sim,
+is told to SOL's narrator only: it never ends a routine that is moving the real robot, so no
+routine ends with `finding` for a finding that exists only in a simulator. While that warning is
+open it still refuses the next routine, as any open warning does (above): the person dismisses
+it first.
+
+**A live look's warning** (SOLUSDEV-330, decided 2026-11-23). A warning SOL keeps from a look at
+the robot's live camera ends a moving routine with `finding`, as a warning of the window
+evaluator does; a look at a recording never does (docs/api/bench-sessions.md §16.2).
+
 **What Stop does physically.** Stop ends the loop. No further goal is written after the stop flag is
-set, and at most one tick's goal may already be in flight. The hold then writes the latest present
-reading as the goal and reads it back. Stop never turns torque off. If the link is gone, nothing is
-written, and the arm keeps its last goal, which is at most one tick step ahead, with torque on.
-Turning torque off is a separate card: the P7 torque-off step or a `bus_write` with `torque_enable` 0.
+set, and at most one tick's goal may already be in flight. The hold then reads each joint's present
+position afresh, writes it as the goal and reads it back; a reading outside the joint's full stored
+calibrated range gets no goal. Stop never turns torque off. If the link is gone, nothing is written,
+and the arm keeps its last goal, which is at most one tick step ahead, with torque on. Turning
+torque off is a separate card: the P7 torque-off step or a `bus_write` with `torque_enable` 0. No
+hold is written after a move that took more than 0.5 s (a stall), and when a joint's fresh read
+fails the hold falls back to the latest sweep only if that sweep is at most 0.5 s old at that
+moment, judged after the failed read (its age is measured from the end of the sweep); otherwise that
+joint gets no goal. This holds on this computer too. Behind a robot computer that does not answer,
+Solus cannot turn torque off: cut the servo power.
 
 **The outcome turn.** The end writes a Solus turn: "The routine ended: <reason>. The arm is holding
 its pose with torque on; turning torque off is a separate card." The second sentence is the default,
@@ -1879,9 +2160,11 @@ single sentence, flagged in the completion report).
 
 #### Who may move
 
-The caller only, with the member role, on a robot the caller can see, on this machine, through the
-P7 bus gate and the caller's own live session. A routine is refused, not queued, for anyone else.
-The model never selects another person's session or adapter.
+The caller only, with the member role, on a robot the caller can see, on this machine or behind a
+robot computer the caller connected (§"Behind a robot computer"), through the P7 bus gate and the
+caller's own live session. The check that every moved joint is listened to reads only a session the
+caller owns: another member's session on the same adapter answers the `NO_SESSION` sentence ("Connect <robot> on Live Bench first: the run needs its live readings to stop safely."), and its parts are never read. A routine is refused, not
+queued, for anyone else. The model never selects another person's session or adapter.
 
 #### The running row (`hardware.routine_running`)
 
@@ -1961,10 +2244,10 @@ Each carries ids, counts and reasons, never a calibration value, a bound or a jo
 only for users who consented to data collection (ADR-011). The running row, the outcome turn and
 the log line exist for everyone (ADR-043 clarification (c)).
 
-| Event                      | Payload keys                                         |
-| -------------------------- | ---------------------------------------------------- |
-| `hardware.routine_started` | `kind`, `joints` (a count), `duration_s`, `from_sim` |
-| `hardware.routine_ended`   | `reason`, `elapsed_s`, `run_filed`                   |
+| Event                      | Payload keys                                                   |
+| -------------------------- | -------------------------------------------------------------- |
+| `hardware.routine_started` | `kind`, `joints` (a count), `duration_s`, `from_sim`, `routed` |
+| `hardware.routine_ended`   | `reason`, `elapsed_s`, `run_filed`                             |
 
 #### Caps and clamps (`active.py`, and the new constants)
 
@@ -2015,6 +2298,11 @@ These are AUTHORED knobs, not measured.
     report, P8 section).
 - Values the user sets: `SOLUS_HARDWARE_BUS_WRITES=1` on the local API (default off, as in P7).
   Nothing moves without it.
+- Behind a robot computer (SOLUSDEV-330 P12), the accepted limits (Q7 3, 6 and 7):
+  - A blocked arm can spring about 0.22 of its span when freed after the link drops.
+  - Admission is an average: an admitted routine can still end `slow_link`.
+  - A joint moved by hand in the last half second of prepare snaps back that far.
+- Values the user sets: also `SOLUS_HARDWARE_REMOTE_BUS_WRITES=1` for a robot computer.
 
 ### A board the user designed (SOLUSDEV-326 P9)
 
@@ -2561,6 +2849,10 @@ P2 replays. A robot-targeted import adds a part the robot contains directly. The
 
 ## 6. Bench session extension
 
+The session routes, subjects, the attach rule, the restart check and who sees a session are
+[bench-sessions.md](bench-sessions.md) (SOLUSDEV-330 P1); this section is the hardware opener
+they use.
+
 Under `/api/v1/projects/{project_id}`, `POST /bench/sessions` accepts real-mode
 `config: {provider:"hardware", entity_id:UUID}` for a saved connection owner, including a
 controller/gateway part. Existing `{provider:"robot", robot_entity_id}` stays compatible.
@@ -2582,13 +2874,19 @@ coordinator (§4) and the session an accepted device suggestion starts (§5).
    brains are listed on the session as `device.unreachable: [{device_ref, error}]` in brain order,
    with portable messages. If no brain opens, the session does not start and the first brain's
    error is returned (a one-brain robot behaves exactly as before).
+   `prepare_session(local, plan, account_id, *, only_refs=None)` (SOLUSDEV-330 P1) prepares only
+   the brains whose device ref is in `only_refs` when it is given, and reports no other brain as
+   unreachable; the `parts` provider uses it to open only the brains carrying the picked parts.
+   `None` prepares every brain, as before.
 4. **One session.** A robot is one session over all its brains: one cap slot, one tap, one
    window evaluator. The session's `device` names the first brain it prepared.
 
-A part bound on its own (the `hardware` provider with a part) streams its own channels: its
-component joins the driver input as a part keyed by itself. The session names the part as
-`robot_entity_id`, so who may see the session follows the part, but no robot window evaluator
-runs. Its config's first bound brain becomes the part's `external_ref` when the part has none (a
+A part bound on its own (the `hardware` provider with a part, or the `parts` provider with one
+lone part) streams its own channels: its component joins the driver input as a part keyed by
+itself. The session names the part as `robot_entity_id` and as its subject (kind `part`), so who
+may see the session follows the part, and since SOLUSDEV-330 P1 it runs a window evaluator that
+judges the part with the part itself as its root: its findings' `evidence.robot_id` is the part,
+and nothing is written to the part's attrs (findings.md §5). Its config's first bound brain becomes the part's `external_ref` when the part has none (a
 lone detected board is keyed by its device ref), so what the board streams resolves to it.
 Raw serial and its existing optional generic driver_id/driver_params remain supported. The
 later 253/256 lease design coordinates all endpoint opens; this merge does not claim that
@@ -2625,6 +2923,25 @@ connection's `channel_display` device fact, keyed like the roles and read only f
 project's active session observed. Two sessions that disagree leave the channel undeclared. The
 desktop chart spans at least `range`, converted into the unit it shows; a reading outside the
 range widens the chart and is never hidden. A range is display only, never a motion bound.
+
+### Who stamps a driver's data (SOLUSDEV-330 P3)
+
+A driver may declare `stamps: "host" | "device" | "per_packet"`: who writes its packets'
+`timestamp`. raw-lines, feetech-sts, dynamixel-2, odrive-can and mavlink stamp on the host; lb06
+and json-lines are `per_packet` (a line with `ts_us` is device-stamped, one without is
+host-stamped). It is optional plugin metadata, read like `requires_packages`; an undeclared driver
+reads `unknown`. It fills a session link's `clock.stamped_by`; it is what a later caller of
+`hardware.topology.clock_source` would pass as `device_stamped` (nothing calls it in P3, below).
+It never decides whether a packet is placed: the data does (telemetry-packet.md §3).
+
+`DriverRegistry.stamps(driver_id)` reads it (a `KeyError` for an unknown driver, `unknown` for
+an undeclared one); `DriverRegistry.catalog()` does not list it. A robot connection states it per
+brain as the device fact `stamps: {device_ref: stamps}`, and a session over several brains merges
+its brains' tables (`BrainsConnection.device_facts`). A `per_packet` driver's link reads
+`stamped_by: host` when the first packet of a stream came 0 to 50 ms before it arrived, else
+`device` (bench-sessions.md §14). In P3 nothing calls `clock_source`: no offset is seeded from,
+or written back to, a brain's `attrs.clock` (the sign of `BrainClock.offset_ms` is onboarding's
+to state).
 
 ## 7. Events and errors
 

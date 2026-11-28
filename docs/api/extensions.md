@@ -21,8 +21,9 @@ surface these routes serve) · CLAUDE.md §7 (uploads, tenant isolation, untrust
 input, model-orchestration attribution).
 **Consumers:** the desktop Store UI (catalog, detail, install/uninstall, settings, permissions);
 the desktop MAIN-process installer (bundle download + hash verification into the ADR-034 cache);
-the renderer bridge host (`storage.own` backing store, `sol.ask` attribution header); the Live
-Bench widget canvas (per-user widget layout); team owners (policies); extension developers
+the renderer bridge host (`storage.own` backing store, `sol.ask` attribution header); the widget
+canvas in the widgets view opened from the Workspace (per-user widget layout; on Live Bench until SOLUSDEV-330
+P2); team owners (policies); extension developers
 (publish, review status, unpublish); Solus staff (verified badge).
 
 ---
@@ -612,11 +613,11 @@ or team context), installs nothing, grants nothing, and is invisible to teammate
 `user_extension_pins` (`docs/schemas/extensions.md` §4.12). Writes take the same install-write
 budget as §6.2 (`429` + `Retry-After`).
 
-| Method | Path                                       | Purpose                                                                                                          | Success       |
-| ------ | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- | ------------- |
-| GET    | `/api/v1/users/me/extension-pins`          | The caller's pins in pin order; an unpublished extension's pin is hidden (kept, and shown again if republished) | `200`         |
-| PUT    | `/api/v1/users/me/extension-pins/{slug}`   | Pin (`201`), or `200` when already pinned; `404` for an unknown slug OR one with no approved version (its publisher excepted — the catalog's visibility rule, never an existence oracle); `422` beyond 32 pins | `201` / `200` |
-| DELETE | `/api/v1/users/me/extension-pins/{slug}`   | Unpin the caller's own pin; ALWAYS `204` (unknown, unpublished and never-pinned slugs are indistinguishable); `422` only for a malformed slug | `204`         |
+| Method | Path                                     | Purpose                                                                                                                                                                                                        | Success       |
+| ------ | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| GET    | `/api/v1/users/me/extension-pins`        | The caller's pins in pin order; an unpublished extension's pin is hidden (kept, and shown again if republished)                                                                                                | `200`         |
+| PUT    | `/api/v1/users/me/extension-pins/{slug}` | Pin (`201`), or `200` when already pinned; `404` for an unknown slug OR one with no approved version (its publisher excepted — the catalog's visibility rule, never an existence oracle); `422` beyond 32 pins | `201` / `200` |
+| DELETE | `/api/v1/users/me/extension-pins/{slug}` | Unpin the caller's own pin; ALWAYS `204` (unknown, unpublished and never-pinned slugs are indistinguishable); `422` only for a malformed slug                                                                  | `204`         |
 
 Item shape — what the rail needs to draw a tab where the bundle is NOT installed:
 
@@ -670,8 +671,10 @@ never from the body. Rate limit: `extension_storage_writes_per_minute_per_instal
 
 ## 8. Widget layout — `GET|PUT /api/v1/projects/{project_id}/widget-layout`
 
-Per `(project_id, user_id)` — the caller's own arrangement of the Live Bench widget canvas.
-`ProjectCtx`; `member` floor on PUT, no floor on GET (§3).
+Per `(project_id, user_id)` — the caller's own arrangement of the widget canvas.
+`ProjectCtx`; `member` floor on PUT, no floor on GET (§3). The canvas host moved (SOLUSDEV-330
+P2): the canvas is hosted in the widgets view opened from the Workspace, not on Live Bench
+([workspace.md](../wireflows/workspace.md) §Widgets); this route and its shapes are unchanged.
 
 `GET` → `200`; a user with no stored row receives the empty default:
 

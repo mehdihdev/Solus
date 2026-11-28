@@ -262,7 +262,7 @@ its card); item 3 amended in-session on 2026-11-17 (the P5 checkpoint: `OpenCard
 and optional; the decision
 body, `ConfirmationStatus`, approval with the STORED arguments, `invoke_stored` and the STALE
 check are unchanged. Twins: `action-gate.ts`, `solus_api/contracts/action_gate.py`, the fixtures
-`pending-with-card.json` and `open-card.json`, and `_fields.json`.
+`pending-with-card.json`, `open-card.json` and `bench-notice.json`, and `_fields.json`.
 
 1. **`Card`** — the Solus-authored presentation of a parked call: `kind` (`offer`, `approval`,
    `step`, `problem`), `title` (≤ 8 words; an approval's starts "Approve:"), `body` (≤ 2 lines;
@@ -287,6 +287,34 @@ queued}}`. `OpenCard` is `{confirmation_id, conversation_id, tool, card, expires
    device is enumerated on the caller's own machine now (422 otherwise), writes the turn text itself
    and stores the turn with `attrs.authored_by = "solus"`. A second notice for the same device
    within 2 s → `409 notice_debounced`.
+
+   A second kind, SOLUSDEV-330 (approved in-session 2026-11-17; this wording 2026-11-18):
+   `{kind: "bench", event, ref}`, `event` one of `added`, `finding`, `stopped`, `opened`, `ref`
+   the UUID of the part, robot, CAD node, finding or run it is about. Same exclusivity. The
+   server checks the caller can see `ref` (422 otherwise, one message for every reason): a
+   `finding` must be open and of severity warning or critical, a `stopped` run no longer
+   running. It writes the turn text itself, stores it with `attrs.authored_by = "solus"`, and
+   forces confirmation. One metered turn per notice. Per person it admits at most
+   `bench_notice_cap` (default 6) per live session, else per run, else per project an hour,
+   and at most `bench_notice_hourly_ceiling` (default 30) per project an hour in all
+   (`409 notice_capped`). A `finding`, `stopped` or `opened` notice about the same `ref` is
+   admitted once per person; that repeat, and a second notice of the same event on the same
+   key inside 2 s (15 s for `finding`), is `409 notice_debounced`. Every model call of a
+   notice turn counts as `notice` on the session's or the run's model-call ledger.
+   `MessageCreate.surface: "bench"` may accompany a typed turn, an answer or a resume, and must
+   accompany a scene pick (never a notice or a wake): it selects the bench data block and changes
+   no gate.
+
+   `MessageCreate.scene` (SOLUSDEV-330 P9, approved in chat 2026-11-22) is the UUID of a scene
+   node of this project that the person picked in the Simulation panel: a graph entity of a kind
+   in `SCENE_NODE_KINDS` (today `simulation_model`). It is never a path or a name. It is taken
+   only with `surface: "bench"` and is exclusive with `content`, `screenshot`,
+   `resume_confirmation_id`, `process_prompt`, `notice` and `answer`. The server checks the node
+   is live in this project and that the caller can see it and everything it binds (422 otherwise,
+   one message for every reason), writes the turn text itself from the stored node, stores it with
+   `attrs.authored_by = "solus"`, and forces confirmation. It grants nothing: the turn's tools,
+   mode and gates are those of any bench turn, and a simulator SOL starts itself needs no card.
+
 5. **`MessageCreate.answer`** — `{question_id, choice: 0 | 1, text?}` (≤ 500 characters) answers an
    open card the caller owns, posted in the card's own conversation (else 404):
 

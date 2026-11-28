@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { WorkspaceShell } from './WorkspaceShell'
 import { useSolSidebarStore } from '../sol/sidebar/solSidebarStore'
+import { reportSidebarToggled } from '../sol/sidebar/sidebarEvents'
 import { useShellStore } from './shellStore'
 import { useAuthStore } from '../../store/authStore'
 import { useWorkspaceStore } from '../../store/workspaceStore'
@@ -36,6 +37,7 @@ vi.mock('../graph/WorkspaceScreen', async (importOriginal) => {
           <button onClick={props.onOpenHardware}>Hardware row in Add</button>
           <button onClick={props.onOpenBench}>Open registered Live Bench</button>
           <button onClick={() => props.onOpenWidget?.('scope')}>Open registered scope</button>
+          <button onClick={props.onOpenWidgets}>Open widgets</button>
         </div>
       ) : (
         <actual.WorkspaceScreen {...props} />
@@ -54,6 +56,12 @@ vi.mock('../bench/BenchScreen', async (importOriginal) => {
         <actual.BenchScreen {...props} />
       )
   }
+})
+
+// The sidebar's data event passes through unchanged; the spy records the screen it reports.
+vi.mock('../sol/sidebar/sidebarEvents', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../sol/sidebar/sidebarEvents')>()
+  return { ...actual, reportSidebarToggled: vi.fn(actual.reportSidebarToggled) }
 })
 
 // Populate the topbar project switcher deterministically (its live fetch is
@@ -287,6 +295,52 @@ describe('WorkspaceShell — chrome', () => {
     expect(screen.queryByLabelText('Overview')).toBeNull()
     expect(screen.queryByLabelText('Sources')).toBeNull()
     expect(screen.getByLabelText('Workspace')).toBeInTheDocument()
+  })
+})
+
+describe('WorkspaceShell — the widgets view (SOLUSDEV-330 P2)', () => {
+  it('Open widgets on the Live Bench card shows the widgets view; Back returns to the Workspace', async () => {
+    workspaceActions.enabled = true
+    renderShell()
+    await userEvent.click(screen.getByText('Workspace'))
+    await userEvent.click(screen.getByRole('button', { name: 'Open widgets' }))
+    expect(screen.getByRole('heading', { name: 'Widgets' })).toBeInTheDocument()
+    expect(screen.getByText('Open a project to see its widgets.')).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-actions')).toBeNull()
+    // A detail route: the way back is still the Workspace.
+    expect(useShellStore.getState().lastMain).toBe('workspace')
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByTestId('workspace-actions')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Widgets' })).toBeNull()
+  })
+
+  it('is the Workspace for SOL: the sidebar greets as the Workspace and its event says so', async () => {
+    workspaceActions.enabled = true
+    useSolSidebarStore.getState().reset()
+    vi.mocked(reportSidebarToggled).mockClear()
+    // The greeting needs an open project (without one the sidebar asks for a project first).
+    useWorkspaceStore.setState({ project: { id: 'p1', name: 'Rover MK3' }, linked: true })
+    renderShell()
+    await userEvent.click(screen.getByText('Workspace'))
+    await userEvent.click(screen.getByRole('button', { name: 'Open widgets' }))
+    await userEvent.click(screen.getByRole('button', { name: /SOL sidebar/ }))
+    const sb = await screen.findByRole('complementary', { name: 'SOL sidebar' })
+    expect(await within(sb).findByText(/I can see the workspace graph/)).toBeInTheDocument()
+    expect(reportSidebarToggled).toHaveBeenCalledWith('open', 'workspace', 'button')
+    expect(reportSidebarToggled).not.toHaveBeenCalledWith('open', 'widgets', expect.anything())
+    useSolSidebarStore.getState().reset()
+  })
+
+  it('never persists the widgets view: a reload opens on the start screen', async () => {
+    workspaceActions.enabled = true
+    const first = renderShell()
+    await userEvent.click(screen.getByText('Workspace'))
+    await userEvent.click(screen.getByRole('button', { name: 'Open widgets' }))
+    expect(screen.getByRole('heading', { name: 'Widgets' })).toBeInTheDocument()
+    first.unmount()
+    renderShell()
+    expect(screen.queryByRole('heading', { name: 'Widgets' })).toBeNull()
+    expect(document.querySelector('[data-screen-label="Home"]')).not.toBeNull()
   })
 })
 

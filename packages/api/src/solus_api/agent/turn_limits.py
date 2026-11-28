@@ -35,9 +35,23 @@ GUIDE_TOOL_CALLS: Final = 8
 #: Before that, for SOLUSDEV-326 P6-T10 with `hardware_local` and
 #: `graph_hub` bound and `hardware=True` (92 tools: the nine SSH host tools join the 83 of the
 #: sandbox lane): 20,213 — 18,411 at P2-T5 (82 tools), 17,258 with the hub and no card tools;
-#: 15,527 at P2-T4, which bound no hub. `tests/test_sol_turn_limits.py` re-measures it and
-#: fails when the default no longer covers the measurement or sits more than 2,000 tokens above it.
-FIXED_PROMPT_TOKENS: Final = 22_000
+#: 15,527 at P2-T4, which bound no hub. SOLUSDEV-330 adds the bench's deps to that measure
+#: (`bench=BenchDeps(...)` with run captures, the artifact store and the hub, and
+#: `bench=True, bench_sessions=True` on the prompt: the nine `bench.*` session, run and baseline
+#: tools): 20,987 with 91 tools before main's SSH host tools were merged in, 22,985 with both
+#: after that merge; 23,526 with the look scheduler bound too (`looks=`: `bench.look` and
+#: `bench.watch`, P7); 23,783 with the recording job runner bound as well (`recordings=`:
+#: `bench.map_channel`, and `bench.open_run`'s sentence on a recording, P6; 104 tools); 24,469
+#: with `bench.save_test` (P9; 105 tools); 24,681 with `bench.run_test` and the reworded bench
+#: tools (P9's review). With main's final hardware onboarding merged in (2026-11-23: the
+#: servo-bus opt-in's write cards, `hardware.run_routine` and the board tools, measured with
+#: `hardware_bus_writes` on AND the bench's deps bound): 25,840. That measure, like main's own
+#: before it, bound no routine host, so `hardware.run_routine` (registered only where a watcher
+#: runs) was never counted: with `routine_host=RoutineHost(...)` bound too it is 26,267, so
+#: 27,000 (found by the review of the merge's seams).
+#: `tests/test_sol_turn_limits.py` re-measures it and fails when the default no longer covers
+#: the measurement or sits more than 2,000 tokens above it.
+FIXED_PROMPT_TOKENS: Final = 27_000
 
 
 @dataclass(frozen=True, slots=True)

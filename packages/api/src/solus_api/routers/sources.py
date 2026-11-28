@@ -10,6 +10,7 @@ the `sync_inline` dev/test flag.
 from __future__ import annotations
 
 import uuid
+from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
@@ -22,6 +23,7 @@ from solus_api.connectors.runtime import (
     refresh_secret_ref,
     source_entity_count,
     source_entity_counts,
+    unit_view,
 )
 from solus_api.connectors.worker import execute_source_sync
 from solus_api.core.config import Settings
@@ -38,6 +40,7 @@ from solus_api.deps import (
     SettingsDep,
     require_role,
 )
+from solus_api.livebench.twin.twin_mesh_purge import queue_twin_mesh_purge
 from solus_api.models import (
     AccountConnection,
     ConnectionStatus,
@@ -156,27 +159,21 @@ async def _quota_states(request: Request, sources: list[Source]) -> dict[uuid.UU
     that silently reported "ok" because the ledger was unreachable would be worse
     than no field at all.
     """
-    from solus_api.connectors.registry import ConnectorContext, _onshape_meter
+    from solus_api.connectors.registry import build_registry
 
     settings = request.app.state.settings
     redis = getattr(request.app.state, "redis", None)
     if redis is None:
         return {}
     states: dict[uuid.UUID, Any] = {}
+    registry = build_registry(settings)  # plain factories: a hook is the class's, zero calls
     for source in sources:
-        if source.type is not SourceType.ONSHAPE:
+        if source.type.value not in registry.providers():
             continue
-        meter = _onshape_meter(
-            settings,
-            redis,
-            ConnectorContext(
-                project_id=source.project_id,
-                team_id=source.team_id,
-                account_ref=account_ref_for(source),
-                onshape_application=onshape_application_for(source),
-            ),
-        )
-        states[source.id] = await meter.state()
+        hook = getattr(registry.create(source.type.value), "quota_state", None)
+        state = None if hook is None else await hook(settings, redis, source)
+        if state is not None:
+            states[source.id] = state
     return states
 
 
@@ -498,6 +495,7 @@ async def disconnect_source(
             "retain_entities": retain_entities,
         },
     )
+    await queue_twin_mesh_purge(session, source_id=source.id)  # bytes after commit (P8-35)
     await session.delete(source)
     await session.commit()
     await run_cad_purges_after_commit(session, cache.durable_store)
@@ -560,12 +558,28 @@ async def enqueue_sync(
     response: Response,
     *,
     inline_only: bool = False,
+    unit_key: str | None = None,
+    after_write: bool = False,
 ) -> uuid.UUID:
     """Record the job + activity, commit, dispatch (ADR-005), set Location.
 
     Bridge-backed local/KiCad/Altium acquisition lives in THIS process, so it
     runs as an API background task rather than being handed to ARQ. The explicit
-    `inline_only` flag also preserves callers with other process-local work."""
+    `inline_only` flag also preserves callers with other process-local work.
+    SOLUSDEV-330 P8-29: a metered source's calls are spent only by its connection's owner
+    (refused with the caller's transaction rolled back); `after_write` skips it for the
+    reconcile after an approved write, which already ran on that connection."""
+    if not after_write:
+        from solus_api.services.node_sync.node_sync_service import refuse_unless_spender
+
+        registry = getattr(getattr(request.app, "state", None), "connector_registry", None)
+        await refuse_unless_spender(session, ctx, source, registry=registry)
+    if unit_key is not None:  # SOLUSDEV-330 P8-26: checked against the source's own selection
+        try:
+            registry = request.app.state.connector_registry
+            unit_view(registry.create(source.type.value), source.config, {}, unit_key)
+        except ConnectorError as exc:
+            raise APIError(409, exc.code, exc.message) from exc
     job = Job(
         project_id=ctx.project.id,
         team_id=ctx.team.id,
@@ -604,6 +618,7 @@ async def enqueue_sync(
         acting_user_id=ctx.user.id,
         inline_only=inline_only
         or source.type in {SourceType.LOCAL, SourceType.KICAD, SourceType.ALTIUM},
+        unit_key=unit_key,
     )
     response.headers["Location"] = f"/api/v1/jobs/{job_id}"
     return job_id
@@ -817,27 +832,29 @@ async def _dispatch_sync(
     *,
     acting_user_id: uuid.UUID,
     inline_only: bool = False,
+    unit_key: str | None = None,
 ) -> None:
     # F3 (SOLUSDEV-100 T4b): the manual trigger's requesting user threads
     # through to `execute_source_sync` — the ONE call-site edit the EDA
     # family's live-bridge acquirer needs to resolve its scope.
+    unit = {} if unit_key is None else {"unit_key": unit_key}  # a whole sync's calls as before
+    run = partial(_run_inline, app, source_id, job_id, acting_user_id=acting_user_id, **unit)
     if settings.sync_inline:
-        await _run_inline(app, source_id, job_id, acting_user_id=acting_user_id)
+        await run()
         return
     if inline_only:
-        background_tasks.add_task(
-            _run_inline, app, source_id, job_id, acting_user_id=acting_user_id
-        )
+        background_tasks.add_task(run)
         return
     if settings.redis_url:
         pool = await _arq_pool(app)
-        await pool.enqueue_job("sync_source", str(source_id), str(job_id), str(acting_user_id))
+        ids = (str(source_id), str(job_id), str(acting_user_id))
+        await pool.enqueue_job("sync_source", *ids, **unit)
         return
-    background_tasks.add_task(_run_inline, app, source_id, job_id, acting_user_id=acting_user_id)
+    background_tasks.add_task(run)
 
 
 async def _run_inline(
-    app: FastAPI, source_id: uuid.UUID, job_id: uuid.UUID, *, acting_user_id: uuid.UUID
+    app: FastAPI, source_id: uuid.UUID, job_id: uuid.UUID, *, acting_user_id: uuid.UUID, **unit: str
 ) -> None:
     await execute_source_sync(
         sessionmaker=app.state.sessionmaker,
@@ -849,6 +866,7 @@ async def _run_inline(
         artifact_store=getattr(app.state, "artifact_store", None),
         store=getattr(app.state, "integration_store", None),
         hub=getattr(app.state, "graph_hub", None),
+        unit_key=unit.get("unit_key"),
     )
 
 

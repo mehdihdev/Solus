@@ -24,6 +24,8 @@ from solus_api.hardware.config import (
 )
 
 from livebench.hardware.channel import BusPortAdapter, Channel, as_bus_port
+from livebench.hardware.driver import DriverStamps
+from livebench.plugins.dynamixel import dynamixel_codec
 from livebench.plugins.dynamixel.dynamixel_codec import DXL_BROADCAST_ID, dxl_read_register
 from livebench.plugins.dynamixel.dynamixel_definitions import (
     DXL_DEFAULT_BAUD,
@@ -160,15 +162,17 @@ class DynamixelSource:
 
     async def aclose(self) -> None:
         self._closed = True
-        self._port.close()
+        await asyncio.to_thread(self._port.close)  # a relayed close can wait on the link
 
 
 class DynamixelDriver:
     driver_id: ClassVar[str] = DRIVER_ID
     requires_packages: ClassVar[tuple[str, ...]] = ("dynamixel-sdk",)
+    stamps: ClassVar[DriverStamps] = "host"
     display_name: ClassVar[str] = "Dynamixel Protocol 2.0 servo bus"
     transports: ClassVar[frozenset[TransportKind]] = frozenset({TransportKind.USB_SERIAL})
     params_model: ClassVar[type[BaseModel]] = DynamixelParams
+    listen_frames = staticmethod(dynamixel_codec.is_dxl_listen_request)
 
     def open(self, channel: Channel, params: BaseModel, config: HardwareConfig) -> DynamixelSource:
         assert isinstance(params, DynamixelParams)  # the registry validated with params_model

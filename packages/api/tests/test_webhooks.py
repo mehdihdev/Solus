@@ -14,8 +14,19 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from solus_api.connectors.webhook_token import WEBHOOK_TOKEN_KEY, mint_webhook_token
-from solus_api.models import Project, Source, SourceStatus, SourceType, Team
+from solus_api.models import (
+    AccountConnection,
+    ConnectionStatus,
+    Project,
+    Source,
+    SourceStatus,
+    SourceSyncUnit,
+    SourceType,
+    Team,
+    User,
+)
 from solus_api.routers.webhooks import WEBHOOK_DELIVERIES_PER_DAY
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 
@@ -29,7 +40,10 @@ async def _seed(
     *,
     status: SourceStatus = SourceStatus.CONNECTED,
     register: bool = True,
+    automatic: bool = False,
 ) -> tuple[uuid.UUID, str]:
+    """`automatic`: the source syncs on a change notice (P8: the default is `tell_me`), set by
+    the owner of the account connection it is bound to."""
     token, digest = mint_webhook_token()
     async with maker() as db:
         team = Team(name="T")
@@ -47,8 +61,43 @@ async def _seed(
             config={WEBHOOK_TOKEN_KEY: digest} if register else {},
         )
         db.add(source)
+        await db.flush()
+        if automatic:
+            await _automatic(db, source)
         await db.commit()
         return source.id, token
+
+
+async def _automatic(db: AsyncSession, source: Source) -> None:
+    owner = User(supabase_user_id=f"sb-{uuid.uuid4()}", email=f"{uuid.uuid4()}@x.test")
+    db.add(owner)
+    await db.flush()
+    connection = AccountConnection(
+        user_id=owner.id, provider=SourceType.ONSHAPE, status=ConnectionStatus.CONNECTED
+    )
+    db.add(connection)
+    await db.flush()
+    source.connection_id = connection.id
+    db.add(
+        SourceSyncUnit(
+            project_id=source.project_id,
+            team_id=source.team_id,
+            source_id=source.id,
+            unit_key="",
+            policy="automatic",
+            updated_by=owner.id,
+        )  # fmt: skip
+    )
+
+
+async def _marks(maker: async_sessionmaker[AsyncSession], source_id: uuid.UUID) -> set[str]:
+    async with maker() as db:
+        rows = await db.scalars(
+            select(SourceSyncUnit.unit_key).where(
+                SourceSyncUnit.source_id == source_id, SourceSyncUnit.changed_at.is_not(None)
+            )
+        )
+        return set(rows)
 
 
 async def test_a_valid_delivery_is_accepted(client: AsyncClient, maker: Any) -> None:
@@ -169,11 +218,11 @@ async def test_a_delivery_storm_stops_scheduling_work(
     """
     scheduled: list[uuid.UUID] = []
 
-    async def _fake(app: object, source_id: uuid.UUID) -> None:
+    async def _fake(app: object, source_id: uuid.UUID, unit_key: str | None = None) -> None:
         scheduled.append(source_id)
 
     monkeypatch.setattr("solus_api.routers.webhooks._probe_source", _fake)
-    source_id, token = await _seed(maker)
+    source_id, token = await _seed(maker, automatic=True)
     url = f"/api/v1/webhooks/onshape/{source_id}/{token}"
 
     codes = [(await client.post(url, json={})).status_code for _ in range(40)]
@@ -182,6 +231,26 @@ async def test_a_delivery_storm_stops_scheduling_work(
     assert len(scheduled) == 1, (
         f"{len(scheduled)} deliveries scheduled work; budget is {WEBHOOK_DELIVERIES_PER_DAY}"
     )
+
+
+async def test_a_delivery_storm_on_a_default_source_marks_it_and_schedules_nothing(
+    client: AsyncClient, maker: Any, monkeypatch: Any
+) -> None:
+    """P8: a change notice marks and waits by default (`tell_me`): no delivery schedules work."""
+    scheduled: list[uuid.UUID] = []
+
+    async def _fake(app: object, source_id: uuid.UUID, unit_key: str | None = None) -> None:
+        scheduled.append(source_id)
+
+    monkeypatch.setattr("solus_api.routers.webhooks._probe_source", _fake)
+    source_id, token = await _seed(maker)
+    url = f"/api/v1/webhooks/onshape/{source_id}/{token}"
+
+    codes = [(await client.post(url, json={})).status_code for _ in range(40)]
+
+    assert set(codes) == {204}
+    assert scheduled == []
+    assert await _marks(maker, source_id) == {""}
 
 
 async def test_a_missing_limiter_schedules_nothing(
@@ -202,6 +271,46 @@ async def test_a_missing_limiter_schedules_nothing(
 
     assert resp.status_code == 204
     assert scheduled == [], "work was scheduled with no budget control in place"
+
+
+class _SpentLimiter:
+    def bump(self, key: str) -> int:
+        return WEBHOOK_DELIVERIES_PER_DAY + 1
+
+
+@pytest.mark.parametrize("limiter", ["missing", "spent"])
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_a_delivery_stopped_at_the_limiter_still_marks_its_change(
+    limiter: str, automatic: bool, client: AsyncClient, maker: Any, monkeypatch: Any
+) -> None:
+    """P8b r3 [0]: the route committed the generation bump before the limiter, so the notice is
+    recorded (a mark, no connector call); only the queueing is skipped, automatic or not."""
+    from solus_api.services.onshape_webhooks import STATE_KEY
+
+    scheduled: list[uuid.UUID] = []
+
+    async def _fake(app: object, source_id: uuid.UUID, unit_key: str | None = None) -> None:
+        scheduled.append(source_id)
+
+    monkeypatch.setattr("solus_api.routers.webhooks._probe_source", _fake)
+    source_id, token = await _seed(maker, automatic=automatic)
+    state = client._transport.app.state  # type: ignore[attr-defined]
+    if limiter == "missing":
+        monkeypatch.delattr(state, "webhook_limiter", raising=False)
+    else:
+        monkeypatch.setattr(state, "webhook_limiter", _SpentLimiter(), raising=False)
+
+    resp = await client.post(f"/api/v1/webhooks/onshape/{source_id}/{token}", json={})
+
+    assert resp.status_code == 204
+    assert scheduled == []
+    assert await _marks(maker, source_id) == {""}
+    async with maker() as session:
+        source = await session.get(Source, source_id)
+        assert source.config[STATE_KEY]["generation"] == 1
+        # P8b r4 [0]: the recovery is deferred only while the change is still owed; a
+        # `tell_me` notice acknowledged it, so nothing is left to recover.
+        assert ("recover_after" in source.config[STATE_KEY]) is automatic
 
 
 async def test_a_body_with_no_content_length_is_refused_before_buffering(
@@ -317,12 +426,12 @@ async def test_the_ingest_budget_is_per_source_and_leaves_the_scheduling_budget_
 ) -> None:
     scheduled: list[uuid.UUID] = []
 
-    async def _fake(app: object, source_id: uuid.UUID) -> None:
+    async def _fake(app: object, source_id: uuid.UUID, unit_key: str | None = None) -> None:
         scheduled.append(source_id)
 
     monkeypatch.setattr("solus_api.routers.webhooks._probe_source", _fake)
-    first_id, first_token = await _seed(maker)
-    second_id, second_token = await _seed(maker)
+    first_id, first_token = await _seed(maker, automatic=True)
+    second_id, second_token = await _seed(maker, automatic=True)
     first = f"/api/v1/webhooks/onshape/{first_id}/{first_token}"
     second = f"/api/v1/webhooks/onshape/{second_id}/{second_token}"
 
@@ -332,6 +441,27 @@ async def test_the_ingest_budget_is_per_source_and_leaves_the_scheduling_budget_
 
     assert scheduled.count(first_id) == 1  # the debounce lease, as before
     assert scheduled.count(second_id) == 1  # another source is unaffected by the first's traffic
+
+
+async def test_a_default_source_past_the_first_ones_traffic_is_marked_and_not_scheduled(
+    client: AsyncClient, maker: Any, monkeypatch: Any
+) -> None:
+    """P8: beside the case above, a second source with no policy row (`tell_me`)."""
+    scheduled: list[uuid.UUID] = []
+
+    async def _fake(app: object, source_id: uuid.UUID, unit_key: str | None = None) -> None:
+        scheduled.append(source_id)
+
+    monkeypatch.setattr("solus_api.routers.webhooks._probe_source", _fake)
+    first_id, first_token = await _seed(maker, automatic=True)
+    second_id, second_token = await _seed(maker)
+
+    for _ in range(30):
+        await client.post(f"/api/v1/webhooks/onshape/{first_id}/{first_token}", json={})
+    await client.post(f"/api/v1/webhooks/onshape/{second_id}/{second_token}", json={})
+
+    assert scheduled == [first_id]
+    assert await _marks(maker, second_id) == {""}
 
 
 async def test_a_wrong_token_never_spends_a_sources_ingest_budget(
@@ -372,3 +502,70 @@ async def test_a_missing_ingest_limiter_does_not_drop_deliveries(
         await client.post(f"/api/v1/webhooks/onshape/{source_id}/{token}", json={})
 
     assert calls == router_module.WEBHOOK_INGEST_PER_MINUTE + 5
+
+
+def _a_cad_write_lands_after_the_hint(maker: Any, monkeypatch: Any) -> None:
+    """Between the hint's commit (the route's first read, its lock released) and its notice, a
+    second session commits what an approved CAD write saves: its hold, its generation bump and
+    the whole-source reconcile it owes."""
+    from datetime import timedelta
+
+    from solus_api.models import utcnow
+    from solus_api.routers import webhooks as router_module
+    from solus_api.services.onshape_webhooks import (
+        add_write_hold,
+        hint_state,
+        owe_reconcile,
+        save_state,
+        state_for,
+    )
+
+    real = router_module._accept_onshape_hint
+
+    async def _then_write(session: AsyncSession, source: Source, *args: Any, **kwargs: Any) -> Any:
+        hint = await real(session, source, *args, **kwargs)
+        async with maker() as other:
+            row = await other.get(Source, source.id, with_for_update=True)
+            held = add_write_hold(state_for(row), uuid.uuid4(), utcnow() + timedelta(seconds=60))
+            save_state(row, owe_reconcile(hint_state(held)))
+            await other.commit()
+        return hint
+
+    monkeypatch.setattr(router_module, "_accept_onshape_hint", _then_write)
+
+
+@pytest.mark.parametrize("path", ["scheduled", "missing", "spent"])
+async def test_a_notice_never_acknowledges_a_stale_copy_of_the_config(
+    path: str, client: AsyncClient, maker: Any, monkeypatch: Any
+) -> None:
+    """P8b r4 [0]: every path that lets the notice rewrite the config does it on a row it has
+    locked and read afresh, so a CAD write committed after the hint keeps its hold, its
+    generation and its owed reconcile, and the change stays unacknowledged."""
+    from solus_api.services.onshape_webhooks import (
+        STATE_KEY,
+        active_write_holds,
+        reconcile_owed,
+    )
+
+    async def _fake(app: object, source_id: uuid.UUID, unit_key: str | None = None) -> None:
+        return None
+
+    monkeypatch.setattr("solus_api.routers.webhooks._probe_source", _fake)
+    state = client._transport.app.state  # type: ignore[attr-defined]
+    if path == "missing":
+        monkeypatch.delattr(state, "webhook_limiter", raising=False)
+    elif path == "spent":
+        monkeypatch.setattr(state, "webhook_limiter", _SpentLimiter(), raising=False)
+    _a_cad_write_lands_after_the_hint(maker, monkeypatch)
+    source_id, token = await _seed(maker)
+
+    resp = await client.post(f"/api/v1/webhooks/onshape/{source_id}/{token}", json={})
+
+    assert resp.status_code == 204
+    async with maker() as session:
+        saved = (await session.get(Source, source_id)).config[STATE_KEY]
+    assert active_write_holds(saved), "the write's hold was overwritten"
+    assert reconcile_owed(saved), "the write's owed reconcile was overwritten"
+    assert saved["generation"] == 2
+    assert int(saved.get("acknowledged", 0)) < saved["generation"]
+    assert ("recover_after" in saved) is (path != "scheduled")

@@ -1,0 +1,92 @@
+/* SOLUSDEV-330 P2-21 — the bench screen (live-bench.md §1, §5, §10, §11). The screen is a column;
+   the bench column inside it is the container the grid measures (`container: bench`), so the
+   narrow widths follow the column and never the app window. It is also the positioned parent of
+   the add menu, its scrim and the two confirms. Header 44 px, the grid scrolls, sessions bar
+   40 px. Tokens only. */
+.bench-screen {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--tx);
+  font: 13px/1.5 var(--font-ui);
+}
+.bench-col {
+  container: bench / inline-size;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+/* The grid's viewport: the only part of the column that scrolls. */
+.bench-col__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+/* An empty bench is one button the height of the viewport. */
+.bench-col__body > .bench-grid--empty {
+  flex: 1 0 auto;
+}
+
+/* A tag click or a picker row lands on a window: it is ringed while its header holds the focus
+   (the ring of a ringed Actuators tile). */
+.bench-col .bench-window:has(> .bench-window__header:focus) {
+  box-shadow: 0 0 0 1px var(--acc);
+  transition: box-shadow 150ms ease-out;
+}
+
+/* ---- the session-file import, under the "All sessions" list ------------- */
+.bench-import {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--tx);
+  font: 12px/1.4 var(--font-ui);
+}
+.bench-import__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  color: var(--mut);
+  font-size: 11px;
+}
+.bench-import__field :is(input, select) {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--tx);
+  font: 12px var(--font-ui);
+}
+.bench-import__field :is(input, select):focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 1px;
+}
+.bench-import__note {
+  margin: 0;
+  color: var(--mut);
+  font-size: 11px;
+}
+.bench-import__error {
+  margin: 0;
+  color: var(--err);
+  font-size: 11px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bench-col .bench-window:has(> .bench-window__header:focus) {
+    transition: none;
+  }
+}

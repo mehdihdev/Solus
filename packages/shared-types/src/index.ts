@@ -45,13 +45,17 @@ export {
 
 // SOLUSDEV-218 (CTR-03) — the destructive-action gate. docs/contracts/action-gate.md
 export {
+  BENCH_NOTICE_EVENTS,
   CARD_KINDS,
   CONFIRMATION_DECISIONS,
   CONFIRMATION_STATUSES,
   CONFIRMATION_TTL_MINUTES,
+  SCENE_NODE_KINDS,
   confirmationDecisionPath,
   isConfirmationRefused,
   openCardsPath,
+  type BenchNotice,
+  type BenchNoticeEvent,
   type Card,
   type CardField,
   type CardKind,
@@ -64,6 +68,8 @@ export {
   type OpenCard,
   type OpenCards,
   type QuestionAnswer,
+  type SceneRef,
+  type SolNotice,
   type ToolConfirmationEvent,
   type ToolErrorCode,
   type ToolErrorPayload,

@@ -39,6 +39,7 @@ from solus_api.models import (
     TeamInstallation,
 )
 from solus_api.services.activity import record_activity
+from solus_api.services.node_sync.change_notices import on_change_notice
 from solus_api.services.notifications import notify_user
 from solus_api.services.team_installations import (
     CODE_REPO_REMOVED,
@@ -154,15 +155,18 @@ async def _push(
             Source.status == SourceStatus.CONNECTED,
         )
     )
-    ids = [
-        s.id
+    matched = [
+        s
         for s in sources
         if isinstance(s.config.get("repo"), str)
         and normalise_repo(s.config["repo"]) == normalise_repo(repo)
         and s.config.get("branch") == branch
     ]
     pending: list[uuid.UUID] = session.info.setdefault(PENDING_SYNCS_KEY, [])
-    pending.extend(ids)
+    for source in matched:  # P8-28: the choke point decides; only an all-automatic notice syncs
+        notice = await on_change_notice(session, source, None, "push")
+        if notice.queues:
+            pending.append(source.id)
 
 
 async def _confirm_with_github(

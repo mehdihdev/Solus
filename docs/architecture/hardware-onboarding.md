@@ -629,10 +629,17 @@ this path.
   no root, no service and no open port. Solus starts it as `~/.solus/agent/<sha256>.pyz`, named
   from the home directory, so a login shell whose startup files change directory cannot make it
   name another file ([local-state contract](../contracts/local-state.md)). It checks its own
-  digest before it answers. Beyond that file, an approved card writes only what it names: a
-  write card's file with its temporary and backup siblings (ADR-034 clarification, 2026-11-20).
+  digest before it answers. It also carries a serial port's bytes for a driver that runs on the
+  laptop: an inspection's pings and reads, a Live Bench session's read requests, and the writes of
+  ADR-043's four tools (as clarified 2026-11-23). It decides nothing about those bytes, except that
+  it drops a write that reaches it more than 0.5 s after it was sent. Beyond that file, an approved
+  card writes only what it names: a write card's file with its temporary and backup siblings
+  (ADR-034 clarification, 2026-11-20).
   A survey of ROS items also makes one temporary directory on the computer and removes it (see
-  below). The relay is the robot's code, so the laptop checks the shape and size of every reply.
+  below). (SOLUSDEV-330 P10) Live Bench's streamer, `~/.solus/stream/<sha256>.pyz`, is a second
+  file with its own card (`bench.install_streamer`), under ADR-034's 2026-11-23 amendment
+  ([local-state contract](../contracts/local-state.md), "On a robot computer: Live Bench's
+  streamer"). The relay is the robot's code, so the laptop checks the shape and size of every reply.
   A file read (`fs_read`) must carry the SHA-256 of the bytes it returns. A folder stat
   (`fs_stat`) must say whether the folder is the login's home or holds it (`holds_home`), which
   a path pattern cannot tell. A reply that fails a check is the `protocol` outcome and ends the
@@ -841,6 +848,12 @@ does not change.
   (`/sys/class/video4linux`) through `livebench/hardware/cameras.py`. It never opens a camera node
   and reads no frame or format. A camera is a `usb_video` identity
   ([hardware config](../schemas/hardware-config.md), "Cameras on this computer").
+- **Behind a robot computer (SOLUSDEV-330 P12).** Two owners hold the port: the computer's own
+  `SerialOwner` on the laptop (`RemoteHost.owner`) and the relay's flock on the robot; `busy` and
+  `ebusy` read as the relay's busy sentence. The tools open through
+  `livebench/stream/routed_bus.py`, which hands `bus_hold.open_bus` the computer's drivers and
+  lister and a guarded channel (the quiet probe, the 256-byte bound, the stray-byte refusal); the
+  gate's routed half is `solus_api/livebench/robot_link/bus_route.py`.
 
 ## Motion (SOLUSDEV-326 P8)
 
@@ -895,6 +908,25 @@ Five pieces, each one seam:
   starts, so a bus user that arrives in that window is refused, and a thread that fails to start
   releases its claim. `by_run` covers reservations too, so
   a Run's Stop stops a routine that has been admitted but not yet started.
+- **Behind a robot computer (SOLUSDEV-330 P12).** A relayed servo session asks a frame gate before
+  every send: its driver's `listen_frames` passes read requests, and only while a routine's permit
+  is live (`grant_motion`, expiring at the duration plus 12 s, revoked when the runner ends) does
+  `motion_frames` pass that routine's goal and hold writes to its own motors; any other frame never
+  reaches the port and ends the device. A routine there is admitted only when its measured fit
+  holds, `J × (w95 + r95) + 1.2 × N × r95 + others_ms ≤ 80 ms` over the session's last 64 read-class
+  and write-class exchange times (w95 = r95 until the session has 64 writes), and its prepare fits
+  too (`J × (18 × 2 × r95 + 5 × max(w95, 2 × r95)) ≤ 500 ms`: the most exchanges one joint's
+  prepare makes, 22 with torque off and 23 with torque already on (18 reads, 5 writes), each under
+  a change step and so two relay round trips, its input reset's settle and its own reply, where a
+  sweep read, which r95 measures, is one; the gate times a change-step write from before its
+  settle, so a measured w95 already holds it and the settle is counted once; within the stream
+  gap. As built, in the fresh state the bound can sit 1 to 4 ms under the measured prepare, and for
+  about 2 s after a routine r95 reads high, so a fit run then may refuse, never admit unsafely);
+  fewer than 64 reads are refused as still measuring. At its start Solus checks the fit again, the slowest of 8
+  pings (at most 100 ms) and a quiet bus, then grants the permit and starts the runner on the
+  computer's own serial owner (`livebench/stream/routed_motion.py`). The runner ends `slow_link`
+  (routed only) when a tick starts, or a goal returns, more than 0.25 s late; a bus on this
+  computer never ends `slow_link`.
 
 **Ordering at shutdown.** `_guided_lifecycle` (in `main.py`) ends every routine (`end_all("restart")`)
 before `bench_sessions.aclose_all`, so each routine's hold is written while the adapter is still

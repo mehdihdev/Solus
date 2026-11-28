@@ -1,5 +1,15 @@
 # Wireflow — Live Bench widget canvas (SOLUSDEV-235)
 
+> **SOLUSDEV-330 P2: the canvas has a view of its own, not Live Bench.** The canvas
+> (`features/workspace/widgets/BenchCanvasHost.tsx`) is mounted with `embedded` inside the
+> widgets view, opened from the Live Bench card in the Workspace ([workspace.md](workspace.md) §Widgets); Live Bench no longer hosts
+> it and is now the bench screen of [live-bench.md](live-bench.md). The header (less the title
+> "Live Bench" and the "Add hardware" button when embedded), the picker and the persistence below
+> are unchanged. The Live Bench widget outside the bench reads over REST (the bench's realtime
+> socket is not mounted there). The sections "SOLUSDEV-262 saved robot sessions", "SOLUSDEV-262
+> Runs and findings", "SOLUSDEV-262 recorded sensor playback" and the presentation amendment
+> describe the old bench screen: see live-bench.md.
+
 Live Bench (`MainScreen 'bench'`) becomes a canvas: a per-project grid of
 CTR-01 slots (`docs/contracts/widget.md`) into which built-in widgets and
 installed extension widgets are placed. The existing focused `LiveBenchWidget`
@@ -185,6 +195,10 @@ state. A genuinely empty bench offers Add → Hardware inline through the existi
 
 ### SOLUSDEV-262 saved robot sessions
 
+Superseded by [live-bench.md](live-bench.md) §7 (SOLUSDEV-330 P2): there is no Manage
+connections dialog; a robot is added to the bench from the add menu, which starts its session.
+The text below records what the old screen did.
+
 Live Bench's Manage connections dialog also searches saved physical robots in the current
 project. A separate Connect button opens the existing robot-config session endpoint, resolving
 its accepted protocol and calibration server-side. It never infers a driver from a USB bridge.
@@ -194,6 +208,11 @@ starts. Account/project changes invalidate lists and pending responses. Existing
 controls remain available. Connecting starts telemetry only; no motion control is introduced.
 
 ## SOLUSDEV-262 Runs and findings
+
+Superseded by [live-bench.md](live-bench.md) §3, §10 and §11 (SOLUSDEV-330 P2): Record is in the
+bench header, recorded sessions are in the sessions bar and its "All sessions" panel, findings
+are the findings chip and tags, and the scene's CAD import and CAD bindings are gone from the
+bench. The text below records what the old screen did.
 
 The existing Live Bench tab contains a Runs panel: choose an active saved robot session and name
 the capture, Start recording, then Stop. It never starts motion. Show count, origin and complete/
@@ -211,6 +230,10 @@ orbitable view. Missing meshes, stale mappings, WebGL failure and jointless geom
 what is unavailable. Display placement never sends a hardware command.
 
 ### SOLUSDEV-262 recorded sensor playback
+
+Superseded by [live-bench.md](live-bench.md) §11 (SOLUSDEV-330 P2): a recorded session opens the
+existing run evidence, with its playback, from the sessions bar until the P4 session view. The
+text below records what the old screen did.
 
 Runs playback shares its exact recorded timestamp with numeric signals and sensor artifact
 references. Each reference offers an explicit Open frame action. The scoped artifact content
@@ -232,6 +255,10 @@ replaced. Charts display timestamped anomaly markers only from existing project/
 anomaly evidence. Missing evidence means no marker; unit conversion preserves marker timestamps.
 
 ## 2026-09-15 Live Bench presentation amendment
+
+Superseded by [live-bench.md](live-bench.md) (SOLUSDEV-330 P2): no Pause, no signal panes, no
+camera or depth sentences, no LIVE REASONING findings section. The text below records what the
+old screen did.
 
 The user's four-phase UI brief replaces the Live Bench signals/scene/runs tabs with one view.
 A header contains display Pause and evidence-derived STREAMING / PAUSED / NO STREAM status.

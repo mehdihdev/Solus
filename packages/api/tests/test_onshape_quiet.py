@@ -21,6 +21,7 @@ from solus_api.connectors.webhook_token import WEBHOOK_TOKEN_KEY, mint_webhook_t
 from solus_api.models import Project, Source, SourceStatus, SourceType, SyncTrigger, Team
 from solus_api.services import onshape_webhooks as hooks
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from test_webhooks import _automatic
 
 QUIET = 90
 START = datetime(2026, 10, 2, 12, 0, 0, tzinfo=UTC)
@@ -59,7 +60,9 @@ def maker(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(engine, expire_on_commit=False)
 
 
-async def _seed(maker: Any) -> tuple[uuid.UUID, str]:
+async def _seed(maker: Any, *, automatic: bool = False) -> tuple[uuid.UUID, str]:
+    """`automatic`: the source syncs on a change notice. P8-28: an Onshape source is metered,
+    so a notice marks and waits (`tell_me`) unless its connection owner chose `automatic`."""
     token, digest = mint_webhook_token()
     async with maker() as db:
         team = Team(name="T")
@@ -77,6 +80,9 @@ async def _seed(maker: Any) -> tuple[uuid.UUID, str]:
             config={WEBHOOK_TOKEN_KEY: digest, "documents": ["doc1"]},
         )
         db.add(source)
+        await db.flush()
+        if automatic:
+            await _automatic(db, source)
         await db.commit()
         return source.id, token
 
@@ -175,7 +181,7 @@ def test_acknowledging_moves_the_burst_start_to_the_unacknowledged_hint(clock: C
 async def test_five_hints_over_a_minute_enqueue_one_deferred_job(
     client: AsyncClient, maker: Any, clock: Clock
 ) -> None:
-    source_id, token = await _seed(maker)
+    source_id, token = await _seed(maker, automatic=True)  # P8-28: tell_me never queues
     pool = ArqPool()
     client._transport.app.state.arq_pool = pool  # type: ignore[attr-defined]
     url = f"/api/v1/webhooks/onshape/{source_id}/{token}"
@@ -396,7 +402,7 @@ async def test_inline_keeps_one_pending_task_per_source(
 async def test_inline_webhook_defers_instead_of_syncing_immediately(
     client: AsyncClient, maker: Any, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    source_id, token = await _seed(maker)
+    source_id, token = await _seed(maker, automatic=True)  # P8-28: tell_me never queues
     scheduled: list[dict[str, Any]] = []
 
     def fake_schedule(source: uuid.UUID, **kwargs: Any) -> bool:

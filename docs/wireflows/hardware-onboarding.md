@@ -183,7 +183,7 @@ choice: 0, text: <the new value>}` in that card's conversation; the server expir
   words show on the card's error line for 2.4 s, and then the card leaves. A decision that never
   reached the server keeps the card and says "That did not go through. Try again." Every decision
   made here is told to the chat (`cardDecided`), so the card's row leaves the thread too — on the
-  SOL page it is no longer a live card, and a restored "Awaiting your approval" line is not left
+  SOL page it is no longer a live card, and a restored "Awaiting your approval" (or, for questions only, "Waiting for your answer") line is not left
   with no card under it.
 - **Expiry.** A card that passes `expires_at` while it is on show becomes the Problem "This card
   expired" / "SOL asked something you did not answer in time." with "Ask again", which sends the
@@ -253,6 +253,18 @@ card at a time.
 - **Names for the motors.** When no config or library definition names the motors, a Problem card
   "Name the motors on this bus" has the field "Motor names and IDs". The primary is disabled while
   it is empty; what the person types is their answer, never an approval.
+- **Behind a robot computer (SOLUSDEV-330 P12).** The bus write, guided, calibration and routine
+  cards, in that order, add five rows behind "more" after the card's own rows when the adapter is
+  behind a robot computer (docs/api/hardware.md, "Behind a robot computer"); title, body and
+  buttons are unchanged:
+  1. "Computer": `<label>` ("user@host").
+  2. "Path": `This computer → SSH → <label> → <adapter>`.
+  3. "Delay": a write `slowest <b> ms of 8 tries (at most 100 ms)`; a routine `typical <a> ms,
+slowest <b> ms a bus exchange (<k> measured)` (the delay at park).
+  4. "Be there": `Approve only beside the arm, with its power switch in reach.`
+  5. "If the link drops": a write `If it lands, it reaches <label> within 0.5 s of being sent;
+otherwise it is dropped there.`; a routine `The arm holds its last goal with torque on. If
+<label> stops answering, Solus cannot turn torque off: cut the servo power.`
 
 ### The routine card and its Stop (SOLUSDEV-326 P8)
 
@@ -292,6 +304,9 @@ is one approval card, then a running row while the arm moves. Reduced motion rul
   guided step. A card that arrives on its own never takes focus.
 - **Guide mode.** A routine card is never parked in Guide mode. The slot shows the refusal line instead
   (docs/api/hardware.md, "Refusals").
+- **Behind a robot computer (SOLUSDEV-330 P12).** The routine card adds the five rows of "The Step
+  card" section, in their routine forms, behind "more" after its own rows; title, body and buttons
+  are unchanged.
 
 ### The interrupted line and the simulated arm (SOLUSDEV-326 follow-ups C and D)
 
@@ -397,7 +412,9 @@ connected". A project switch or a sign-out drops them; the next read has the mac
   between Workspace and Live Bench, icon-only like the others.
 - **Workspace › Add › Hardware**: a row that closes the Add modal and opens this page
   (`docs/wireflows/workspace.md` §Add).
-- **Live Bench**: "Add hardware" in its add menu and the device banner both open this page.
+- **Live Bench**: the add menu's last row, "Onboard new hardware", opens this page (the
+  `onAddHardware` prop the shell gives `BenchScreen`; SOLUSDEV-330 P2, `live-bench.md` §7). The
+  bench's old "Add hardware" button and its device banner are gone.
 - **The plug-in toast** (below), the menu bar and the command palette.
 
 ## The plug-in notice and the toast

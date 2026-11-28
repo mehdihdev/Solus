@@ -4,9 +4,16 @@ import type { Entity } from '../../../lib/api/resources'
 import { readHardwareTopology } from '../../../lib/api/hardwareTopology'
 import { useSettingsStore } from '../../../store/settingsStore'
 import { useExternalBenchDevices } from '../../bench/useExternalBenchDevices'
+import { getSyncMarks } from '../sync/syncApi'
 import { RobotTopologyGraph } from './RobotTopologyGraph'
 
 vi.mock('../../../lib/api/hardwareTopology', () => ({ readHardwareTopology: vi.fn() }))
+// The sync marks feed the `source changed` badge (P8-34); each test says what is marked.
+vi.mock('../sync/syncApi', async (original) => ({
+  ...(await original<typeof import('../sync/syncApi')>()),
+  getSyncMarks: vi.fn()
+}))
+const NO_MARKS = { units: [], entity_ids: [], more: false }
 // The canvas never polls in a test: each test says what streamed.
 vi.mock('../../bench/useExternalBenchDevices', () => ({
   useExternalBenchDevices: vi.fn(() => [])
@@ -71,6 +78,7 @@ const wiredNode = (id: string): HTMLElement => screen.getByTestId(`wired-node-${
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(useExternalBenchDevices).mockImplementation(() => [])
+  vi.mocked(getSyncMarks).mockResolvedValue(NO_MARKS)
   vi.mocked(readHardwareTopology).mockResolvedValue(
     topology as Awaited<ReturnType<typeof readHardwareTopology>>
   )
@@ -391,6 +399,40 @@ it('marks a hardware brain card brain, even while it streams', async () => {
     'data-badge',
     'brain'
   )
+})
+
+it('marks a card whose entity is in a marked unit `source changed`, over brain and live', async () => {
+  vi.mocked(readHardwareTopology).mockRejectedValue(new Error('offline'))
+  vi.mocked(useExternalBenchDevices).mockImplementation(() => ['host', 'motor'])
+  vi.mocked(getSyncMarks).mockResolvedValue({
+    units: [
+      {
+        source_id: 's1',
+        unit_key: 'doc1',
+        at: '2026-11-20T10:00:00Z',
+        via: 'webhook',
+        policy: 'tell_me'
+      }
+    ],
+    entity_ids: ['host', 'motor'],
+    more: false
+  })
+  render(
+    <RobotTopologyGraph
+      {...props}
+      entities={entities.map((item) =>
+        item.id === 'host' ? { ...item, type: 'hardware_brain' } : item
+      )}
+    />
+  )
+  await screen.findByRole('alert')
+  const badge = (id: string): Element | null =>
+    screen.getByTestId(`graph-node-${id}`).querySelector('.graph-card-badge')
+
+  await waitFor(() => expect(badge('host')).toHaveAttribute('data-badge', 'source changed'))
+  expect(badge('motor')).toHaveAttribute('data-badge', 'source changed')
+  expect(badge('sensor')).toBeNull()
+  expect(getSyncMarks).toHaveBeenCalledWith('p1')
 })
 
 // The live poll answers every 5 s: an answer that changes nothing must draw nothing again.

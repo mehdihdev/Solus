@@ -35,8 +35,8 @@ from sqlalchemy.orm import defer
 
 from solus_api.agent.interfaces import EdgeRead, EntityRead, GraphContext
 from solus_api.graph.edges import is_candidate
-from solus_api.graph.kinds import MACHINE
-from solus_api.graph.read_scope import OWNER_ONLY_MACHINE_ATTRS, current_scope
+from solus_api.graph.kinds import BENCH_RUN, MACHINE
+from solus_api.graph.read_scope import OWNER_ONLY_MACHINE_ATTRS, current_scope, public_run_attrs
 from solus_api.models import Domain, GraphEdge, GraphEntity
 
 #: Hard ceiling on traversal depth. Anything deeper is a query, not a neighbourhood — and ADR-027
@@ -286,14 +286,17 @@ async def load_neighborhood(
 
 
 def model_facing_attrs(kind: str, attrs: dict[str, Any]) -> dict[str, Any]:
-    """`attrs` as a model may read them: a machine's without its owner-only keys."""
+    """`attrs` as a model may read them: a machine's without its owner-only keys; a bench run's
+    public summary only, its other fields being the run routes' (SOLUSDEV-330 P5b)."""
+    if kind == BENCH_RUN:
+        return public_run_attrs(attrs)
     if kind != MACHINE:
         return attrs
     return {key: value for key, value in attrs.items() if key not in OWNER_ONLY_MACHINE_ATTRS}
 
 
 def _model_facing(entity: EntityRead) -> EntityRead:
-    if entity.kind != MACHINE:
+    if entity.kind not in (MACHINE, BENCH_RUN):
         return entity
     return entity.model_copy(update={"attrs": model_facing_attrs(entity.kind, entity.attrs)})
 

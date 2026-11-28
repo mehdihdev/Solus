@@ -204,6 +204,7 @@ class TrackingErrorStall:
     rule_id = "tracking_error_stall"
     matrix_cell: MatrixCell | None = MatrixCell.SOFTWARE_MECHANICAL
     needs = Needs(channels=_TRACKING, facts=(fact_need("current", "warn"),))
+    judges: tuple[str, ...] = ()  # the warn bound is read only with a still, commanded part
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return tracking_severity(evidence)
@@ -314,6 +315,7 @@ class TrackingErrorSlip:
     rule_id = "tracking_error_slip"
     matrix_cell: MatrixCell | None = MatrixCell.SOFTWARE_MECHANICAL
     needs = Needs(channels=_TRACKING, facts=(fact_need("current", "nominal"),))
+    judges: tuple[str, ...] = ()
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return tracking_severity(evidence)
@@ -390,6 +392,7 @@ class TrackingOscillation:
     rule_id = "tracking_oscillation"
     matrix_cell: MatrixCell | None = MatrixCell.SOFTWARE_MECHANICAL
     needs = Needs(channels=_TRACKING)
+    judges: tuple[str, ...] = ()
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return tracking_severity(evidence)

@@ -4,7 +4,12 @@
 // endpoint the envelope client cannot carry (SSE arrives on a POST), so it
 // uses fetch + ReadableStream here — in this module, never raw fetch in
 // components — and feeds the pure solStream parser.
-import type { DeviceNotice, EngineeringPreferences, QuestionAnswer } from '@solus/shared-types'
+import type {
+  EngineeringPreferences,
+  QuestionAnswer,
+  SceneRef,
+  SolNotice
+} from '@solus/shared-types'
 import { api, joinUrl, type ApiClient } from '../../lib/api/client'
 import { resolveApiBaseUrl } from '../../lib/cspConnect'
 import { ApiError } from '../../lib/api/envelope.types'
@@ -169,11 +174,20 @@ export interface StreamSolMessageInput {
   processPrompt?: { readonly processId: string; readonly promptSeq: number }
   /**
    * SOLUSDEV-326 (action-gate contract §Cards 4, 5): a turn whose words Solus writes — a device
-   * that was plugged in, or the answer to an open question card. Exclusive with content,
-   * screenshot, resume and wake: the body carries only it and the turn settings.
+   * that was plugged in, something that happened on the Live Bench (SOLUSDEV-330), or the answer
+   * to an open question card. Exclusive with content, screenshot, resume and wake: the body
+   * carries only it and the turn settings.
    */
-  notice?: DeviceNotice
+  notice?: SolNotice
   answer?: QuestionAnswer
+  /** SOLUSDEV-330 P9: a picked scene node's id alone (no content key; the body says surface 'bench'). */
+  scene?: SceneRef
+  /**
+   * SOLUSDEV-330 (API-implementation.md §11): the turn came from the Live Bench's SOL. It grants
+   * nothing; the server gives such a turn the bench block. Sent on typed turns, answers and
+   * resumes; never on a notice (its kind already says it) and never on a wake.
+   */
+  surface?: 'bench'
   /**
    * Graph entity ids the user pointed at with `@`. Sent alongside the text
    * rather than encoded in it, so the composer's `trim()` and any later edit to
@@ -239,13 +253,23 @@ function textFields(
   }
 }
 
-/** The per-turn options, each sent only when set. */
+/** The per-turn options of a typed turn or a resume, each sent only when set. */
 function optionFields(input: StreamSolMessageInput): Record<string, unknown> {
   return {
     ...(input.forceConfirmation === true ? { force_confirmation: true } : {}),
     ...(input.thinkHarder ? { think_harder: true } : {}),
     ...(input.preferences ? { preferences: input.preferences } : {}),
-    ...(input.screenshot ? { screenshot: input.screenshot } : {})
+    ...(input.screenshot ? { screenshot: input.screenshot } : {}),
+    ...(input.surface ? { surface: input.surface } : {})
+  }
+}
+
+/** An answer's body: the answer, the turn settings, and the screen it was given on. */
+function answerBody(input: StreamSolMessageInput, answer: QuestionAnswer): Record<string, unknown> {
+  return {
+    answer,
+    ...settingFields(input),
+    ...(input.surface ? { surface: input.surface } : {})
   }
 }
 
@@ -258,7 +282,8 @@ function turnBody(
 ): Record<string, unknown> {
   if (input.processPrompt) return wakeBody(input, input.processPrompt)
   if (input.notice) return { notice: input.notice, ...settingFields(input) }
-  if (input.answer) return { answer: input.answer, ...settingFields(input) }
+  if (input.answer) return answerBody(input, input.answer)
+  if (input.scene) return { scene: input.scene, surface: 'bench', ...settingFields(input) }
   const resume = input.resumeConfirmationId
   const sendFront = !resume && input.actionMode === 'do' && frontApp !== null
   return {
@@ -271,7 +296,8 @@ function turnBody(
   }
 }
 
-/** The settings of a turn whose words Solus writes (a wake, a notice, an answer). */
+/** The settings of a turn whose words Solus writes (a wake, a notice, an answer). Never the
+ *  surface: a wake and a notice spread this as their whole settings. */
 function settingFields(input: StreamSolMessageInput): Record<string, unknown> {
   return {
     action_mode: input.actionMode,

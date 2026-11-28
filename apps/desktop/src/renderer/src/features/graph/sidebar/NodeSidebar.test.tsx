@@ -7,10 +7,18 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Entity } from '../../../lib/api/resources'
 import { useWorkspaceStore } from '../../../store/workspaceStore'
 import { useFocusStore } from '../../workspace/focusStore'
+import { withSimulationAnchor } from '../simulationAnchor'
 import { emptySections } from '../useSolusConfig'
 import { ApiError } from '../../../lib/api/envelope.types'
 import { getBoard } from '../../../lib/api/hardware'
 import { NodeSidebar, type RobotsSidebarApi, type SolusSidebarApi } from './NodeSidebar'
+import type { SimulationSidebarProps } from './SimulationSidebar'
+
+vi.mock('./SimulationSidebar', () => ({
+  SimulationSidebar: ({ projectId, entities }: SimulationSidebarProps) => (
+    <div data-testid="simulation-sidebar">{`${projectId} · ${entities.length}`}</div>
+  )
+}))
 
 vi.mock('../../../lib/api/resources', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../lib/api/resources')>()
@@ -192,6 +200,26 @@ describe('NodeSidebar — routing by type', () => {
     expect(nodes.renderSidebar).not.toHaveBeenCalled()
   })
 
+  // SOLUSDEV-330 P9: the Simulation anchor has its own panel, and no Ask SOL of its own.
+  it('routes the Simulation anchor to its panel', () => {
+    const anchor = withSimulationAnchor({ entities: [E1], relations: [] }, 'p1').entities[1]
+    const simulation = { projectId: 'p1', tests: [], entities: [E1] }
+    render(
+      <NodeSidebar
+        projectId="p1"
+        entity={anchor}
+        robots={robots}
+        nodes={nodes}
+        simulation={simulation}
+      />
+    )
+    expect(screen.getByTestId('simulation-sidebar')).toHaveTextContent('p1 · 1')
+    expect(screen.queryByRole('button', { name: /Ask SOL/ })).toBeNull()
+    expect(screen.queryByText(/properties, sources, and links/i)).not.toBeInTheDocument()
+    expect(robots.renderSidebar).not.toHaveBeenCalled()
+    expect(nodes.renderSidebar).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['solus_config', 'solus-1'],
     ['solus_section', 'section-goals'],
@@ -201,6 +229,51 @@ describe('NodeSidebar — routing by type', () => {
     mount(part({ id, type, domain: 'project', name: type }))
     expect(screen.getByTestId('solus-sidebar')).toHaveTextContent(type)
     expect(robots.renderSidebar).not.toHaveBeenCalled()
+  })
+})
+
+// SOLUSDEV-330 P8-19: a node a CAD source synced opens the CAD node panel.
+describe('NodeSidebar — the CAD node panel', () => {
+  const CAD = part({ id: 'asm', name: 'Arm assembly', source_id: 's1', origin: 'connector' })
+  const cad = {
+    renderSidebar: vi.fn((entity: Entity) => <div data-testid="cad-sidebar">{entity.name}</div>),
+    labelOf: vi.fn((entity: Entity) => (entity.id === 'asm' ? 'CAD · ASSEMBLY' : null))
+  }
+  const mountWithCad = (entity: Entity): void => {
+    render(<NodeSidebar projectId="p1" entity={entity} robots={robots} nodes={nodes} cad={cad} />)
+  }
+
+  it('routes a connector-written mechanical node to it, under its CAD label', () => {
+    useFocusStore.setState({ focusedEntityId: 'asm', status: 'loading' })
+    mountWithCad(CAD)
+    expect(screen.getByTestId('cad-sidebar')).toHaveTextContent('Arm assembly')
+    expect(screen.getByText('CAD · ASSEMBLY')).toBeInTheDocument()
+    expect(screen.queryByText(/LOADING NEIGHBOURHOOD/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Ask SOL about this node' })).toBeInTheDocument()
+  })
+
+  it('still opens the robot panel for a robot', () => {
+    mountWithCad(part({ id: 'r1', type: 'physical_robot', domain: 'project', name: 'Rover' }))
+    expect(screen.getByTestId('robot-sidebar')).toHaveTextContent('Rover')
+    expect(cad.renderSidebar).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, Partial<Entity>]>([
+    ['a code node', { type: 'code_module', domain: 'software', source_id: 's1' }],
+    ['a manual mechanical node', { source_id: null, origin: 'manual' }],
+    ['a mechanical node with no source', { source_id: null, origin: 'connector' }]
+  ])('leaves %s on the generic rail', (_, over) => {
+    useFocusStore.setState({ focusedEntityId: 'e1', status: 'loading' })
+    mountWithCad(part(over))
+    expect(cad.renderSidebar).not.toHaveBeenCalled()
+    expect(screen.getByText(/LOADING NEIGHBOURHOOD/)).toBeInTheDocument()
+  })
+
+  it('leaves a CAD node on the generic rail where the screen passes no panel', () => {
+    useFocusStore.setState({ focusedEntityId: 'asm', status: 'loading' })
+    mount(CAD)
+    expect(screen.getByText(/LOADING NEIGHBOURHOOD/)).toBeInTheDocument()
+    expect(screen.queryByText('CAD · ASSEMBLY')).toBeNull()
   })
 })
 

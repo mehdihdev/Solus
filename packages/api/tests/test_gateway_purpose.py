@@ -39,7 +39,7 @@ _GATEWAY_OBJECTS = frozenset({"gateway", "llm", "runner"})
 _KNOWN_SITES = {
     "solus_api/agent/runtime.py",  # gateway.stream(…)
     "solus_api/agent/screen.py",  # gateway.complete(…)
-    "solus_api/livebench/runs/narration.py",  # module-level `from … import complete`
+    "solus_api/livebench/runs/write_up.py",  # module-level `from … import complete`
     "solus_api/toolkb/ingest/visual.py",  # `from … import complete` inside a function
     "solus_api/orchestration/gateway.py",  # complete() → stream()
 }
@@ -130,11 +130,12 @@ _PURPOSE_OF = {
     "solus_api/sourcing/engine.py": "answer",  # a user-requested sourcing question
     "solus_api/agent/screen.py": "vision",  # read a screenshot
     "solus_api/agent/vision/vision_extract.py": "vision",  # read one labelled render (P5)
+    "solus_api/agent/vision/bench_look.py": "look",  # SOL looks at a bench camera (P7)
     "solus_api/fingerprint/visual.py": "vision",  # read part markings off a photo
     "solus_api/toolkb/ingest/visual.py": "vision",  # read a tool photo
     "solus_api/agent/documents/extract.py": "extract",  # pull facts from a document page
     "solus_api/fingerprint/escalation.py": "extract",  # pull a base MPN out of a marking
-    "solus_api/livebench/runs/narration.py": "narration",  # explain bench findings
+    "solus_api/livebench/runs/write_up.py": "narration",  # word a session's write-up
     "solus_api/impact/consequences.py": "narration",  # explain impact consequences
 }
 #: A caller whose calls do more than one job (SOLUSDEV-321 P1-T1): the runner's closure that
@@ -196,6 +197,7 @@ class _ScriptedAdapter:
         images: Sequence[ImageBlock] | None = None,
         conversation: ToolConversation | None = None,
         reasoning_effort: str | None = None,
+        show_thinking: bool = False,
     ) -> AsyncIterator[str | ToolUse | Usage]:
         yield "ok"
         yield Usage(tokens_in=7, tokens_out=9)

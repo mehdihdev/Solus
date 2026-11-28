@@ -404,8 +404,9 @@ async def test_a_turn_counts_the_research_call_and_its_web_use(
     _queue_one_page(brave)
     made: list[TurnBudget] = []
 
-    def build(limits: Any) -> TurnBudget:
-        made.append(budget := TurnBudget(limits))
+    def build(limits: Any, **kwargs: Any) -> TurnBudget:
+        # SOLUSDEV-330 P2: the runner may hand the budget a model-call hook (`on_call=`)
+        made.append(budget := TurnBudget(limits, **kwargs))
         return budget
 
     monkeypatch.setattr(runtime, "TurnBudget", build)

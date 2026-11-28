@@ -3,6 +3,7 @@ Goal_Speed (46) and Torque_Limit (48) addresses are AUTHORED vendor facts: nothi
 them on a real servo (P10 checks them live). Never a real port."""
 
 import threading
+from types import SimpleNamespace
 
 import pytest
 from livebench.hardware.bus_ops import BusRefused, BusUncertain
@@ -71,7 +72,7 @@ def test_prepare_order_and_readbacks() -> None:
         ("w", LIMIT), ("r", LIMIT),
         ("w", ACCEL), ("r", ACCEL),
         ("w", SPEED), ("r", SPEED),
-        ("w", TORQUE), ("r", TORQUE),
+        ("r", PRESENT), ("w", TORQUE), ("r", TORQUE),  # the second read, then torque
         ("r", GOAL), ("r", LIMIT), ("r", ACCEL), ("r", SPEED), ("r", TORQUE),  # after
     ]  # fmt: skip
     assert [servo.get(GOAL, 2), servo.get(LIMIT, 2), servo.get(ACCEL), servo.get(SPEED, 2)] == [
@@ -195,9 +196,13 @@ def test_hold_reads_the_bus_now_and_holds_there() -> None:
     assert servo.get(TORQUE) == 0  # hold never touches torque
 
 
-def test_hold_falls_back_to_the_latest_sweep_when_the_fresh_read_fails() -> None:
+def test_hold_falls_back_to_the_latest_sweep_when_the_fresh_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     servo = SimServo(2, position=1500)
     sim, ops, _ = make(servo)
+    young = SimpleNamespace(monotonic=lambda: 1.2)  # the sweep (stamped 1.0) is 0.2 s old
+    monkeypatch.setattr("livebench.plugins.feetech.feetech_motion.time", young)
     servo.connected = False  # nothing answers: the fallback goal cannot verify either
     assert ops.hold([2]) == {2: False}
     assert ops.hold_used_sweep is True

@@ -68,6 +68,7 @@ class CurrentOverRating:
     rule_id = "current_over_rating"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_ELECTRICAL
     needs = Needs(channels=("current",), facts=(fact_need("current", "limit"),))
+    judges: tuple[str, ...] = ("current.limit",)
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return Severity.CRITICAL
@@ -182,6 +183,7 @@ class RailSagCorrelated:
     rule_id = "rail_sag_correlated"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_ELECTRICAL
     needs = Needs(channels=("current", "voltage"), facts=(fact_need("current", "nominal"),))
+    judges: tuple[str, ...] = ()  # a sag is told against the voltage's own median, not a limit
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return Severity.WARNING
@@ -299,6 +301,7 @@ class ControllerResetUnderLoad:
     rule_id = "controller_reset_under_load"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_SOFTWARE
     needs = Needs(channels=("reset_count", "current"), facts=(fact_need("current", "nominal"),))
+    judges: tuple[str, ...] = ()
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return Severity.WARNING

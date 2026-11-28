@@ -198,6 +198,40 @@ export interface DeviceNotice {
   readonly device_ref: string;
 }
 
+/** What happened on the Live Bench that SOL is told about (`BenchNotice.event`). */
+export const BENCH_NOTICE_EVENTS = [
+  "added",
+  "finding",
+  "stopped",
+  "opened",
+] as const;
+export type BenchNoticeEvent = (typeof BENCH_NOTICE_EVENTS)[number];
+
+/**
+ * `MessageCreate.notice`, the Live Bench's kind: something was put on the bench, a finding was
+ * raised there, a recording stopped, or a recorded session was opened. `ref` is the id of the
+ * part, robot, CAD node, finding or run it is about. The server checks the caller can see it,
+ * writes the turn itself, and admits a bounded number per person: per live session, else per
+ * run, else per project an hour.
+ */
+export interface BenchNotice {
+  readonly kind: "bench";
+  readonly event: BenchNoticeEvent;
+  readonly ref: string;
+}
+
+/** Either notice `MessageCreate.notice` takes, told apart by `kind`. */
+export type SolNotice = DeviceNotice | BenchNotice;
+
+/**
+ * `MessageCreate.scene` (SOLUSDEV-330 P9): the id of a scene node of this project the person picked in
+ * the Simulation panel, never a path or a name. Sent only with `surface: "bench"`; the server checks the
+ * node and writes the line SOL receives itself.
+ */
+export type SceneRef = string;
+/** The graph kinds a `MessageCreate.scene` may name. */
+export const SCENE_NODE_KINDS = ["simulation_model"] as const;
+
 /**
  * `MessageCreate.answer`: 0 is the primary button, 1 the secondary. It may also name an open card
  * with a `field`: an edit, choice 0 with `text` the new value, which expires the card undecided.
@@ -280,6 +314,12 @@ export const DEVICE_NOTICE_FIELDS: CompleteKeysOf<
   DeviceNotice,
   typeof DN_FIELDS
 > = DN_FIELDS;
+
+const BN_FIELDS = ["kind", "event", "ref"] as const;
+export const BENCH_NOTICE_FIELDS: CompleteKeysOf<
+  BenchNotice,
+  typeof BN_FIELDS
+> = BN_FIELDS;
 
 const QA_FIELDS = ["question_id", "choice", "text"] as const;
 export const QUESTION_ANSWER_FIELDS: CompleteKeysOf<

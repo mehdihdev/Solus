@@ -308,6 +308,8 @@ class HardwareConnections:
                 # SOLUSDEV-321 P2-T3: the robot's session runs its window evaluator as this member
                 robot_entity_id=attempt.robot,
                 owner_user_id=attempt.account,
+                started_via="hardware",
+                device_refs=frozenset(ref for _, ref, _ in opener.documents),
             )
             session_id = record.id
             if await self._finish(

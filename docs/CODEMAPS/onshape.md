@@ -1,4 +1,5 @@
 # Onshape integration
+
 <!-- Updated: 2026-09-14 | Scope: SOLUSDEV-261 | Token estimate: ~1000 -->
 
 Paths below are relative to `packages/api/src/solus_api/`.
@@ -69,6 +70,22 @@ cleanup releases owned holds and coalesces one sync. Worker claims and recovery
 respect live holds; expiry recovers interrupted turns without replaying CAD writes.
 `services/connections.py` invalidates callback authority on account revocation.
 `core/logging.py` and `core/errors.py` redact callback credentials from logs.
+
+## Sync units and cost (SOLUSDEV-330 P8b)
+
+`connectors/onshape_sync_unit.py` (helpers `_osu_`) holds the connector's unit and
+cost hooks (connector contract, Edit 9); `connectors/onshape.py`
+delegates to it in one line each and sets `display_label = "Onshape"`. The unit is
+one document (`sync_unit_of`); `narrow_config` copies the config with that document
+only and refuses an untracked one; `unit_key_prefix` is `f"{doc}:"`; `merge_cursor`
+keeps every other document's entries and the held observed microversions;
+`sync_call_budget` is True; `estimate_sync_calls` is an upper bound with zero calls.
+`quota_state` builds the meter as `registry._onshape_meter` does, so
+`routers/sources.py:_quota_states` and the shared Sync section read it through the
+hook. `notices_are_free` follows a healthy webhook subscription
+(`services/onshape_webhooks.healthy_subscription`); `acknowledge_notice` marks the
+pending webhook generation seen, the step `worker._run` takes after a sync. These
+vendor imports live in this module only (`docs/api/workspace.md` "Sync per node").
 
 ## Authority / verification
 

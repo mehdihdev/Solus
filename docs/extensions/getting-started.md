@@ -208,8 +208,8 @@ Markdown shown in the Store is rendered as text-safe Markdown: no `<script`, `<i
 in .html`) — identical to what the publish validator would say. Fix and **Pick again**.
 4. On success the permissions step appears (titled with a `DEV` badge). Grant what the manifest
    declares — nothing, for now.
-5. Open a project's Live Bench and add the widget from the picker under **Developer (this
-   session)**.
+5. Open the project's Workspace, press **Open widgets** on the Live Bench card, and add the widget
+   from the picker under **Developer (this session)**.
 
 **Reload** re-validates the manifest and remounts every frame of the extension with a fresh
 cache-busting nonce, so edits to any file show up on the next Reload. **Remove** forgets the

@@ -170,7 +170,7 @@ async def test_a_device_not_on_this_computer_is_refused_in_words(
     local.refs = []
     message = await _refusal_text(hc_room, local, ToolErrorCode.UNAVAILABLE)
     assert message == (
-        "Plug the adapter into this computer: writes over a robot computer are not built yet."
+        "That adapter is not connected to this computer or to a robot computer you connected."
     )
 
 

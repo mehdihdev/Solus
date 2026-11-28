@@ -18,6 +18,7 @@ import {
 import { useSolSessionStore } from './solSessionStore'
 import { useSolSidebarStore } from './sidebar/solSidebarStore'
 import { useSolChat, type SolSurface } from './useSolChat'
+import { BENCH_NOTICE_LINES, surfaceSettings } from './solCardTurns'
 
 vi.mock('./solApi', async (original) => ({
   ...(await original<typeof import('./solApi')>()),
@@ -544,5 +545,209 @@ describe('the away toast', () => {
   it('rises on the Hardware screen with the sidebar closed', async () => {
     await finishTurnOnHardware(false)
     expect(useShellStore.getState().toast).not.toBeNull()
+  })
+})
+
+// SOLUSDEV-330 P2: the Live Bench is the second forcing surface (sol-sidebar.md "On Live Bench").
+describe('the turn settings of a surface', () => {
+  it('the bench forces Build with confirmation and names itself', () => {
+    expect(surfaceSettings('bench', 'guide')).toEqual({
+      actionMode: 'do',
+      forceConfirmation: true,
+      surface: 'bench'
+    })
+  })
+
+  it('Hardware forces the same pair and names no surface', () => {
+    const settings = surfaceSettings('hardware', 'guide')
+    expect(settings).toEqual({ actionMode: 'do', forceConfirmation: true })
+    expect(settings).not.toHaveProperty('surface')
+  })
+
+  it('no surface keeps what the caller chose and names no surface', () => {
+    expect(surfaceSettings(undefined, 'guide')).toEqual({ actionMode: 'guide' })
+    expect(surfaceSettings(undefined, 'do', true)).toEqual({
+      actionMode: 'do',
+      forceConfirmation: true
+    })
+  })
+})
+
+describe('the bench surface forces Build with confirmation and says where the turn came from', () => {
+  it('on a typed message sent as Guide', async () => {
+    const chat = chatOn('bench')
+    await act(async () => void (await chat.current.send('Why is the elbow hot?', 'guide')))
+    expect(sent()[0].body).toMatchObject({
+      content: 'Why is the elbow hot?',
+      ...FORCED,
+      surface: 'bench'
+    })
+  })
+
+  it('on an answer', async () => {
+    seed(row('q1', 'ask_user', { ...CARD, primary: 'Yes', secondary: 'No' }))
+    const chat = chatOn('bench')
+    await act(async () => void (await chat.current.answer('q1', 1)))
+    expect(sent()[0].body).toEqual({
+      answer: { question_id: 'q1', choice: 1 },
+      ...FORCED,
+      surface: 'bench'
+    })
+    expect(decide).not.toHaveBeenCalled()
+  })
+
+  it('on the resume after a card, in the card’s own conversation', async () => {
+    const chat = chatOn('bench')
+    await act(() => chat.current.resumeCard({ confirmation_id: 'k1', conversation_id: 'conv2' }))
+    const [turn] = sent()
+    expect(turn.url).toContain('/conversations/conv2/messages')
+    expect(turn.body).toMatchObject({ resume_confirmation_id: 'k1', ...FORCED, surface: 'bench' })
+  })
+
+  it('on the resume after a card decided in the thread', async () => {
+    seed(row('k1', 'bench.set_baseline', CARD))
+    const chat = chatOn('bench')
+    await act(() => chat.current.decide('k1', 'approve', 'guide'))
+    await waitFor(() => expect(sent()).toHaveLength(1))
+    expect(sent()[0].body).toMatchObject({
+      resume_confirmation_id: 'k1',
+      ...FORCED,
+      surface: 'bench'
+    })
+  })
+
+  it('a typed send does not wait behind a live turn: that rule is the Hardware page’s', async () => {
+    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined))
+    const chat = chatOn('bench')
+    act(() => void chat.current.send('hello', 'do'))
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    let second = true
+    await act(async () => void (second = await chat.current.send('again', 'do')))
+    expect(second).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a bench notice', () => {
+  const REF = '3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b'
+
+  it('posts the event and the id alone, as Build with confirmation, and never a surface', async () => {
+    const chat = chatOn('bench')
+    await act(async () => void (await chat.current.sendBenchNotice('added', REF)))
+    expect(sent()[0].body).toEqual({
+      notice: { kind: 'bench', event: 'added', ref: REF },
+      ...FORCED
+    })
+    expect(sent()[0].body).not.toHaveProperty('surface')
+  })
+
+  it.each(['added', 'finding', 'stopped', 'opened'] as const)(
+    'draws the Solus line of a %s event before SOL’s reply, never a bubble of the person’s',
+    async (event) => {
+      const chat = chatOn('bench')
+      await act(async () => void (await chat.current.sendBenchNotice(event, REF)))
+      expect(items().map((m) => [m.role, m.kind, m.content])).toEqual([
+        ['user', 'notice', BENCH_NOTICE_LINES[event]],
+        ['assistant', undefined, '']
+      ])
+    }
+  )
+
+  it('has the four lines of the wireflow', () => {
+    expect(BENCH_NOTICE_LINES).toEqual({
+      added: 'Solus told SOL what was added to the bench.',
+      finding: 'Solus told SOL about a new finding on the bench.',
+      stopped: 'Solus told SOL the recording stopped.',
+      opened: 'Solus told SOL which session was opened.'
+    })
+  })
+
+  it('waits for the live turn to settle instead of being dropped', async () => {
+    let release: (response: Response) => void = () => undefined
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (release = resolve)))
+    const chat = chatOn('bench')
+    let first: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      first = chat.current.send('hello', 'do')
+    })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    let notice: Promise<boolean> = Promise.resolve(false)
+    await act(async () => {
+      notice = chat.current.sendBenchNotice('stopped', REF)
+      await Promise.resolve()
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      release(ok())
+      await first
+      await notice
+    })
+    expect(sent()[1].body).toMatchObject({ notice: { kind: 'bench', event: 'stopped', ref: REF } })
+  })
+
+  it('carries nothing a caller hands it beside the event and the id', async () => {
+    const { sendBenchNotice } = await import('./solCardTurns')
+    const loud = { kind: 'bench', event: 'opened', ref: REF, name: 'servo A' } as const
+    await act(async () => void (await sendBenchNotice('p', loud, surfaceSettings('bench', 'do'))))
+    expect(sent()[0].body.notice).toEqual({ kind: 'bench', event: 'opened', ref: REF })
+  })
+})
+
+describe('a bench notice that did not go through', () => {
+  const REF = '7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d'
+  const thread = (): Array<[string, boolean]> =>
+    items().map((m) => [m.kind ?? m.role, Boolean(m.error)])
+
+  it.each([
+    [409, 'notice_capped'],
+    [409, 'notice_debounced'],
+    [422, 'validation_error'],
+    [503, 'source_unavailable']
+  ])('declined with %i %s, it leaves nothing behind, line included', async (status, code) => {
+    fetchMock.mockImplementation(async () => refused(status, code))
+    const chat = chatOn('bench')
+    await act(async () => void (await chat.current.sendBenchNotice('finding', REF)))
+    expect(items()).toEqual([])
+  })
+
+  it('leaves what was in the thread before it untouched', async () => {
+    seed()
+    fetchMock.mockImplementation(async () => refused(409, 'notice_capped'))
+    const chat = chatOn('bench')
+    await act(async () => void (await chat.current.sendBenchNotice('added', REF)))
+    expect(items().map((m) => m.id)).toEqual(['local-a'])
+  })
+
+  it('failed on the server, it says so under its line, as any turn does', async () => {
+    fetchMock.mockImplementation(async () => refused(500, 'internal_error'))
+    const chat = chatOn('bench')
+    let accepted = true
+    await act(async () => void (accepted = await chat.current.sendBenchNotice('added', REF)))
+    expect(accepted).toBe(false)
+    expect(thread()).toEqual([
+      ['notice', false],
+      ['assistant', true]
+    ])
+  })
+
+  it('never sent, it says so too', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+    const chat = chatOn('bench')
+    await act(async () => void (await chat.current.sendBenchNotice('added', REF)))
+    expect(thread()).toEqual([
+      ['notice', false],
+      ['assistant', true]
+    ])
+  })
+
+  it('declined once, the next one starts clean', async () => {
+    fetchMock.mockImplementationOnce(async () => refused(503, 'source_unavailable'))
+    const chat = chatOn('bench')
+    await act(async () => void (await chat.current.sendBenchNotice('added', REF)))
+    await act(async () => void (await chat.current.sendBenchNotice('opened', REF)))
+    expect(items().map((m) => [m.kind ?? m.role, m.content])).toEqual([
+      ['notice', BENCH_NOTICE_LINES.opened],
+      ['assistant', '']
+    ])
   })
 })

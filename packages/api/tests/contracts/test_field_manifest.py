@@ -35,6 +35,7 @@ CONTRACTS: dict[str, list[type[BaseModel]]] = {
         action_gate.OpenCard,
         action_gate.OpenCards,
         action_gate.DeviceNotice,
+        action_gate.BenchNotice,
         action_gate.QuestionAnswer,
     ],
     "impact": [

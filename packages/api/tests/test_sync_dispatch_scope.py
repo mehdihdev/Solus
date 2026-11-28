@@ -8,6 +8,7 @@ import pytest
 from fastapi import BackgroundTasks, Response
 from solus_api.models import SourceType
 from solus_api.routers import sources
+from solus_api.services.node_sync import node_sync_service
 
 
 @pytest.mark.parametrize(
@@ -40,6 +41,8 @@ async def test_manual_sync_uses_the_process_that_owns_its_acquirer(
     monkeypatch.setattr(sources, "_arq_pool", AsyncMock(return_value=pool))
     run = AsyncMock()
     monkeypatch.setattr(sources, "_run_inline", run)
+    spend = AsyncMock()  # the spend rule's own tests are the node-sync files: here it must run
+    monkeypatch.setattr(node_sync_service, "refuse_unless_spender", spend)
     background = BackgroundTasks()
     app = object()
     settings = SimpleNamespace(sync_inline=False, redis_url="redis://localhost:6379/0")
@@ -47,6 +50,7 @@ async def test_manual_sync_uses_the_process_that_owns_its_acquirer(
     job = await sources.enqueue_sync(
         session, ctx, source, SimpleNamespace(app=app), background, settings, response
     )
+    spend.assert_awaited_once()
     run.assert_not_awaited()
     if api_owned:
         pool.enqueue_job.assert_not_awaited()

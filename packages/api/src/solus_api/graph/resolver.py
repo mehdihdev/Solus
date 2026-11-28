@@ -126,16 +126,16 @@ class DbEntityResolver:
         if source is None:
             # ponytail: no index serves `ref_aliases` (none serves a manual external_ref
             # either; both filter the project's rows). Add one like a32200000002 if it shows.
-            stmt = _with_alias(stmt, device_id, REF_ALIASES, device_id)
+            stmt = with_alias(stmt, device_id, REF_ALIASES, device_id)
         else:
             row = {"provider": source, "device_id": device_id}
-            stmt = _with_alias(stmt, device_id, ALIASES, row)
+            stmt = with_alias(stmt, device_id, ALIASES, row)
         async with self._sessionmaker() as session:
             entity_id: UUID | None = await session.scalar(stmt.limit(1))
             return entity_id
 
 
-def _with_alias(
+def with_alias(
     stmt: Select[tuple[UUID]], device_id: str, key: str, alias: object
 ) -> Select[tuple[UUID]]:
     """`external_ref = :d OR attrs -> :key @> [alias]`, the `external_ref` hit first. `->` (not

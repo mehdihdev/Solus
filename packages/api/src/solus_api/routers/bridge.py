@@ -406,6 +406,7 @@ async def _resync_local_sources(
 
     from solus_api.connectors.worker import execute_source_sync
     from solus_api.models import Source, SourceStatus, SourceType, SyncTrigger
+    from solus_api.services.node_sync.change_notices import on_change_notice
 
     # Only the providers a companion can actually speak for. A change frame must
     # not be able to trigger a cloud-API sync (and spend its quota). A `local`
@@ -447,7 +448,12 @@ async def _resync_local_sources(
                     and config.get("machine_id") == session.companion_instance_id
                 )
             ]
-        for source_id in source_ids:
+            notices = {  # P8-28: an unverified notice each; the choke point decides what syncs
+                s.id: await on_change_notice(db, s, None, "companion", verified=False)
+                for s in await db.scalars(select(Source).where(Source.id.in_(source_ids)))
+            }
+            await db.commit()
+        for source_id in sorted(i for i, n in notices.items() if n.queues):
             await execute_source_sync(
                 sessionmaker=state.sessionmaker,
                 registry=state.connector_registry,

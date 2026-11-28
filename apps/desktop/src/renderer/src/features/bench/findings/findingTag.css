@@ -1,0 +1,28 @@
+/* SOLUSDEV-330 P2-11 — a finding's tag (live-bench.md §10): a small error-coloured mark; every tag
+   of the finding under the pointer or focus gets a 1 px ring over 150 ms. Tokens only. */
+.finding-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--err) 8%, transparent);
+  color: var(--err);
+  font: 600 10px/1 var(--font-mono);
+  cursor: pointer;
+  transition: box-shadow 150ms ease-out;
+}
+.finding-tag[data-hot] {
+  box-shadow: 0 0 0 1px var(--err);
+}
+.finding-tag:focus-visible {
+  outline: 1px solid var(--err);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .finding-tag {
+    transition: none;
+  }
+}

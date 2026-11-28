@@ -14,9 +14,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +50,8 @@ _UNBOUND = "No device is bound to this brain yet."
 _NO_DRIVER = "This brain has no driver yet."
 _REMOTE = "This brain is reached through another computer."
 _CAMERA = "A camera is read by Live Bench; no session opens it."
+_REMOTE_SSH = "This robot computer streams only on the local API of the member who connected it."
+_SERIAL: Final = TransportKind.USB_SERIAL  # SOLUSDEV-330 W4: a board behind a computer, relayed
 
 
 async def open_local_hardware(
@@ -58,6 +61,8 @@ async def open_local_hardware(
     claimed for `user_id`, the requesting member (SOLUSDEV-326 serial owner)."""
     try:
         return await runner.open_robot(document, project_id=project_id, user_id=user_id)
+    except APIError:  # SOLUSDEV-330 P10: a robot computer's refusal reaches the caller as is
+        raise
     except AmbiguousDeviceError:
         raise APIError(
             409, "device_ambiguous", "More than one device matches; select it again."
@@ -150,10 +155,16 @@ class SessionPlan:
 
 
 async def plan_session(
-    local: Any, session: AsyncSession, project_id: uuid.UUID, subject: GraphEntity
+    local: Any,
+    session: AsyncSession,
+    project_id: uuid.UUID,
+    subject: GraphEntity,
+    *,
+    computers: bool = False,
 ) -> SessionPlan:
     """The graph half of every start path: a robot confirmed on another machine opens only
-    there, and a subject none of whose brains has a device and a driver opens nowhere."""
+    there, and a subject none of whose brains has a device and a driver opens nowhere.
+    `computers` (SOLUSDEV-330 P10, Live Bench only): a robot computer counts as one that opens."""
     bound = subject.attrs.get("host_machine_id")
     if bound is not None:
         from solus_api.hardware.host_topology import LocalHostProvider  # imports the route stack
@@ -167,7 +178,7 @@ async def plan_session(
                 details=[{"host_machine_id": bound, "local_host_id": host}],
             )
     config = await resolve_runtime_config(session, project_id, subject.id)
-    if not any(b.identity is not None and b.protocol is not None for b in config.per_brain()):
+    if not any(_opens(brain, computers) for brain in config.per_brain()):
         raise APIError(422, "validation_error", NO_BRAIN)
     entry, owner = await read_entity_config(session, project_id, subject.id)
     if entry is None or owner is None:
@@ -175,6 +186,13 @@ async def plan_session(
     return SessionPlan(
         project_id, subject.id, subject.name, subject.kind == ROBOT_KIND, entry.id, config, owner
     )
+
+
+def _opens(brain: HardwareConfig, computers: bool) -> bool:
+    """A brain with a device and a driver, or (`computers`) a robot computer: its link drives it."""
+    if brain.identity is None:
+        return False
+    return brain.protocol is not None or (computers and brain.identity.kind is TransportKind.SSH)
 
 
 def _with_own_channels(brain: HardwareConfig, owner: EntityHardwareConfig) -> HardwareConfig:
@@ -195,12 +213,18 @@ def _with_own_channels(brain: HardwareConfig, owner: EntityHardwareConfig) -> Ha
     return HardwareConfig.model_validate(document)
 
 
-def _unopenable(brain: HardwareConfig, via: str | None) -> str | None:
-    """Why this host does not open a brain, or None."""
+def _unopenable(
+    brain: HardwareConfig, via: str | None, routed: Mapping[str, str | None] | None = None
+) -> str | None:
+    """Why this host does not open a brain, or None. `routed` (SOLUSDEV-330 P10; None for every
+    other caller): a robot computer's device ref mapped to None (Live Bench opens it and the
+    brains behind it) or to the fixed sentence why not."""
     if brain.identity is None:
         return _UNBOUND
     if brain.identity.kind is TransportKind.USB_VIDEO:
         return _CAMERA
+    if routed is not None and (via is not None or brain.identity.kind is TransportKind.SSH):
+        return routed.get(via or brain.identity.device_ref, _REMOTE_SSH)
     if via is not None:
         return _REMOTE
     return _NO_DRIVER if brain.protocol is None else None
@@ -230,6 +254,7 @@ class SessionOpener:
     async def open(self) -> TappableConnection:
         """Open every prepared brain; one that fails is reported, and only all failing fails."""
         opened: list[TappableConnection] = []
+        own: dict[str, TappableConnection] = {}  # SOLUSDEV-330 W4: each brain's connection
         failures: list[APIError] = []
         for index, ref, document in self.documents:
             try:
@@ -238,6 +263,7 @@ class SessionOpener:
                         self.local, document, self.plan.project_id, self.account_id
                     )
                 )
+                own[ref] = opened[-1]
             except APIError as exc:
                 failures.append(exc)
                 self.unreachable[index] = (ref, exc.message)
@@ -248,7 +274,11 @@ class SessionOpener:
                 {"device_ref": ref, "error": error}
                 for _, (ref, error) in sorted(self.unreachable.items())
             ]
-        return opened[0] if len(opened) == 1 else BrainsConnection(opened)
+        ids = {ref: self.plan.owner.identity[index] for index, ref, _ in self.documents}
+        serial = {r for r, i in ids.items() if i.binding and i.binding.kind is _SERIAL}
+        behind = {ref: i.via for ref, i in ids.items() if i.via and ref not in serial}
+        relayed = {ref: own[ref] for ref, i in ids.items() if i.via and ref in serial & own.keys()}
+        return opened[0] if len(opened) == 1 else BrainsConnection(opened, behind, relayed)
 
     def brain_states(self) -> list[dict[str, Any]] | None:
         """Each brain's connection state once open, for a robot of several (None for one)."""
@@ -265,9 +295,18 @@ class SessionOpener:
         ]
 
 
-async def prepare_session(local: Any, plan: SessionPlan, account_id: uuid.UUID) -> SessionOpener:
+async def prepare_session(
+    local: Any,
+    plan: SessionPlan,
+    account_id: uuid.UUID,
+    *,
+    only_refs: frozenset[str] | None = None,
+    routed: Mapping[str, str | None] | None = None,
+) -> SessionOpener:
     """The private half (no database; files read off-loop): each brain's driver document.
-    A brain that cannot be opened from here, or prepared, is reported; none left is fatal."""
+    A brain that cannot be opened from here, or prepared, is reported; none left is fatal.
+    `only_refs` (SOLUSDEV-330 P1, a session of picked parts) keeps the brains with those device
+    refs: any other brain is neither prepared nor reported."""
     documents: list[tuple[int, str, dict[str, Any]]] = []
     unreachable: dict[int, tuple[str | None, str]] = {}
     failure: APIError | None = None
@@ -275,7 +314,9 @@ async def prepare_session(local: Any, plan: SessionPlan, account_id: uuid.UUID) 
         zip(plan.config.per_brain(), plan.owner.identity, strict=True)
     ):
         ref = brain.identity.device_ref if brain.identity is not None else None
-        reason = _unopenable(brain, stored.via)
+        if only_refs is not None and ref not in only_refs:
+            continue
+        reason = _unopenable(brain, stored.via, routed)
         if reason is not None or ref is None:
             unreachable[index] = (ref, reason or _UNBOUND)
             continue
@@ -300,7 +341,7 @@ async def prepare_session(local: Any, plan: SessionPlan, account_id: uuid.UUID) 
         raise failure or APIError(422, "validation_error", min(unreachable.items())[1][1])
     first = plan.config.per_brain()[documents[0][0]]
     identity, protocol = first.identity, first.protocol
-    assert identity is not None and protocol is not None  # only openable brains are prepared
+    assert identity is not None  # only openable brains are prepared (a computer has no protocol)
     return SessionOpener(
         plan=plan,
         local=local,
@@ -308,12 +349,12 @@ async def prepare_session(local: Any, plan: SessionPlan, account_id: uuid.UUID) 
         label=f"Robot {plan.name} ({', '.join(ref for _, ref, _ in documents)})",
         device={
             "device_ref": identity.device_ref,
-            "driver_id": protocol.driver_id,
+            "driver_id": protocol.driver_id if protocol is not None else None,
             "serial_number": identity.binding
             if identity.kind is TransportKind.USB_SERIAL
             else None,
             "device_path": identity.last_seen_path,
-            "baud": protocol.params.get("baud"),
+            "baud": protocol.params.get("baud") if protocol is not None else None,
         },
         documents=documents,
         unreachable=unreachable,
@@ -328,9 +369,19 @@ class BrainsConnection:
     ponytail: each brain windows its own packets, so `last_summary` is the latest brain's window;
     merge the sources upstream if one summary across brains is ever needed."""
 
-    def __init__(self, connections: Sequence[TappableConnection]) -> None:
+    _LINK_TABLES: Final = ("offsets", "folds", "alias_source", "link")  # SOLUSDEV-330 P10
+
+    def __init__(
+        self,
+        connections: Sequence[TappableConnection],
+        behind: Mapping[str, str] | None = None,
+        relayed: Mapping[str, TappableConnection] | None = None,
+    ) -> None:
         self._connections = tuple(connections)
         self._handles: list[str] = []
+        self._behind = dict(behind or {})  # SOLUSDEV-330 K34 b: CAN ref -> its computer's ref
+        self._relayed = dict(relayed or {})  # W4: a relayed board's ref -> its own connection
+        self._kept: dict[str, tuple[tuple[Any, ...], tuple[int, ...], Any]] = {}  # W4: `_merged`
 
     @property
     def tap(self) -> Any:
@@ -344,14 +395,51 @@ class BrainsConnection:
     @property
     def device_facts(self) -> dict[str, Any]:
         """Each brain's per-device tables, merged (their keys are per-brain device refs)."""
+        facts = [
+            f for c in self._connections if isinstance(f := getattr(c, "device_facts", 0), dict)
+        ]
         merged: dict[str, Any] = {}
-        for connection in self._connections:
-            facts = getattr(connection, "device_facts", None)
-            for name in ("channel_roles", "channel_display"):
-                table = facts.get(name) if isinstance(facts, dict) else None
-                if isinstance(table, dict):
-                    merged.setdefault(name, {}).update(table)
+        for name in ("channel_roles", "channel_display", "stamps", *self._LINK_TABLES, "allowed"):
+            kind = list if name == "allowed" else dict
+            parts = tuple(t for f in facts if isinstance(t := f.get(name), kind))
+            if parts:
+                merged[name] = self._merged(name, parts)
         return merged
+
+    def _merged(self, name: str, parts: tuple[Any, ...]) -> Any:
+        """SOLUSDEV-330 W4: a link's folds, alias sources and landing set (up to 4,096 entries
+        each) are merged again only when a brain's own table is another object or size."""
+        sizes, kept = tuple(len(part) for part in parts), self._kept.get(name)
+        if kept and kept[1] == sizes and all(a is b for a, b in zip(kept[0], parts, strict=True)):
+            return kept[2]
+        value: Any = (
+            [*dict.fromkeys(x for part in parts for x in part)][:4096]
+            if name == "allowed"
+            else {k: v for part in parts for k, v in part.items()}
+        )
+        if name in ("folds", "alias_source", "allowed"):
+            self._kept[name] = (parts, sizes, value)
+        return value
+
+    @property
+    def streams(self) -> Any:
+        """Every brain's stream rows (SOLUSDEV-330 P10: each robot computer's), else None."""
+        tables = [t for c in self._connections if (t := getattr(c, "streams", None)) is not None]
+        if len(tables) < 2:
+            return tables[0] if tables else None
+        return SimpleNamespace(rows=lambda: [row for table in tables for row in table.rows()])
+
+    def links(self) -> tuple[Any, ...]:
+        """The brains that are robot links (SOLUSDEV-330 P10), for the recording reads."""
+        return tuple(c for c in self._connections if getattr(c, "robot_link", False) is True)
+
+    def down_refs(self) -> frozenset[str]:
+        """Each robot link's computer whose link has ended, with the CAN buses its link fed, and
+        each relayed board whose own relayed connection has ended: the session holds none."""
+        down = [c for c in self.links() if c.status() is LiveStatus.DISCONNECTED]
+        gone = frozenset(ref for c in down for ref in (c.device_facts.get("link") or {}))
+        ended = {r for r, c in self._relayed.items() if c.status() is LiveStatus.DISCONNECTED}
+        return gone | {ref for ref, via in self._behind.items() if via in gone} | ended
 
     async def subscribe(self, window: Any) -> str:
         self._handles = [await connection.subscribe(window) for connection in self._connections]

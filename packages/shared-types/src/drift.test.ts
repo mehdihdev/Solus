@@ -16,6 +16,7 @@ import impactFields from "../fixtures/impact/_fields.json";
 import liveEventFields from "../fixtures/live-events/_fields.json";
 import toolKnowledgeFields from "../fixtures/tool-knowledge/_fields.json";
 import {
+  BENCH_NOTICE_FIELDS,
   CARD_FIELDS,
   CARD_FIELD_FIELDS,
   DEVICE_NOTICE_FIELDS,
@@ -144,6 +145,7 @@ const PAIRS: readonly (readonly [
   ["OpenCard", OPEN_CARD_FIELDS, actionGateFields.OpenCard],
   ["OpenCards", OPEN_CARDS_FIELDS, actionGateFields.OpenCards],
   ["DeviceNotice", DEVICE_NOTICE_FIELDS, actionGateFields.DeviceNotice],
+  ["BenchNotice", BENCH_NOTICE_FIELDS, actionGateFields.BenchNotice],
   ["QuestionAnswer", QUESTION_ANSWER_FIELDS, actionGateFields.QuestionAnswer],
 ];
 
@@ -153,6 +155,6 @@ describe("the TypeScript and Pydantic definitions declare the same fields", () =
   });
 
   test("every paired contract is covered — a new one must be added here", () => {
-    expect(PAIRS).toHaveLength(36);
+    expect(PAIRS).toHaveLength(37);
   });
 });

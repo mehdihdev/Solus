@@ -32,7 +32,7 @@ MAX_ACTIVE_RUNS = 4
 END_REASONS = frozenset(
     {
         "done", "stopped", "finding", "stream_gap", "tracking", "uncertain", "prepare_failed",
-        "session_ended", "timeout", "restart", "conversation_deleted", "start_drift",
+        "session_ended", "timeout", "restart", "conversation_deleted", "start_drift", "slow_link",
     }
 )  # fmt: skip
 #: What a Run manifest's `routine.end_reason` may say: an end reason, or a start that never moved.
@@ -121,8 +121,20 @@ class RoutineRegistry:
         self._bus_holds: dict[str, int] = {}
         self._project_locks: dict[str, asyncio.Lock] = {}
         self._timer: asyncio.Task[None] | None = None
+        self._ending: dict[str, tuple[RoutineOperation, asyncio.Future[None]]] = {}
 
     # ---- lookup
+
+    def ending(
+        self, run_id: str | None = None, project_id: str | None = None
+    ) -> dict[asyncio.Future[None], str]:
+        """The stops in flight (popped, joining or in `on_end`), each with its Run: all, or one
+        Run of one project. A future resolves when its stop is over, however it ended."""
+        return {
+            done: op.run_id
+            for op, done in self._ending.values()
+            if run_id is None or (op.run_id == run_id and str(op.project_id) == project_id)
+        }
 
     def get(self, operation_id: str) -> RoutineOperation | None:
         return self._ops.get(operation_id)
@@ -223,6 +235,9 @@ class RoutineRegistry:
             raise
         self._ops[op.id] = op
         self._reserved.pop(op.id, None)
+        if op.cancelled:  # a Stop landed while the card parked: stopped as any stop is
+            await self.stop(op.id, "stopped")  # type: ignore[unreachable]  # set during `park`
+            raise RoutineRefused(STOPPED_WORDS)
         op.status = _status_wire({"elapsed_s": 0.0, "total_s": op.duration_s, "state": "preparing"})
         op.poll_task = asyncio.create_task(self._poll(op))
         if self._timer is None or self._timer.done():
@@ -264,17 +279,24 @@ class RoutineRegistry:
                 reserved.cancelled = (
                     True  # stays reserved until its start returns and attach ends it
                 )
+                if reserved.handle is not None:  # Y6: parking; halt now, attach joins and ends
+                    self._halt(reserved.handle, reason)
             return
-        op.ended, op.detail = reason, detail
-        if op.poll_task is not None and op.poll_task is not asyncio.current_task():
-            op.poll_task.cancel()
-        if op.handle is not None:
-            self._halt(op.handle, reason)
-            await asyncio.to_thread(self._join, op.handle)
+        self._ending[op.id] = (op, asyncio.get_running_loop().create_future())
         try:
-            await op.callbacks.on_end(op, reason, detail)
-        except Exception:
-            log.exception("routine on_end failed", extra={"operation_id": op.id})
+            op.ended, op.detail = reason, detail
+            if op.poll_task is not None and op.poll_task is not asyncio.current_task():
+                op.poll_task.cancel()
+            if op.handle is not None:
+                self._halt(op.handle, reason)
+                await asyncio.to_thread(self._join, op.handle)
+            try:
+                await op.callbacks.on_end(op, reason, detail)
+            except Exception:
+                log.exception("routine on_end failed", extra={"operation_id": op.id})
+        finally:
+            if not (done := self._ending.pop(op.id)[1]).done():  # a waiter may have cancelled it
+                done.set_result(None)
 
     async def end_all(self, reason: str) -> None:
         await asyncio.gather(*(self.stop(op_id, reason) for op_id in list(self._ops)))

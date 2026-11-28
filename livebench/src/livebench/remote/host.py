@@ -50,6 +50,7 @@ from livebench.hardware.channel import TransportRegistry
 from livebench.hardware.detection import enumerate_devices
 from livebench.hardware.registries import Registries, default_registries
 from livebench.hardware.serial_owner import FRESH_PLUG_S, SerialOwner
+from livebench.hardware.serial_owner import current_claimant as _claimant
 from livebench.hardware.usb_serial import register_usb_serial
 from livebench.recognition.passive import PortIdentity, identify_port
 from livebench.remote.build import build_agent
@@ -71,6 +72,7 @@ REQUEST_S: Final = 10.0  # a quick request's whole deadline; a read adds its own
 SLOW_S: Final = 30.0  # file reads and writes, the code scan
 INSTALL_S: Final = 60.0
 PINGS: Final = 8
+LATE_S: Final = 0.5  # a write the relay reads later than this after it was sent is dropped (P12)
 PIPELINE_MAX: Final = 64  # unacknowledged pipelined requests before one is waited for
 FIND_DEPTH = 3
 _PYTHON: Final = ["/usr/bin/python3", "-I", "-S"]
@@ -120,6 +122,7 @@ class RemotePort:
     ) -> None:
         self._host, self._gen, self._handle = host, gen, handle
         self._baud, self._timeout = baud, timeout
+        self.late_s = LATE_S if _claimant().purpose in ("session", "bus_operation") else None
         self._closed = False
         self.port = path  # HeldPort names a line reader's topic by it
 
@@ -177,7 +180,10 @@ class RemotePort:
         try:
             for start in range(0, len(data), MAX_IO):
                 chunk = data[start : start + MAX_IO]
-                self._host._pipeline(self._gen, "write", h=self._handle, data=_encode_data(chunk))
+                args = {"h": self._handle, "data": _encode_data(chunk)}
+                robot_ns = time.monotonic_ns() + self._host._mono_offset_ns  # the robot's clock now
+                late = {} if self.late_s is None else {"until": robot_ns + int(self.late_s * 1e9)}
+                self._host._pipeline(self._gen, "write", **args, **late)
         except (_DeadPortError, RemoteHostError):
             raise OSError(errno.EIO, "the remote port is gone") from None
         return len(data)
@@ -233,6 +239,9 @@ class RemoteHost:
         self._next_id = 0
         self._pending: collections.deque[tuple[int, int]] = collections.deque()  # (id, handle)
         self._failed: set[int] = set()  # handles whose pipelined request failed, each told once
+        self._counted: dict[int, int] = {}  # a pipelined read's id -> its handle (an input reset)
+        self._discards: collections.Counter[tuple[int, int]] = collections.Counter()  # (gen, h)
+        self._opened: dict[str, tuple[int, int]] = {}  # port path -> its (gen, handle) last open
         self._retired = False  # host() replaced this object: it starts no more relays
         self._closing = 0  # closes in progress: no request starts or continues while > 0
         self._closing_lock = threading.Lock()
@@ -281,8 +290,10 @@ class RemoteHost:
         self._gen += 1
         self._pending.clear()
         self._failed, self._quiet = set(), {}
+        self._opened, self._discards = {}, collections.Counter()  # the stray counts are per relay
         try:
             self._hello = self._read_hello(nonce, agent.sha256)
+            self._mono_offset_ns: int = self._hello["mono_ns"] - time.monotonic_ns()  # robot - us
         except Exception as exc:  # anything else (a ValueError, say) must not leave the ssh up
             outcome = exc.outcome if isinstance(exc, RemoteHostError) else "protocol"
             outcome = self._exit_outcome() if self._eof else outcome
@@ -296,7 +307,8 @@ class RemoteHost:
         self._proc = None
         self._gen += 1
         self._pending.clear()
-        self._failed, self._quiet = set(), {}
+        self._failed, self._quiet, self._counted = set(), {}, {}
+        self._opened, self._discards = {}, collections.Counter()
         with self._closing_lock:
             self._owed.clear()  # the session they belonged to is over
         if proc is None:
@@ -419,6 +431,8 @@ class RemoteHost:
             not reply["ok"] and not (isinstance(error, str) and _CODE.fullmatch(error))
         ):
             raise RemoteHostError("protocol")
+        if (handle := self._counted.pop(rid, None)) is not None and reply["ok"]:
+            self._discards[(self._gen, handle)] += len(_clean("read", reply, {"n": MAX_IO})["data"])
         return reply
 
     def _reap(self, deadline: float) -> None:
@@ -515,6 +529,7 @@ class RemoteHost:
                 if len(self._pending) >= PIPELINE_MAX:
                     self._reap(deadline)
                 self._pending.append((self._send_request(op, args, deadline), args["h"]))
+                self._counted.update({self._next_id: args["h"]} if op == "read" else {})  # a reset
             except Exception as exc:
                 raise self._desync(exc) from None
 
@@ -538,7 +553,9 @@ class RemoteHost:
             try:
                 opened = self._request("open", REQUEST_S, path=path)
             except _RefusedError as refused:
-                code = {"busy": errno.EBUSY, "not_listed": errno.ENOENT}.get(refused.code)
+                code = {"busy": errno.EBUSY, "ebusy": errno.EBUSY, "not_listed": errno.ENOENT}.get(
+                    refused.code
+                )
                 raise OSError(code or errno.EIO, "the relay refused open") from None
             handle = opened.get("h")
             if type(handle) is not int:
@@ -550,6 +567,7 @@ class RemoteHost:
                 with contextlib.suppress(_RefusedError):
                     self._request("close", REQUEST_S, h=handle)
                 raise OSError(errno.EIO, "the relay refused the rate") from None
+            self._discards[(gen, handle)], self._opened[path] = 0, (gen, handle)
             return RemotePort(self, gen, handle, path, baud, timeout)
 
     def _ports(self) -> list[dict[str, Any]]:
@@ -632,6 +650,31 @@ class RemoteHost:
             "offset_ms": round(best[1] / 1e6, 3),
             "jitter_ms": round(statistics.pstdev(o for _, o in samples) / 1e6, 3),
         }
+
+    def mono_clock(self) -> dict[str, float]:
+        """PINGS round trips in ms; the largest robot-minus-end is kept: the relay read its clock
+        before `end`, so the offset (robot monotonic minus ours) may only err early (P12)."""
+        samples: list[tuple[int, int]] = []
+        for _ in range(PINGS):
+            start, robot, end = time.monotonic_ns(), self._ping()["mono_ns"], time.monotonic_ns()
+            samples.append((end - start, robot - end))
+        self._mono_offset_ns = max(offset for _, offset in samples)
+        trips = [trip for trip, _ in samples]
+        return {"slowest_ms": round(max(trips) / 1e6, 1), "best_ms": round(min(trips) / 1e6, 1)}
+
+    def discarded(self, path: str) -> int:
+        """The bytes input resets dropped on the port this relay last opened at `path` (0 for
+        another relay's port); the ask clears them."""
+        with self._lock:
+            return self._discards.pop(self._opened.get(path, (-1, -1)), 0)
+
+    def settle(self) -> None:
+        """Read every pipelined reply now, so each input reset's count is in before a change."""
+        with self._locked():
+            try:
+                self._reap(time.monotonic() + REQUEST_S)
+            except Exception as exc:
+                raise self._desync(exc) from None
 
     def install_agent(self) -> dict[str, Any]:
         agent = build_agent()

@@ -101,6 +101,8 @@ def _strip_ambient_solus_env() -> None:
 
 
 _strip_ambient_solus_env()
+# Every `Settings` a test builds keeps pytest dumpable (P6-29: the API guards itself at startup).
+os.environ["SOLUS_API_PROCESS_INSPECTABLE"] = "1"
 
 
 def _default_test_db_url() -> str:
@@ -325,6 +327,9 @@ async def app(settings: Settings, engine: AsyncEngine, tmp_path: Path) -> AsyncI
     try:
         yield application
     finally:
+        # SOLUSDEV-330 P4-17: a stop schedules a background write-up; let it finish (or cancel
+        # it) before the engine fixture truncates, or its writes deadlock against the TRUNCATE.
+        await application.state.write_ups.aclose()
         await close_connections()
 
 

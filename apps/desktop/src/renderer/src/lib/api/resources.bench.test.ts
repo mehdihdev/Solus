@@ -11,7 +11,7 @@ import {
   getBenchDeviceRecent,
   listLocalTools
 } from './resources'
-import type { ApiClient } from './client'
+import { createApiClient, type ApiClient } from './client'
 
 function stubClient(result: unknown): {
   client: ApiClient
@@ -96,6 +96,23 @@ describe('bench source + session calls', () => {
     const { client, calls } = stubClient({ devices: [] })
     await getBenchDeviceRecent('p1', ['d1'], {}, client)
     expect(calls[0].path).toBe('/projects/p1/bench/device-recent?device_id=d1')
+  })
+})
+
+// SOLUSDEV-330 P5b round 1, R1 ruling 1: a read of the session list that can be given up.
+describe('listBenchSessions with a signal', () => {
+  it('passes its signal on, and a signalled read is not shared', async () => {
+    const { client, calls } = stubClient([])
+    const { signal } = new AbortController()
+    await listBenchSessions('p1', { signal }, client)
+    expect(calls[0]).toEqual({ path: '/projects/p1/bench/sessions', options: { signal } })
+
+    const fetchImpl = vi.fn<typeof fetch>(() => new Promise<Response>(() => undefined))
+    const real = createApiClient({ baseUrl: 'http://api.test', fetchImpl })
+    void listBenchSessions('p1', { signal: new AbortController().signal }, real)
+    void listBenchSessions('p1', { signal: new AbortController().signal }, real)
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2))
+    expect(fetchImpl.mock.calls[1][1]?.signal).toBeInstanceOf(AbortSignal)
   })
 })
 

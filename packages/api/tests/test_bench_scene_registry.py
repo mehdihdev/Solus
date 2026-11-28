@@ -20,6 +20,35 @@ def test_scene_registration_requires_actor_and_sync_dispatch():
     maker.assert_not_called()
 
 
+def test_bench_deps_add_the_run_reads_beside_the_scene_tools() -> None:
+    """SOLUSDEV-330 P1-18: with the bench's deps bound (and no local runner, no hub) the family is
+    the three CAD tools plus the four run reads."""
+    from types import SimpleNamespace
+
+    from solus_api.agent.tools.bench_tool_types import BENCH_RUN_TOOLS
+    from solus_api.livebench.bench_subject_types import BenchDeps
+
+    maker = MagicMock()
+    deps = BenchDeps(
+        local=None,
+        settings=SimpleNamespace(artifact_ttl_seconds=60),
+        manager=MagicMock(),
+        captures=MagicMock(),
+        artifacts=MagicMock(),
+        hub=None,
+    )
+    registry = build_sol_registry(
+        maker, uuid4(), user_id=uuid4(), scene_enqueue=MagicMock(), bench=deps
+    )
+    assert {row.name for row in registry.list() if row.name.startswith("bench.")} == {
+        "bench.list_cad_sources",
+        "bench.import_cad_scene",
+        "bench.cad_import_status",
+        *BENCH_RUN_TOOLS,
+    }
+    maker.assert_not_called()
+
+
 async def test_fresh_sessions_for_preview_invoke_and_status(client, alice_headers, db, scene):
     from contextlib import asynccontextmanager
 

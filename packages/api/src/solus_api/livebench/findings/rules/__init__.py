@@ -8,6 +8,7 @@ simulator (the hygiene ratchets sweep this package).
 
 from typing import Final
 
+from solus_api.livebench.findings.rules.baseline_rules import BASELINE_RULES
 from solus_api.livebench.findings.rules.body_rules import BODY_RULES
 from solus_api.livebench.findings.rules.command_rules import COMMAND_RULES
 from solus_api.livebench.findings.rules.electrical_rules import ELECTRICAL_RULES
@@ -23,4 +24,5 @@ SIGNAL_RULES: Final[tuple[SignalRule, ...]] = (
     *ELECTRICAL_RULES,
     *SENSOR_RULES,
     *PREDICTION_RULES,
+    *BASELINE_RULES,  # SOLUSDEV-330 P1: last, as in `window_folding.PRECEDENCE`
 )

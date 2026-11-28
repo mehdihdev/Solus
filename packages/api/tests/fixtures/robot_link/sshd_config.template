@@ -1,0 +1,23 @@
+# SOLUSDEV-330 P10-21: the private test sshd of the robot link's acceptance
+# (packages/api/tests/robot_link_sshd.py renders this; opt-in SOLUS_LIVE_SSHD=1).
+# 127.0.0.1 only, the current user only, scratch keys and a scratch robot home; no Include, so no
+# system config is read; PermitUserRC no: the real ~/.ssh/rc never runs. sshd sets
+# SSH_CONNECTION itself (a SetEnv of it is overwritten), so the laptop is 127.0.0.1 here and the
+# user-space UDP proxy's back address is 127.0.0.1 too.
+ListenAddress 127.0.0.1
+Port $port
+HostKey $host_key
+PidFile $pid_file
+AuthorizedKeysFile $authorized_keys
+AllowUsers $user
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+PermitUserRC no
+PermitUserEnvironment no
+StrictModes no
+AllowTcpForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+SetEnv HOME=$robot_home

@@ -63,6 +63,11 @@ class SessionObservers:
                     events.append(event.model_dump(mode="json"))
         return events
 
+    def forget(self, device_id: str) -> None:
+        """Drop the state of every signal of `device_id` (its producer restarted: SOLUSDEV-330
+        P3), so its next packet starts a fresh baseline; an unknown device is a no-op."""
+        self._signals = {key: state for key, state in self._signals.items() if key[0] != device_id}
+
     @staticmethod
     def _out_of_order(state: _Signal, packet: TelemetryPacket) -> bool:
         if state.seq is not None and packet.seq is not None:

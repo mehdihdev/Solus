@@ -131,6 +131,7 @@ it('maps project frames to live revisions and records the layout version', async
   await act(async () => {})
   await flush()
   expect(revisions()).toEqual({
+    [findingsLiveKey('p1')]: 1, // from `ready`
     [liveKeys.projectLayout('p1')]: 1,
     [liveKeys.projectSources('p1')]: 1,
     [liveKeys.projectDetail('p1')]: 1,
@@ -157,6 +158,34 @@ it('bumps the findings revision on finding.* and graph.changed', async () => {
   await flush()
   expect(revisions()).toEqual({ [findingsLiveKey('p1')]: 1 })
   expect(changed).toHaveBeenCalledOnce()
+})
+
+// SOLUSDEV-330: frames lost while the socket was down are made good on `ready`: the
+// findings key moves before onReady runs, on the first connect and on every reconnect.
+it('bumps the findings revision on every ready, before onReady runs', async () => {
+  let call = 0
+  vi.mocked(streamProjectEvents).mockImplementation(async function* () {
+    call += 1
+    yield 'ready'
+    if (call > 1) await new Promise(() => undefined)
+  })
+  const bump = vi.spyOn(useLiveRevisionStore.getState(), 'bump')
+  const ready = vi.fn()
+  const view = renderHook(() => useWorkspaceEvents('p1', noop, ready))
+  await act(async () => {})
+  await flush()
+  expect(revisions()[findingsLiveKey('p1')]).toBe(1)
+  await act(() => vi.advanceTimersByTimeAsync(1_000))
+  await flush()
+  view.unmount()
+  expect(streamProjectEvents).toHaveBeenCalledTimes(2)
+  expect(ready).toHaveBeenCalledTimes(2)
+  expect(revisions()[findingsLiveKey('p1')]).toBe(2)
+  expect(bump.mock.calls).toEqual([[[findingsLiveKey('p1')]], [[findingsLiveKey('p1')]]])
+  bump.mock.invocationCallOrder.forEach((at, i) =>
+    expect(at).toBeLessThan(ready.mock.invocationCallOrder[i] ?? 0)
+  )
+  bump.mockRestore()
 })
 
 const BANNER = 'Live updates unavailable. Check project access.'
@@ -292,6 +321,7 @@ it('sources.changed also bumps project detail so the footer counts re-read', asy
   await act(async () => {})
   await flush()
   expect(revisions()).toEqual({
+    [findingsLiveKey('p1')]: 1, // from `ready`
     [liveKeys.projectSources('p1')]: 1,
     [liveKeys.projectDetail('p1')]: 1
   })

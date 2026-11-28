@@ -13,6 +13,7 @@ from dataclasses import replace
 from solus_api.agent.interfaces import GraphContext
 from solus_api.checkers.interface import Severity
 from solus_api.graph.packet import RecentSample
+from solus_api.livebench.findings.measured_bands import MeasuredBand
 from solus_api.livebench.findings.rules.rule_base import RuleHit
 from solus_api.livebench.findings.rules.sensor_rules import (
     NoiseTracksMotorActivity,
@@ -186,6 +187,40 @@ def test_a_channel_streaming_at_half_its_learned_rate_drifts() -> None:
     assert hit.headline == f"{PART_NAME} servo3.current streams at 10.0 Hz, 50 % off its 20.0 Hz"
 
 
+def band_at(hz: float | None) -> MeasuredBand:
+    """What a baseline session measured on a channel, streaming it at `hz`."""
+    return MeasuredBand(
+        lo=0.0, hi=5.0, hz=hz, unit="A", n=40, run_id=uuid.UUID(int=90), measured_at=at(0.0)
+    )
+
+
+def test_a_rate_the_baseline_session_measured_is_named_measured() -> None:
+    """SOLUSDEV-330: the evidence names where the expected rate came from — the envelope's own
+    source for it, the window's band when the envelope states none, else the channel's history."""
+    slow = {CURRENT: series([1.0] * 50, hz=10.0)}
+    stated = envelope_of("current", "A", expected_hz=20.0)
+    measured = stated.model_copy(update={"bounds_source": {"expected_hz": "measured"}})
+    hit = only(RateDrift().evaluate(context(slow, envelopes={"current": measured})))
+    assert (hit.evidence["expected_source"], hit.evidence["expected_hz"]) == ("measured", 20.0)
+    # an envelope that names no source for its rate reads as it did: learned
+    unnamed = stated.model_copy(update={"bounds_source": {}})
+    hit = only(RateDrift().evaluate(context(slow, envelopes={"current": unnamed})))
+    assert hit.evidence["expected_source"] == "learned"
+
+    # no envelope rate: the band of the channel itself, whatever its quantity
+    banded = replace(context(slow, envelopes={}), bands={CURRENT: band_at(20.0)})
+    hit = only(RateDrift().evaluate(banded))
+    assert (hit.evidence["expected_source"], hit.evidence["expected_hz"]) == ("measured", 20.0)
+    assert round(hit.evidence["drift"], 6) == 0.5
+    raw = replace(context({"a0": series([1.0] * 50, hz=10.0)}), bands={"a0": band_at(20.0)})
+    assert only(RateDrift().evaluate(raw)).evidence["channel"] == "a0"
+    # the envelope's rate comes first; a band of another channel or with no rate says nothing
+    both = replace(context(slow, envelopes={"current": stated}), bands={CURRENT: band_at(10.0)})
+    assert only(RateDrift().evaluate(both)).evidence["expected_source"] == "learned"
+    for bands in ({"a0": band_at(20.0)}, {CURRENT: band_at(None)}):
+        assert RateDrift().evaluate(replace(context(slow, envelopes={}), bands=bands)) == []
+
+
 def test_a_channel_slowing_from_its_own_earlier_rate_drifts() -> None:
     samples = series([0.0] * 200) + series([0.0] * 50, hz=10.0, start=10.0)
     hit = only(RateDrift().evaluate(context({COMMAND: samples})))
@@ -229,6 +264,23 @@ def test_the_expected_rate_sets_the_timeout() -> None:
     assert StreamGap().evaluate(quiet) == []  # 5 s silent, 6 s allowed
     late = context(STREAM, envelopes=envelopes, now=at(17.0), last={CURRENT: at(10.0)})
     assert only(StreamGap().evaluate(late)).evidence["timeout"] == 6.0
+
+
+def test_a_measured_rate_sets_the_timeout_when_the_envelope_states_none() -> None:
+    """SOLUSDEV-330: `stream_gap` reads the band's rate (`ctx.bands[channel].hz`) before it falls
+    back to the observed interval; the envelope's rate still comes first."""
+    bands = {CURRENT: band_at(0.5)}
+    quiet = replace(context(STREAM, now=at(15.0), last={CURRENT: at(10.0)}), bands=bands)
+    assert StreamGap().evaluate(quiet) == []  # 5 s silent, 6 s allowed
+    late = replace(context(STREAM, now=at(17.0), last={CURRENT: at(10.0)}), bands=bands)
+    hit = only(StreamGap().evaluate(late))
+    assert (hit.evidence["timeout"], hit.evidence["period_seconds"]) == (6.0, 2.0)
+    # a band with no rate leaves the observed interval (20 Hz, so the one-second floor)
+    unrated = replace(late, bands={CURRENT: band_at(None)})
+    assert only(StreamGap().evaluate(unrated)).evidence["timeout"] == 1.0
+    envelopes = {**arm_envelopes(), "current": envelope_of("current", "A", expected_hz=0.25)}
+    stated = replace(late, envelopes=envelopes)
+    assert StreamGap().evaluate(stated) == []  # 7 s silent, 12 s allowed by the envelope
 
 
 def test_a_gap_fires_once_and_re_arms_on_the_next_sample() -> None:

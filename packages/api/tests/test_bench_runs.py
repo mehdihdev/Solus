@@ -3,7 +3,8 @@
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import FastAPI
@@ -19,20 +20,20 @@ manifest: Callable[[], RunManifest] = _manifest
 
 
 @pytest.mark.asyncio
-async def test_capture_sink_receives_session_bound_packets_before_resolution() -> None:
+async def test_capture_sink_receives_session_bound_packets_after_resolution() -> None:
     from solus_api.graph.buffer import InMemoryTelemetryBuffer
     from solus_api.graph.packet import TelemetryPacket
-    from solus_api.graph.telemetry import TelemetryPlumbing
+    from solus_api.graph.telemetry import IngestedPacket, TelemetryPlumbing
 
-    project, session = uuid.uuid4(), uuid.uuid4()
+    project, session, entity = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     plumbing = TelemetryPlumbing(
-        InMemoryTelemetryBuffer(), AsyncMock(resolve=AsyncMock(return_value=None))
+        InMemoryTelemetryBuffer(), AsyncMock(resolve=AsyncMock(return_value=entity))
     )
-    observed: list[tuple[uuid.UUID, uuid.UUID | None, TelemetryPacket]] = []
-    plumbing.capture_sink = lambda p, s, packet: observed.append((p, s, packet))
+    observed: list[IngestedPacket] = []
+    plumbing.capture_sink = observed.append
     packet = TelemetryPacket(device_id="fixture", timestamp=datetime.now(UTC), values={"x": 1})
     await plumbing.ingest(project, packet, session_id=session)
-    assert observed == [(project, session, packet)]
+    assert observed == [IngestedPacket(project, session, packet, None, entity, None)]
 
 
 @pytest.mark.asyncio
@@ -95,7 +96,8 @@ async def test_import_retains_manifest_and_refuses_other_tenants(
     assert found.json()["data"]["findings"] == []
     assert found.json()["data"]["evidence_origin"] == "synthetic"
     narrated = await client.post(url + "/" + summary["id"] + "/narrate", headers=alice_headers)
-    assert narrated.json()["data"]["mode"] == "deterministic"
+    # only a recorded live session is written up (review S4.3)
+    assert (narrated.status_code, narrated.json()["error"]["code"]) == (409, "not_a_session")
     compared = await client.post(
         url + "/compare",
         headers=alice_headers,
@@ -112,10 +114,11 @@ async def test_import_retains_manifest_and_refuses_other_tenants(
 @pytest.mark.asyncio
 async def test_capture_is_bounded_and_session_scoped() -> None:
     from solus_api.graph.packet import TelemetryPacket
+    from solus_api.graph.telemetry import IngestedPacket
     from solus_api.livebench.runs.capture import Capture, RunCaptureManager
     from solus_api.livebench.runs.models import MAX_PACKETS, RunSummary
 
-    project, session_id, user = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    project, session_id, user, part = (uuid.uuid4() for _ in range(4))
     run = manifest()
     run.packets = []
     info = RunSummary(
@@ -128,17 +131,18 @@ async def test_capture_is_bounded_and_session_scoped() -> None:
         started_at=run.started_at,
     )
     capture = Capture(project, user, info, run, 100)
-    manager = RunCaptureManager(AsyncMock(), AsyncMock(), AsyncMock())
+    # the session manager lists no unresolved device of another member: nothing is held back
+    sessions = Mock(raw_device_owners=lambda _project: {})
+    manager = RunCaptureManager(AsyncMock(), AsyncMock(), sessions)
     manager.active[info.id] = capture
     packet = TelemetryPacket(device_id="fixture", timestamp=datetime.now(UTC), values={"x": 1})
-    manager.ingest(uuid.uuid4(), session_id, packet)
-    manager.ingest(project, uuid.uuid4(), packet)
-    manager.ingest(project, None, packet)
-    assert not run.packets
-    for _ in range(MAX_PACKETS + 1):
-        manager.ingest(project, session_id, packet)
-    assert len(run.packets) == MAX_PACKETS
-    assert info.status == "truncated" and info.drop_count == 1
+    for where, session in ((uuid.uuid4(), session_id), (project, uuid.uuid4()), (project, None)):
+        manager.ingest(IngestedPacket(where, session, packet, None, part, None))
+    assert not capture.recorded and not capture.sample.packets()
+    for _ in range(MAX_PACKETS + 1):  # P4: past MAX_PACKETS the sample thins and the run goes on
+        manager.ingest(IngestedPacket(project, session_id, packet, None, part, None))
+    assert capture.recorded == MAX_PACKETS + 1 and 0 < len(capture.sample.packets()) <= MAX_PACKETS
+    assert info.status == "running" and info.drop_count == 0
 
 
 @pytest.mark.asyncio
@@ -175,6 +179,9 @@ async def test_capture_checkpoint_restores_interrupted_count(
     db.add(record)
     await db.flush()
     await store.save(db, app.state.artifact_store, record, info, run, user.id, final=False)
+    from test_run_lost_heartbeat import stale_checkpoint
+
+    await stale_checkpoint(db, info.id)  # its process is gone: no checkpoint for 30 s (T1.2)
     url = f"/api/v1/projects/{project}/bench/runs/{info.id}"
     result = await client.get(url, headers=alice_headers)
     assert result.json()["data"]["summary"]["status"] == "interrupted"
@@ -259,6 +266,7 @@ async def test_start_capture_stop_files_exact_session_packets(
         last_summary=None,
     )
     monkeypatch.setattr(app.state.bench_sessions, "get", lambda p, s: bench)
+    monkeypatch.setattr(app.state.bench_sessions, "owner_of", lambda p, s: None)  # nobody's
     url = f"/api/v1/projects/{project}/bench/runs"
     body = {"robot_id": robot["id"], "session_id": str(session_id), "name": "Read-only fixture"}
     result = await client.post(url, headers=alice_headers, json=body)
@@ -271,8 +279,8 @@ async def test_start_capture_stop_files_exact_session_packets(
             values={"position": 4},
             units={"position": "deg"},
         )
-        app.state.bench_runs.ingest(uuid.UUID(project), uuid.uuid4(), packet)
-        await app.state.telemetry_plumbing.ingest(uuid.UUID(project), packet, session_id=session_id)
+        for one in (uuid.uuid4(), session_id):  # another session's packet is not recorded
+            await app.state.telemetry_plumbing.ingest(uuid.UUID(project), packet, session_id=one)
         stop = await client.post(url + "/" + identity + "/stop", headers=alice_headers)
         assert stop.status_code == 200, stop.text
         assert stop.json()["data"]["packet_count"] == 1
@@ -550,8 +558,9 @@ async def test_checkpoint_worker_detects_ended_session_without_completing_run(
         checkpoint_seconds=0.001,
     )
 
-    async def persist(item: Capture, *, final: bool) -> RunSummary:
-        assert final and item.info.status == "interrupted"
+    async def persist(item: Capture, *, final: bool, announce: bool = False) -> RunSummary:
+        # the loop ended the run itself: its final save announces it (bench.run_stopped)
+        assert final and announce and item.info.status == "interrupted"
         manager.active.pop(item.info.id)
         return item.info
 
@@ -568,6 +577,7 @@ def test_imported_metadata_is_portable_and_malformed_metadata_is_rejected() -> N
     from solus_api.livebench.runs.snapshot import portable_manifest
 
     run = manifest()
+    assert run.robot_id is not None  # the fixture run is of a robot (`robot_id` is nullable)
     run.parts[0].code_site = "/home/private/control.py:12"
     run.snapshots = [
         RevisionSnapshot(
@@ -606,80 +616,168 @@ def test_missing_or_invalid_rating_never_becomes_positive_evidence() -> None:
     assert part_evidence(entity, None).stall_current_a is None
 
 
+# ── SOLUSDEV-330 P1-12: `session_ids` on a start, `?subject=` on the list ────────────────
+
+
+async def _live_session(
+    app: FastAPI, project: uuid.UUID, owner: uuid.UUID, subject: Any, **started: Any
+) -> tuple[Any, Any]:
+    """An active real session on the app's manager that judges nothing, and its connection."""
+    from test_bench_router import TapConn
+
+    conn = TapConn()
+
+    async def opener() -> TapConn:
+        return conn
+
+    record = await app.state.bench_sessions.start(
+        project,
+        mode="real",
+        label="a session",
+        open_conn=opener,
+        robot_entity_id=subject.root_id,
+        owner_user_id=owner,
+        evaluate=False,
+        subject=subject,
+        started_via="bench",
+        **started,
+    )
+    return record, conn
+
+
+async def _listed(
+    client: AsyncClient, url: str, headers: dict[str, str], **query: str
+) -> list[str]:
+    """The ids of the runs one member's list answers, newest first."""
+    response = await client.get(url, headers=headers, params=query)
+    assert response.status_code == 200, response.text
+    return [run["id"] for run in response.json()["data"]["runs"]]
+
+
 @pytest.mark.asyncio
-async def test_the_runs_narration_speaks_in_the_askers_register(
+async def test_session_ids_start_one_run_and_the_list_filters_by_subject(
     client: AsyncClient,
     app: FastAPI,
     db: AsyncSession,
     alice_headers: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
+    bob_headers: dict[str, str],
 ) -> None:
-    """SOLUSDEV-321 P6 fix 1 (m8, R141): the narrate route hands `narrate` the asker's levels as
-    the SOL route reads them (`turn_expertise`): a member whose stored software level is `expert`
-    gets the terse register after the mode's note, and one with none the neutral text."""
-    from types import SimpleNamespace
-    from typing import Any
+    """A start names its sessions and the sessions say what the run is of. `?subject=` keeps
+    the runs of a root or of one of the recorded parts, so a robot session's run is returned
+    for one of the robot's parts; a run of hardware its onboarder keeps out of the graph is on
+    neither list for a teammate, who can neither record nor stop it."""
+    from fixtures.fake_arm import DEVICE_REF, seed_fake_arm
+    from solus_api.graph.packet import TelemetryPacket
+    from solus_api.livebench.bench_subject_types import BenchSubject
+    from test_in_graph import _team
+    from test_run_subject import _hide, _lone_part
 
-    from solus_api.agent.expertise import Expertise, register_line
-    from solus_api.livebench.runs import analysis, narration
-    from solus_api.livebench.runs.router import router
-    from solus_api.models import User
-    from solus_api.services.artifacts import create_artifact
-    from solus_api.services.machines import ensure_member
-    from sqlalchemy import select
+    team = await _team(client, alice_headers, bob_headers)
+    project, alice = team.project_id, team.alice_id
+    arm = await seed_fake_arm(db, project, user_id=None)
+    await db.commit()
+    board = await _lone_part(db, project)
+    await _hide(db, alice, board.id)
+    of_arm = BenchSubject(kind="robot", root_id=arm.robot, name="Fake arm")
+    of_board = BenchSubject(kind="part", root_id=board.id, name="lone board")
+    url = team.url("bench", "runs")
+    try:
+        arm_session, _ = await _live_session(
+            app, project, alice, of_arm, provider="robot", device={"device_ref": DEVICE_REF}
+        )
+        board_session, conn = await _live_session(
+            app, project, alice, of_board, provider="hardware"
+        )
+        assert board.external_ref is not None
+        await conn.tap(  # the board resolves: its session now has something to record
+            TelemetryPacket(
+                device_id=board.external_ref,
+                timestamp=datetime.now(UTC),
+                values={"board.position": 1.0},
+                units={"board.position": "deg"},
+            )
+        )
+        named = {"session_ids": [str(arm_session.id)], "name": "Arm"}
 
-    if not any(getattr(route, "path", "").endswith("/runs/import") for route in app.routes):
-        app.include_router(router)
+        started = await client.post(url, headers=alice_headers, json=named)
+        assert started.status_code == 201, started.text
+        arm_run = started.json()["data"]
+        assert arm_run["session_ids"] == [str(arm_session.id)]
+        assert arm_run["session_id"] == str(arm_session.id)
+        assert (arm_run["robot_id"], arm_run["subject"]["kind"]) == (str(arm.robot), "robot")
+        assert set(arm_run["subject"]["part_ids"]) == {str(part) for part in arm.parts}
+        of_the_board = await client.post(
+            url, headers=alice_headers, json={"session_ids": [str(board_session.id)], "name": "B"}
+        )
+        assert of_the_board.status_code == 201, of_the_board.text
+        board_run = of_the_board.json()["data"]
+        assert (board_run["robot_id"], board_run["subject"]["kind"]) == (None, "part")
+
+        again = await client.post(url, headers=alice_headers, json=named)
+        assert again.status_code == 409, again.text
+        assert again.json()["error"]["code"] == "already_recording"
+        assert again.json()["error"]["details"] == [{"run_id": arm_run["id"]}]
+        for body in (
+            {"name": "Neither"},
+            {**named, "session_id": str(arm_session.id)},
+            {"session_ids": [], "name": "None"},
+            {"session_ids": [str(uuid.uuid4()) for _ in range(5)], "name": "Five"},
+        ):
+            assert (await client.post(url, headers=alice_headers, json=body)).status_code == 422
+
+        both = [board_run["id"], arm_run["id"]]
+        assert await _listed(client, url, alice_headers) == both
+        assert await _listed(client, url, alice_headers, subject=str(arm.robot)) == both[1:]
+        assert await _listed(client, url, alice_headers, subject=str(arm.parts[0])) == both[1:]
+        assert await _listed(client, url, alice_headers, subject=str(board.id)) == both[:1]
+        assert await _listed(client, url, alice_headers, subject=str(uuid.uuid4())) == []
+        bad = await client.get(url, headers=alice_headers, params={"subject": "not-an-id"})
+        assert bad.status_code == 422
+
+        # Bob is on the team; the board is Alice's alone
+        assert await _listed(client, url, bob_headers) == both[1:]
+        assert await _listed(client, url, bob_headers, subject=str(board.id)) == []
+        assert await _listed(client, url, bob_headers, subject=str(arm.parts[0])) == both[1:]
+        record = await client.post(
+            url, headers=bob_headers, json={"session_ids": [str(board_session.id)], "name": "B"}
+        )
+        stop = await client.post(f"{url}/{board_run['id']}/stop", headers=bob_headers)
+        assert (record.status_code, stop.status_code) == (404, 404)
+        assert app.state.bench_runs.contains(uuid.UUID(board_run["id"]))
+
+        stopped = await client.post(f"{url}/{board_run['id']}/stop", headers=alice_headers)
+        assert stopped.status_code == 200, stopped.text
+        assert (stopped.json()["data"]["status"], stopped.json()["data"]["robot_id"]) == (
+            "completed",
+            None,
+        )
+    finally:
+        await app.state.bench_runs.aclose()
+        await app.state.bench_sessions.aclose_all()
+
+
+@pytest.mark.parametrize(
+    "method,query,body",
+    [
+        ("post", None, {"session_ids": [str(uuid.uuid4())], "name": "Probe"}),
+        ("get", {"subject": str(uuid.uuid4())}, None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_session_ids_and_the_subject_filter_enforce_auth_and_project_isolation(
+    method: str,
+    query: dict[str, str] | None,
+    body: dict[str, Any] | None,
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+) -> None:
     project, _ = await _hw_project(client, alice_headers)
-    robot = await _robot(client, alice_headers, project)
-    run = manifest()
-    run.robot_id, run.parts = uuid.UUID(robot["id"]), []
-    user = await db.scalar(select(User).where(User.email == "alice@example.com"))
-    assert user
-    artifact = await create_artifact(
-        db,
-        app.state.artifact_store,
-        project_id=uuid.UUID(project),
-        created_by=user.id,
-        data=run.model_dump_json().encode(),
-        media_type="application/json",
-        source_tool=None,
-        tool_call_id=None,
-    )
-    await db.commit()
     url = f"/api/v1/projects/{project}/bench/runs"
-    body = {
-        "robot_id": robot["id"],
-        "artifact_id": str(artifact.id),
-        "name": "Register",
-        "origin": "synthetic",
-    }
-    imported = await client.post(url + "/import", headers=alice_headers, json=body)
-    assert imported.status_code == 201, imported.text
-    narrate = f"{url}/{imported.json()['data']['id']}/narrate"
-    card = {
-        "entity_id": str(uuid.uuid4()),
-        "headline": "Possible stall",
-        "explanation": "Current reached the rating.",
-        "detail": "Cause is unknown.",
-        "evidence": {"stall_current_a": 1.5},
-    }
-    monkeypatch.setattr(analysis, "findings", lambda _: {"findings": [card], "insufficient": []})
-    systems: list[str] = []
-
-    async def complete(query: str, **kwargs: Any) -> Any:
-        systems.append(kwargs["conversation"].system)
-        return SimpleNamespace(text='["Possible stall; the cause remains uncertain."]')
-
-    monkeypatch.setattr(narration, "complete", complete)
-
-    assert (await client.post(narrate, headers=alice_headers)).json()["data"]["mode"] == "model"
-    member = await ensure_member(db, uuid.UUID(project), user.id)
-    member.attrs = {**member.attrs, "expertise": Expertise(software="expert").model_dump()}
-    await db.commit()
-    assert (await client.post(narrate, headers=alice_headers)).json()["data"]["mode"] == "model"
-
-    neutral, registered = systems
-    register = register_line(Expertise(software="expert"))
-    assert register == "By domain: be terse and skip basics in software (expert)."
-    assert "By domain" not in neutral and registered == f"{neutral} {register}"
+    assert (await client.request(method, url, params=query, json=body)).status_code == 401
+    other_team = await client.request(method, url, params=query, json=body, headers=bob_headers)
+    assert other_team.status_code == 404
+    own = await client.request(method, url, params=query, json=body, headers=alice_headers)
+    assert own.status_code == (200 if method == "get" else 404)
+    if method == "get":
+        assert own.json()["data"] == {"runs": [], "next_cursor": None}

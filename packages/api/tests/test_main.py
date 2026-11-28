@@ -101,6 +101,76 @@ async def test_one_envelope_cache_feeds_the_evaluator_and_is_dropped_by_the_fano
     assert dropped == [view.project_id]
 
 
+async def test_lifespan_guards_the_process_once_and_the_test_session_stays_inspectable(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SOLUSDEV-330 P6-29: the flag is applied once, at startup, from the setting (never in
+    `create_app`); the suite's setting keeps pytest itself inspectable."""
+    from types import SimpleNamespace
+
+    from solus_api import main
+
+    async def noop(*args: object) -> None:
+        pass
+
+    calls: list[bool] = []
+    monkeypatch.setattr(main, "guard_process", lambda *, inspectable: calls.append(inspectable))
+    monkeypatch.setattr(main, "configure_logging", lambda: None)
+    monkeypatch.setattr(main, "report_provider_refs", noop)
+    monkeypatch.setattr(main, "create_all_tables", noop)
+    app.state.graph_hub = SimpleNamespace(start=noop, stop=noop, on_graph_changed=None)
+    app.state.hardware_connections = SimpleNamespace(startup=noop, aclose=noop)
+    app.state.device_watch = None
+    assert calls == []
+    async with app.router.lifespan_context(app):
+        assert calls == [True]
+    assert calls == [True]
+
+
+async def test_lifespan_purges_staged_reviews_at_start_and_awaits_the_review_runner(
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    client: Any,
+    db: Any,
+    alice_headers: dict[str, str],
+    bob_headers: dict[str, str],
+) -> None:
+    """SOLUSDEV-330 P8-30b (A22 g): an expired review's stored result is gone once the app has
+    started, and shutdown awaits the review runner's close (fetches in flight end recorded)."""
+    from types import SimpleNamespace
+
+    from solus_api import main
+    from solus_api.services.node_sync import staged_review
+    from test_node_sync_routes import _tnsr_world
+    from test_staged_review import _tsr_review_row, _tsr_row
+
+    async def noop(*args: object) -> None:
+        pass
+
+    world = await _tnsr_world(client, alice_headers, bob_headers, db)
+    expired = await _tsr_review_row(db, world, world.git, -1)
+    await db.commit()
+    closed: list[str] = []
+    runner = staged_review.review_runner(app.state)
+    real_close = runner.aclose
+
+    async def aclose() -> None:
+        closed.append("runner")
+        await real_close()
+
+    monkeypatch.setattr(runner, "aclose", aclose)
+    monkeypatch.setattr(main, "configure_logging", lambda: None)
+    monkeypatch.setattr(main, "report_provider_refs", noop)
+    monkeypatch.setattr(main, "create_all_tables", noop)
+    app.state.graph_hub = SimpleNamespace(start=noop, stop=noop, on_graph_changed=None)
+    app.state.hardware_connections = SimpleNamespace(startup=noop, aclose=noop)
+    app.state.device_watch = None
+    async with app.router.lifespan_context(app):
+        row = await _tsr_row(app.state.sessionmaker, expired)
+        assert (row.result, row.state, closed) == (None, "expired", [])
+    assert closed == ["runner"]
+
+
 def test_create_app_mounts_v1_routes(app: FastAPI) -> None:
     paths = {route.path for route in app.routes}  # type: ignore[attr-defined]
     expected = {

@@ -10,8 +10,14 @@ import { SolSidebarToggle } from '../sol/sidebar/SolSidebarToggle'
 import { BridgePill } from './BridgePill'
 import { MenuRow } from './ProjectSwitcher'
 import { BellButton, SearchBox } from './ShellChrome'
-import type { MainScreen } from './shellStore'
-import { MENU_BAR_HEIGHT, MENUS, type MenuItem, type MenuSpec } from './menuBar.constants'
+import { useShellStore, type MainScreen } from './shellStore'
+import {
+  MENU_BAR_HEIGHT,
+  MENUS,
+  type MenuItem,
+  type MenuScreenItem,
+  type MenuSpec
+} from './menuBar.constants'
 
 export interface MenuBarProps {
   activeScreen: string
@@ -46,9 +52,7 @@ export function MenuBar({
 
   const activate = (item: MenuItem): void => {
     setOpenId(null)
-    if (item === 'separator') return
-    if ('action' in item) onSignOut()
-    else if ('screen' in item) onNavigate(item.screen)
+    runMenuItem(item, onNavigate, onSignOut)
   }
 
   return (
@@ -100,6 +104,22 @@ export function MenuBar({
       </div>
     </div>
   )
+}
+
+/** Runs a chosen item: sign out, or go to its screen (asking the bench for its add menu first). */
+function runMenuItem(
+  item: MenuItem,
+  onNavigate: (screen: MainScreen) => void,
+  onSignOut: () => void
+): void {
+  if (item === 'separator') return
+  if ('action' in item) onSignOut()
+  else if ('screen' in item) navigateTo(item, onNavigate)
+}
+
+function navigateTo(item: MenuScreenItem, onNavigate: (screen: MainScreen) => void): void {
+  if (item.benchAddMenu) useShellStore.getState().requestBenchAddMenu()
+  onNavigate(item.screen)
 }
 
 function MenuTrigger({

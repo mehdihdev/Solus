@@ -14,6 +14,8 @@ export interface MenuScreenItem {
   readonly screen: MainScreen
   /** Disabled until a project is open. */
   readonly projectScoped?: boolean
+  /** SOLUSDEV-330 P2: also asks the Live Bench to open its add menu. */
+  readonly benchAddMenu?: true
 }
 export interface MenuActionItem {
   readonly label: string
@@ -61,7 +63,7 @@ export const MENUS: readonly MenuSpec[] = [
     projectHint: 'Open a project to act on its robot.',
     items: [
       { label: 'Connect a tool…', screen: 'home', projectScoped: true },
-      { label: 'Connect a device…', screen: 'bench', projectScoped: true },
+      { label: 'Connect a device…', screen: 'bench', projectScoped: true, benchAddMenu: true },
       { label: 'Ask SOL', screen: 'sol', projectScoped: true }
     ]
   },

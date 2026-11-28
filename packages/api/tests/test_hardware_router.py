@@ -763,7 +763,10 @@ async def test_the_session_a_bind_starts_names_its_robot_and_its_owner(
         return None
 
     opener = SimpleNamespace(
-        label="Robot Follower (usb:BOUND)", device={"device_ref": "usb:BOUND"}, open=opened
+        label="Robot Follower (usb:BOUND)",
+        device={"device_ref": "usb:BOUND"},
+        open=opened,
+        documents=[(0, "usb:BOUND", {})],
     )
 
     async def plan(local: Any, session: Any, project_id: uuid.UUID, subject: GraphEntity) -> Any:
@@ -791,3 +794,5 @@ async def test_the_session_a_bind_starts_names_its_robot_and_its_owner(
     (kwargs,) = starts
     assert (kwargs["robot_entity_id"], kwargs["owner_user_id"]) == (robot.id, account)
     assert kwargs["open_conn"] is opened and kwargs["device"] is opener.device
+    # SOLUSDEV-330 P1: it says which boards it opens, so a later bench start attaches to it
+    assert kwargs["device_refs"] == frozenset({"usb:BOUND"})

@@ -31,6 +31,7 @@ from __future__ import annotations
 import enum
 from typing import Any, Final, Literal
 from urllib.parse import quote
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -231,6 +232,31 @@ class DeviceNotice(BaseModel):
     device_ref: str = Field(min_length=1, max_length=512)
 
 
+BenchNoticeEvent = Literal["added", "finding", "stopped", "opened"]
+
+
+class BenchNotice(BaseModel):
+    """`MessageCreate.notice`, the Live Bench's kind: something was put on the bench, a finding
+    was raised there, a recording stopped, or a recorded session was opened. `ref` is the id of
+    the part, robot, CAD node, finding or run it is about. The server checks the caller can see
+    it and writes the turn text itself (authored by Solus)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["bench"]
+    event: BenchNoticeEvent
+    ref: UUID
+
+
+#: SOLUSDEV-330 P9 (approved in chat 2026-11-22, decision 40): the graph kinds a
+#: `MessageCreate.scene` may name: a scene node of THIS project that the person picked in the
+#: Simulation panel. The field is the node's id, never a path or a name, and is taken only on the
+#: bench surface. The server checks the node is live, of one of these kinds, and visible to the
+#: caller with everything it binds, then writes the line SOL receives from the stored node itself,
+#: as it does for a notice.
+SCENE_NODE_KINDS: Final = ("simulation_model",)
+
+
 class QuestionAnswer(BaseModel):
     """`MessageCreate.answer`: the person's answer to an open `ask_user` card they own. Choice 0
     is the primary button, 1 the secondary; the server writes the turn text itself. It may also
@@ -257,6 +283,9 @@ __all__ = [
     "CONFIRMATION_DECISION_ROUTE",
     "CONFIRMATION_TTL_MINUTES",
     "OPEN_CARDS_ROUTE",
+    "SCENE_NODE_KINDS",
+    "BenchNotice",
+    "BenchNoticeEvent",
     "Card",
     "CardField",
     "CardKind",

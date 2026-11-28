@@ -9,13 +9,18 @@ import type { SolusSection } from '../../lib/api/resources'
 import type { ContextUsedInfo } from './solStream'
 import { selectConversationId, useSolSessionStore } from './solSessionStore'
 import { workingLine } from './solChatItems'
+import { useAuthStore } from '../../store/authStore'
+import type { BenchNoticeEvent } from '@solus/shared-types'
 import {
   answerQuestion,
   resumeCard as resumeCardInStore,
+  sendBenchNotice as sendBenchNoticeInStore,
   sendNotice as sendNoticeInStore,
+  surfaceField,
   surfaceSettings,
   type DecidedCard,
-  type SolSurface
+  type SolSurface,
+  type TurnSettings
 } from './solCardTurns'
 import {
   afterLiveTurn,
@@ -86,6 +91,15 @@ export interface SolChat {
   working: string | null
   /** A device was plugged in (`MessageCreate.notice`): the server writes the turn. */
   sendNotice: (deviceRef: string) => Promise<boolean>
+  /** Something happened on the Live Bench (`MessageCreate.notice` of kind `bench`): `ref` is the
+   *  id of the part, robot, finding or run it is about. Resolves true when SOL was told; a notice
+   *  the server declines leaves nothing in the thread. `stillWanted` is asked when its turn comes
+   *  (it may wait behind a live one); false drops it unsent. */
+  sendBenchNotice: (
+    event: BenchNoticeEvent,
+    ref: string,
+    stillWanted?: () => boolean
+  ) => Promise<boolean>
   /** Answer an open question card (`MessageCreate.answer`): 0 is its primary button. Never the
    *  decide route. `conversationId` is where the question was asked, when not the open chat. */
   answer: (
@@ -105,8 +119,41 @@ export interface SolChat {
   resumeCard: (card: DecidedCard) => Promise<void>
 }
 
+/** What a typed send hands the store: its anchors, the surface's confirmation choice and, from
+ *  the bench, the surface itself. The store passes everything but `forceConfirmation` on to the
+ *  turn as it is (`sendMessage`). */
+function storeOptions(
+  turn: TurnSettings,
+  anchors: StoreSendOptions
+): StoreSendOptions & Pick<TurnSettings, 'surface'> {
+  return {
+    ...anchors,
+    ...(turn.forceConfirmation === undefined ? {} : { forceConfirmation: turn.forceConfirmation }),
+    ...surfaceField(turn)
+  }
+}
+
+/** A bench notice is the event and an id, nothing else; it goes as the surface's turns do. */
+function benchNotice(
+  projectId: string | null,
+  event: BenchNoticeEvent,
+  ref: string,
+  surface: SolSurface | undefined,
+  stillWanted?: () => boolean
+): Promise<boolean> {
+  if (!projectId) return Promise.resolve(false)
+  return sendBenchNoticeInStore(
+    projectId,
+    { kind: 'bench', event, ref },
+    surfaceSettings(surface, 'do'),
+    stillWanted
+  )
+}
+
 /** `surface` (SOLUSDEV-326): on 'hardware' every turn this chat starts — typed, notice, answer,
- *  resume — goes as Build with confirmation, whatever mode the caller passes (`surfaceSettings`). */
+ *  resume — goes as Build with confirmation, whatever mode the caller passes (`surfaceSettings`).
+ *  On 'bench' (SOLUSDEV-330) the same, and its typed turns and answers say they came from the
+ *  bench; only the Hardware surface queues a typed send behind a live turn. */
 export function useSolChat(projectId: string | null, surface?: SolSurface): SolChat {
   const session = useSolChatStore((s) => selectSession(s, projectId))
   const conversationId = useSolSessionStore((s) => selectConversationId(s, projectId))
@@ -114,9 +161,11 @@ export function useSolChat(projectId: string | null, surface?: SolSurface): SolC
   // Keep the session pointed at the active conversation. syncSession no-ops
   // when they already match (including the id a live send just created), and
   // deliberately does NOT abort anything on unmount — sessions outlive pages.
+  // A new sign-in or session (a new token) retries a history load the old token was refused.
+  const token = useAuthStore((s) => (s.status === 'authenticated' ? s.accessToken : null))
   useEffect(() => {
     if (projectId) void syncSession(projectId)
-  }, [projectId, conversationId])
+  }, [projectId, conversationId, token])
 
   // S2-A: callbacks keyed on the project only, so memoised rows downstream
   // (onDecide) do not re-render on every store tick of a streaming turn.
@@ -125,13 +174,9 @@ export function useSolChat(projectId: string | null, surface?: SolSurface): SolC
       if (!projectId) return false
       const { conversationId: target, forceConfirmation, ...anchors } = options ?? {}
       const turn = surfaceSettings(surface, actionMode, forceConfirmation)
+      const carried = storeOptions(turn, anchors)
       const start = (): Promise<boolean> =>
-        sendMessage(projectId, content, turn.actionMode, mentions, thinkHarder, screenshot, {
-          ...anchors,
-          ...(turn.forceConfirmation === undefined
-            ? {}
-            : { forceConfirmation: turn.forceConfirmation })
-        })
+        sendMessage(projectId, content, turn.actionMode, mentions, thinkHarder, screenshot, carried)
       // Into a card's own conversation: wait for the live turn, then open it — never cut it off.
       // The Hardware surface waits too: its slot stays pressable while SOL replies, and a refused
       // press would vanish without a word.
@@ -172,6 +217,10 @@ export function useSolChat(projectId: string | null, surface?: SolSurface): SolC
       projectId
         ? sendNoticeInStore(projectId, deviceRef, surfaceSettings(surface, 'do'))
         : Promise.resolve(false),
+    [projectId, surface]
+  )
+  const sendBenchNotice = useCallback<SolChat['sendBenchNotice']>(
+    (event, ref, stillWanted) => benchNotice(projectId, event, ref, surface, stillWanted),
     [projectId, surface]
   )
   const answer = useCallback<SolChat['answer']>(
@@ -221,6 +270,7 @@ export function useSolChat(projectId: string | null, surface?: SolSurface): SolC
       fileArtifact,
       working: workingLine(session.items),
       sendNotice,
+      sendBenchNotice,
       answer,
       cardDecided,
       resumeCard
@@ -234,6 +284,7 @@ export function useSolChat(projectId: string | null, surface?: SolSurface): SolC
       decide,
       fileArtifact,
       sendNotice,
+      sendBenchNotice,
       answer,
       cardDecided,
       resumeCard

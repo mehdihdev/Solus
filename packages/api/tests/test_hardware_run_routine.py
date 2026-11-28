@@ -121,7 +121,12 @@ class Rig:
         ]
 
     def tool(self, engine: Any, user: User | None = None) -> RunHardwareRoutine:
-        bench = SimpleNamespace(list=lambda project, **kw: list(self.sessions))
+        heard = {p.id: self.robot.id for p in self.parts}  # the session listens to every joint
+        bench = SimpleNamespace(
+            list=lambda p, **kw: list(self.sessions),
+            roots_of=lambda *a: heard,
+            owner_of=lambda *a: self.w.owner.id,  # the rig's session is its onboarder's
+        )
         return RunHardwareRoutine(
             _factory(engine),
             self.w.project.id,
@@ -503,6 +508,7 @@ async def test_approval_emits_a_counts_only_event(engine: Any, rig: Rig) -> None
         "joints": 1,
         "duration_s": event.payload["duration_s"],
         "from_sim": False,
+        "routed": False,
     }
 
 

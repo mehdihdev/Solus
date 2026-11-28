@@ -104,21 +104,31 @@ async def _members(
     if target.origin != ORIGIN or target.source_id is not None:
         raise APIError(409, "conflict", "Hardware from a connected source is always in the graph")
     if target.kind == kinds.PHYSICAL_ROBOT:
-        parts = await session.scalars(
-            select(GraphEntity)
-            .where(
-                GraphEntity.id.in_(
-                    select(GraphEdge.dst_id).where(
-                        ownership_edge(project_id), GraphEdge.src_id == target.id
-                    )
-                ),
-                GraphEntity.kind.in_(PART_KINDS),
-                GraphEntity.origin == ORIGIN,
-                GraphEntity.source_id.is_(None),
-                GraphEntity.deleted_at.is_(None),
+        parts = list(
+            await session.scalars(
+                select(GraphEntity)
+                .where(
+                    GraphEntity.id.in_(
+                        select(GraphEdge.dst_id).where(
+                            ownership_edge(project_id), GraphEdge.src_id == target.id
+                        )
+                    ),
+                    GraphEntity.kind.in_(PART_KINDS),
+                    GraphEntity.origin == ORIGIN,
+                    GraphEntity.source_id.is_(None),
+                    GraphEntity.deleted_at.is_(None),
+                )
+                .execution_options(populate_existing=True)
             )
-            .execution_options(populate_existing=True)
         )
+        # SOLUSDEV-330 P1: a part's own runs (recorded while no robot contained it) follow the
+        # part. The robot and its parts move together, so none of them holds a run back.
+        # ponytail: one read of runs per part (a rare write); batch it if robots grow large.
+        moved = [target.id, *(part.id for part in parts)]
+        runs: dict[uuid.UUID, GraphEntity] = {}
+        for root in moved:
+            found = await robot_runs(session, project_id, root, together=moved)
+            runs.update((row.id, row) for row in found)
         survey = await session.scalars(
             select(GraphEntity)
             .where(
@@ -137,7 +147,7 @@ async def _members(
             *parts,
             *survey,
             *(await derived_nodes(session, project_id, target.id))[0],
-            *await robot_runs(session, project_id, target.id),
+            *runs.values(),
             *await robot_presence(session, project_id, target.id),
         ]
     owner = await session.scalar(
@@ -145,7 +155,7 @@ async def _members(
     )
     if owner is not None:
         raise APIError(409, "conflict", "A robot's part is added or removed with its robot")
-    return [target]
+    return [target, *await robot_runs(session, project_id, target.id)]
 
 
 ONLY_ONBOARDER = "Only the person who onboarded this hardware can take it out of the graph."
@@ -262,10 +272,13 @@ async def wired_hidden(
 async def _join(
     session: AsyncSession, project_id: uuid.UUID, part: GraphEntity, actor_id: uuid.UUID | None
 ) -> int:
-    """`part` joins the graph, keeping its onboarder (`actor_id`, checked); its one event."""
-    changed = await stamp(
-        session, project_id, [part], visibility_attrs(in_graph=True, onboarded_by=actor_id)
-    )
+    """`part` joins the graph with its own runs (SOLUSDEV-330 P1), keeping its onboarder
+    (`actor_id`, checked); its one event."""
+    from solus_api.livebench.runs.store import robot_runs
+
+    runs = await robot_runs(session, project_id, part.id)
+    joined = visibility_attrs(in_graph=True, onboarded_by=actor_id)
+    changed = await stamp(session, project_id, [part, *runs], joined)
     actor = await session.get(User, actor_id) if actor_id is not None else None
     project = await session.get(Project, project_id)
     if actor is not None and project is not None:
@@ -290,9 +303,13 @@ async def put_on(
     """An existing manual part put on `robot` takes its visibility (§1a). Out of the graph it
     takes the robot's keys (`refuse_onto` checked its onboarder first); in the graph it keeps its
     own onboarder — never the robot's, so a teammate's part never becomes someone else's — and,
-    if it was out of the graph, joins it with what its config wires (`admit_wired`)."""
+    if it was out of the graph, joins it with what its config wires (`admit_wired`). The part's
+    own runs follow it either way (SOLUSDEV-330 P1)."""
     if robot.attrs.get(IN_GRAPH) is False:
-        await stamp(session, project_id, [part], flags_of(robot.attrs))
+        from solus_api.livebench.runs.store import robot_runs
+
+        runs = await robot_runs(session, project_id, part.id)
+        await stamp(session, project_id, [part, *runs], flags_of(robot.attrs))
     else:
         await admit_wired(session, project_id, robot, [part], actor_id)
 

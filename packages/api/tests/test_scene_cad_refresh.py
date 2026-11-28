@@ -1,9 +1,15 @@
 """CAD scene refresh consumes committed revision-bound acquisition once."""
 
 import uuid
+from typing import Any
 
 import pytest
-from solus_api.livebench.scene.cad_refresh import ExportCapture
+from solus_api.livebench.scene.cad_refresh import ExportCapture, RefreshPlan
+from solus_api.models import Source
+from sqlalchemy.ext.asyncio import AsyncSession
+
+#: The `scene` fixture: (base, source, leaf, model, enqueue).
+_Scene = tuple[Any, Source, Any, Any, Any]
 
 
 def test_capture_uses_only_selected_export_and_rejects_revision_mix():
@@ -410,3 +416,105 @@ async def test_refresh_commit_holds_same_source_lock_as_sync(
     monkeypatch.setattr(app.state.artifact_store, "put", checked_put)
     await cad_refresh.complete(maker, app.state.artifact_store, plan, sync.id, None)
     assert observed == [False]
+
+
+# SOLUSDEV-330 P8-30b (A22 e): an applied review's scenes read the exports its fetch stored.
+
+
+class StoredOnly:
+    """A connector that only reads what a fetch stored (its `stored_export` hook): no call."""
+
+    def __init__(self, texts: dict[str, str]) -> None:
+        self.texts = texts
+        self.seen: list[tuple[object, str]] = []
+
+    async def stored_export(
+        self, cache: object, account_ref: object, attrs: dict[str, Any]
+    ) -> str | None:
+        self.seen.append((cache, attrs["element_id"]))
+        return self.texts.get(attrs["element_id"])
+
+
+async def other_leaf(db: AsyncSession, source: Source) -> None:
+    from solus_api.models import Domain, GraphEntity
+
+    db.add(
+        GraphEntity(
+            project_id=source.project_id,
+            source_id=source.id,
+            kind="part",
+            domain=Domain.MECHANICAL,
+            origin="connector",
+            name="Other leaf",
+            external_ref="doc:other:shape",
+            attrs={
+                "is_assembly": False,
+                "document_id": "doc",
+                "element_id": "other",
+                "observed_microversion": "r1",
+            },
+        )
+    )
+    await db.commit()
+
+
+def stored_plan(source: Source, targets: list[tuple[str, str]]) -> RefreshPlan:
+    from solus_api.livebench.scene import cad_refresh
+
+    capture = cad_refresh.ExportCapture(set(targets))
+    return cad_refresh.RefreshPlan(source.id, source.project_id, capture, [], unit_key="doc")
+
+
+async def test_capture_stored_feeds_every_target_from_what_a_fetch_stored(
+    db: AsyncSession, scene: _Scene
+) -> None:
+    from solus_api.livebench.scene import cad_refresh
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    _, source, _, _, _ = scene
+    await other_leaf(db, source)
+    maker = async_sessionmaker(db.bind, expire_on_commit=False)
+    plan = stored_plan(source, [("doc", "element"), ("doc", "other")])
+    cache, connector = object(), StoredOnly({"element": "FIRST", "other": "SECOND"})
+
+    assert await cad_refresh.capture_stored(maker, plan, connector, cache) is True
+
+    assert plan.capture.exports == {
+        ("doc", "element"): ("r1", "FIRST"),
+        ("doc", "other"): ("r1", "SECOND"),
+    }
+    assert sorted(connector.seen) == [(cache, "element"), (cache, "other")]
+
+
+@pytest.mark.parametrize("texts", [{"element": "FIRST"}, {}], ids=["one_gone", "all_gone"])
+async def test_capture_stored_feeds_nothing_when_an_export_is_no_longer_stored(
+    db: AsyncSession, scene: _Scene, texts: dict[str, str]
+) -> None:
+    from solus_api.livebench.scene import cad_refresh
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    _, source, _, _, _ = scene
+    await other_leaf(db, source)
+    maker = async_sessionmaker(db.bind, expire_on_commit=False)
+    plan = stored_plan(source, [("doc", "element"), ("doc", "other")])
+
+    assert await cad_refresh.capture_stored(maker, plan, StoredOnly(texts), object()) is False
+
+    assert (plan.capture.exports, plan.capture.error) == ({}, None)
+
+
+async def test_capture_stored_without_the_hook_or_a_live_leaf_feeds_nothing(
+    db: AsyncSession, scene: _Scene
+) -> None:
+    from solus_api.livebench.scene import cad_refresh
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    _, source, _, _, _ = scene
+    maker = async_sessionmaker(db.bind, expire_on_commit=False)
+    plan = stored_plan(source, [("doc", "element")])
+    assert await cad_refresh.capture_stored(maker, plan, object(), None) is False
+    gone = stored_plan(source, [("doc", "missing")])
+    assert (
+        await cad_refresh.capture_stored(maker, gone, StoredOnly({"missing": "X"}), None) is False
+    )
+    assert plan.capture.exports == gone.capture.exports == {}

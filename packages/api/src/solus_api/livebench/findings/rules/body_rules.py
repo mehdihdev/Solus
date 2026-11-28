@@ -130,6 +130,7 @@ class BodyLag:
         channels=("position", COMMAND),
         relations=(RelationType.MATES_WITH.value, RelationType.MOUNTS.value),
     )
+    judges: tuple[str, ...] = ()
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return Severity.WARNING
@@ -212,6 +213,7 @@ class ErrorFlag:
     rule_id = "error_flag"
     matrix_cell: MatrixCell | None = MatrixCell.ELECTRICAL_SOFTWARE
     needs = Needs()  # any of the three flags; a part that reports none has nothing to judge
+    judges: tuple[str, ...] = ()  # a device's own flag, not a comparison with a limit
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         flags = evidence.get("flags") or ()

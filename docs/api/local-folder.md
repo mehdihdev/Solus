@@ -37,6 +37,15 @@ id), `machine_name` (hostname) and `folder_name` (basename). Every dispatch chec
 bridge session's `companion_instance_id` equals the source's `machine_id`, so machine A's scan can
 never land on machine B's source.
 
+**The change frame is a change notice (SOLUSDEV-330 P8).** A `change` frame, and the connect
+scan, reach the resync (`routers/bridge.py:_resync_local_sources`) through the choke point
+(`services/node_sync/change_notices.py:on_change_notice`, `via` `companion`, `verified=False`),
+and only for the person's own local sources. It marks the source's unit (a local folder syncs as
+a whole) as `not verified`, and the source syncs on its own only under its policy: a local folder
+has no call cost, so its default is automatic and an edit re-syncs as before; set to "tell me,
+and wait" or "do nothing", it is marked and not synced ([workspace.md](workspace.md) "Sync per
+node (SOLUSDEV-330 P8)").
+
 ## 2. Source shape
 
 `Source.type = "local"`, `auth_kind = none` (connected on creation, like the export connectors).

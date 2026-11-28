@@ -12,19 +12,21 @@ what a part can have, and from nothing else: no source, no envelope (empty beats
 2. the part's library definition (`PartLimitsSpec`), `definition`, 1.0
 3. the scene joint the part is bound to (`lower` / `upper`), `scene`, 1.0
 4. a simulation's expected value (`attrs.expected[quantity]`, written by P4), `sim`, 0.8
-5. what a baseline run measured on the part's channel (p1 / p99), `learned`, 0.6
+5. the band a baseline session measured on the part's channel (`attrs.measured`), `measured`, 0.6
+6. what a baseline run measured on the part's channel (p1 / p99), `learned`, 0.6
 
 **Key to slot.** `current_a` is the `nominal` top; `stall_current_a`, `temp_c`,
 `voltage_min_v` / `voltage_max_v`, `position_min` / `position_max` (and the unit-suffixed pair),
-`velocity_max` and `torque_nm` are the `limit`; an expected value or the learned percentiles are
-the `nominal`. `warn` is never stated by a part: it is `envelopes.warn_fraction` of the limit
-(models.yaml), `bounds_source["warn"] == "derived"` — of the half-range from the midpoint for a
-two-sided limit, and of the upper edge for a one-sided limit above zero. A lone lower limit, or an
-upper one at or below zero, has no span to take a fraction of and gets no warn.
+`velocity_max`, `torque_nm` and a stream measure's four keys (`measure_limits.MEASURE_KEYS`, in
+Hz, % and m) are the `limit`; an expected value, a measured band or the learned
+percentiles are the `nominal`. `warn` is never stated by a part: it is `envelopes.warn_fraction`
+of the limit (models.yaml), `bounds_source["warn"] == "derived"` — of the half-range from the
+midpoint for a two-sided limit, and of the upper edge for a one-sided limit above zero. A lone
+lower limit, or an upper one at or below zero, has no span to take a fraction of and gets no warn.
 
 A slot comes whole from ONE source (never a lower edge from one and an upper from another), so
 `bounds_source` names it honestly; the envelope's `confidence` is the lowest of the sources its
-slots came from. The baseline also gives `expected_hz`, the rate it streamed the channel at.
+slots came from. A baseline (measured, else learned) also gives `expected_hz`, the channel's rate.
 
 **Units.** The unit is the part's telemetry channel's for the quantity when it has one, else the
 unit the highest source states its numbers in (`_a` is A, `_c` degC, `_v` V, `_nm` N·m, a suffixed
@@ -49,10 +51,9 @@ import json
 import logging
 import math
 import re
-import statistics
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -63,6 +64,7 @@ from solus_api.core.errors import APIError
 from solus_api.hardware.config import EntityHardwareConfig, PartConfig, TelemetryChannel
 from solus_api.hardware.library import DefinitionError, PartDefinition, PartLimitsSpec, load_library
 from solus_api.hardware.store import PART_KINDS, config_of, configuration_entries
+from solus_api.livebench.findings.measure_limits import MEASURE_KEYS
 from solus_api.livebench.scene.part_bindings import (
     JointRange,
     bound_scenes,
@@ -76,13 +78,14 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from solus_api.connectors.httpcache import CacheStore
+    from solus_api.livebench.findings.measured_bands import ChannelBands, MeasuredBand
     from solus_api.livebench.runs.models import RunManifest
     from solus_api.models import SolusEntry
     from solus_api.orchestration.config import EnvelopesConfig
 
 logger = logging.getLogger("solus.livebench.findings.envelopes")
 
-type BoundSource = Literal["config", "definition", "scene", "sim", "learned"]
+type BoundSource = Literal["config", "definition", "scene", "sim", "measured", "learned"]
 
 #: The quantities an envelope describes: the stems of the limit keys and of the telemetry channel
 #: names (`<role>.<quantity>`), in the order the context shows them.
@@ -94,6 +97,7 @@ _CONFIDENCE: Final[dict[BoundSource, float]] = {
     "definition": 1.0,
     "scene": 1.0,
     "sim": 0.8,
+    "measured": 0.6,
     "learned": 0.6,
 }
 #: limit key -> (quantity, slot, side, the unit the key itself states)
@@ -107,6 +111,7 @@ _KEYS: Final[dict[str, tuple[str, str, str, str | None]]] = {
     "position_min": ("position", "limit", "lo", None),
     "position_max": ("position", "limit", "hi", None),
     "velocity_max": ("velocity", "limit", "hi", None),
+    **MEASURE_KEYS,  # a camera's or a lidar's stream measures (SOLUSDEV-330 P5, decision 25)
 }
 #: A unit is one short line: the channel field's own bound (`TelemetryChannel.unit`).
 MAX_UNIT_CHARS: Final = 32
@@ -128,6 +133,7 @@ _SPELLINGS: Final = {
     "rad/s": ("radian/s", "radians/s", "rad/sec"),
     "rev/s": ("revolution/s", "revolutions/s", "rev/sec"),
     "m/s": ("meter/s", "metre/s", "meters/s", "metres/s", "m/sec"),
+    "Hz": ("hz", "hertz"),
 }
 CANONICAL_UNITS: Final = frozenset(_SPELLINGS)
 _BY_SPELLING: Final = {
@@ -158,8 +164,8 @@ class Envelope(BaseModel):
     """What normal, warning and limit look like for `quantity` of one part, in `unit`.
 
     `bounds_source` maps each present bound (`nominal`, `warn`, `limit`) to where it came from
-    (`config`, `definition`, `scene`, `sim`, `learned`, or `derived` for `warn`), and
-    `expected_hz` to `learned` when a baseline gave a rate."""
+    (`config`, `definition`, `scene`, `sim`, `measured`, `learned`, or `derived` for `warn`), and
+    `expected_hz` to `measured` or `learned` when a baseline gave a rate."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -351,47 +357,6 @@ def _expected_stated(
     return _stating("sim", entry.get("unit"), picks, part_id=part_id, quantity=quantity)
 
 
-def _learned_stated(
-    manifest: RunManifest | None,
-    quantity: str,
-    part_id: uuid.UUID,
-    channel: TelemetryChannel | None,
-    channel_unit: str | None,
-) -> _Stated | None:
-    """p1 / p99 of what the baseline run measured on the part's channel, as the nominal band, and
-    the rate it streamed at, in the unit the packets state or else the channel's (`channel_unit`,
-    already bounded). Nothing without the channel, the part in the run, enough samples
-    (`MIN_LEARNED_SAMPLES`) or one unit across them.
-
-    ponytail: scans the run's packets per (part, quantity); the cache is what makes that once
-    per baseline."""
-    if manifest is None or channel is None:
-        return None
-    device = next((p.device_id for p in manifest.parts if p.entity_id == part_id), None)
-    if device is None:
-        return None
-    samples = [
-        (packet.timestamp, packet.values[channel.name], packet.units.get(channel.name))
-        for packet in manifest.packets
-        if packet.device_id == device and channel.name in packet.values
-    ]
-    stated = {spelled for _, _, raw in samples if (spelled := canonical_unit(raw))}
-    if len(samples) < MIN_LEARNED_SAMPLES or len(stated) > 1:
-        return None
-    cuts = statistics.quantiles([value for _, value, _ in samples], n=100, method="inclusive")
-    times = sorted(at for at, _, _ in samples)
-    span = (times[-1] - times[0]).total_seconds()
-    picks = {("nominal", "lo"): cuts[0], ("nominal", "hi"): cuts[98]}
-    return _stating(
-        "learned",
-        next(iter(stated), channel_unit),
-        picks,
-        part_id=part_id,
-        quantity=quantity,
-        hz=(len(times) - 1) / span if span > 0 else None,
-    )
-
-
 def _derive_warn(limit: Bound | None, fraction: float) -> Bound | None:
     """`fraction` of the limit: of the half-range from the midpoint when it has two sides, of the
     upper edge when only that is stated and it is above zero. Else there is nothing to take a
@@ -462,6 +427,8 @@ async def build_envelope(
     expected: Mapping[str, Any] | None,
     baseline_run: RunManifest | None,
     envelopes: EnvelopesConfig,
+    measured: Mapping[str, Any] | None = None,
+    bands: ChannelBands | None = None,  # the baseline's bands from its recording (P4)
 ) -> Envelope | None:
     """The envelope of `quantity` for the part, from the inputs handed in; None when no source
     states anything. Pure: every input is passed, so `session` is the caller's handle (the
@@ -469,7 +436,11 @@ async def build_envelope(
 
     `config` is the part's own config (its limits and channels), `definition` its library
     definition's limits, `scene_joint` the joint the scene binds to it (`part_bindings`),
-    `expected` its `attrs.expected` and `baseline_run` the baseline run's manifest."""
+    `expected` its `attrs.expected`, `baseline_run` the baseline run's manifest and `measured`
+    the bands of its `attrs.measured` (`read_measured`)."""
+    # function-local: `measured_bands` imports this module
+    from solus_api.livebench.findings.measured_bands import learned_stated, measured_stated
+
     channel = channel_for_quantity(config.telemetry if config is not None else (), quantity)
     channel_unit = _channel_unit(channel, part_id)
     limits = config.limits.values if config is not None and config.limits is not None else {}
@@ -486,7 +457,8 @@ async def build_envelope(
             ),
             _scene_stated(scene_joint, quantity, part_id),
             _expected_stated(expected, quantity, part_id),
-            _learned_stated(baseline_run, quantity, part_id, channel, channel_unit),
+            measured_stated(measured, quantity, part_id, channel, channel_unit),
+            learned_stated(baseline_run, quantity, part_id, channel, channel_unit, bands),
         )
         if one is not None
     ]
@@ -521,7 +493,8 @@ async def build_envelope(
 class EnvelopeInputs:
     """What one part's envelopes are built from, as the database holds it: the part's config and
     the version it is at, its library definition's limits and the id that names it, the scene
-    joint bound to it and its `attrs.expected`. The two stamps are what the cache key carries."""
+    joint bound to it, its `attrs.expected` and the bands of its `attrs.measured`. The two stamps
+    are what the cache key carries."""
 
     config: PartConfig | None
     config_version: int | None
@@ -529,6 +502,7 @@ class EnvelopeInputs:
     definition_id: str | None
     scene_joint: JointRange | None
     expected: dict[str, Any] | None
+    measured: Mapping[str, MeasuredBand] = field(default_factory=dict)
 
 
 def _part_config(entry: SolusEntry | None) -> PartConfig | None:
@@ -565,6 +539,8 @@ async def load_envelope_inputs(
     part, a robot, a deleted part and a stranger are simply absent), in three reads however many
     parts: the parts, their config entries, the scenes that bind them. Raises what those reads
     raise (an inconsistent config entry is a 409): the callers decide what that costs."""
+    from solus_api.livebench.findings.measured_bands import read_measured  # it imports this module
+
     wanted = set(part_ids)
     if not wanted:
         return {}
@@ -597,6 +573,7 @@ async def load_envelope_inputs(
             definition_id=definition_id,
             scene_joint=scene_joint_for_part(scenes, part.id),
             expected=expected if isinstance(expected, dict) else None,
+            measured=read_measured(part.attrs),
         )
     return loaded
 
@@ -607,14 +584,20 @@ async def part_envelopes(
     part_ids: Iterable[uuid.UUID],
     *,
     envelopes: EnvelopesConfig,
+    loaded: Mapping[uuid.UUID, EnvelopeInputs] | None = None,
+    quantities: Sequence[str] = QUANTITIES,
 ) -> dict[uuid.UUID, list[Envelope]]:
     """Every envelope the database lets be built for each live part of the project among
-    `part_ids`, in `QUANTITIES` order (a part with none maps to []; an id that is no live part of
+    `part_ids`, in `quantities` order (a part with none maps to []; an id that is no live part of
     the project is absent). No baseline: a run's packets are an artifact, which a read tool and a
     context read hold no store for — a caller that has one passes the manifest to
-    `build_envelope`."""
+    `build_envelope`. `loaded`: the inputs a caller already read (`load_envelope_inputs`), used
+    instead of reading them again. `quantities` stays the six for SOL's reads (ruling 8); the
+    part views add the stream measures."""
+    if loaded is None:
+        loaded = await load_envelope_inputs(session, project_id, part_ids)
     found: dict[uuid.UUID, list[Envelope]] = {}
-    for part_id, inputs in (await load_envelope_inputs(session, project_id, part_ids)).items():
+    for part_id, inputs in loaded.items():
         built = [
             await build_envelope(
                 session,
@@ -627,8 +610,9 @@ async def part_envelopes(
                 expected=inputs.expected,
                 baseline_run=None,
                 envelopes=envelopes,
+                measured=inputs.measured,
             )
-            for quantity in QUANTITIES
+            for quantity in quantities
         ]
         found[part_id] = [envelope for envelope in built if envelope is not None]
     return found

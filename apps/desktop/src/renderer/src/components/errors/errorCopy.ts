@@ -27,7 +27,9 @@ export const SURFACE_LABELS: Readonly<Record<ErrorSurface, string>> = {
 }
 
 export function surfaceForRoute(route: ShellRoute): ErrorSurface {
-  return route.name === 'ext-page' ? 'extension' : route.name
+  if (route.name === 'ext-page') return 'extension'
+  // SOLUSDEV-330 P2: the widgets view is a detail route of the Workspace.
+  return route.name === 'widgets' ? 'workspace' : route.name
 }
 
 export function surfaceForHash(hash: string): ErrorSurface {

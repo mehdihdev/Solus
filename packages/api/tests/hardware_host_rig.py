@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -297,3 +298,20 @@ async def _hc_folder(
         realpath=FILE,
         sha256=hashlib.sha256(text).hexdigest(),
     )
+
+
+class P12FakeChannel:
+    """The relayed channel as `RoutedHandle` asks it: a stray byte once the test says so, and the
+    facade's steps (c225c9f7): a step yields the sticky count before it; `forgive` clears it."""
+
+    def __init__(self) -> None:
+        self.stray = False
+
+    def strayed(self) -> bool:
+        return self.stray
+
+    def step(self, kind: str) -> AbstractContextManager[int]:
+        return nullcontext(0)
+
+    def forgive(self, before: int) -> None:
+        self.stray = False

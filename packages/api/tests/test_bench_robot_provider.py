@@ -285,6 +285,55 @@ async def test_hardware_provider_uses_saved_part_connection(
         assert robot_local.opened == []
 
 
+async def test_a_lone_parts_session_is_judged_under_the_part_itself(
+    client: AsyncClient, alice_headers: dict[str, str], robot_local: _RobotLocal, app: FastAPI
+) -> None:
+    """SOLUSDEV-330 P1: every session is judged (docs/api/bench-sessions.md §9). A part bound on
+    its own used to name its subject and judge nothing; its session now runs a window evaluator
+    whose root is the part, and says what it is of."""
+    import asyncio
+
+    from solus_api.livebench.sessions import SessionManager, SessionView
+    from test_hardware_lifecycle_phase3 import _connection, _save
+    from test_hardware_ownership import _create
+
+    views: list[SessionView] = []
+
+    class _Recorder:
+        def start(self, view: SessionView) -> asyncio.Task[None]:
+            views.append(view)
+            return asyncio.create_task(asyncio.sleep(3600))
+
+    app.state.bench_sessions = SessionManager(
+        app.state.telemetry_plumbing, evaluator_factory=lambda view: _Recorder()
+    )
+    project, _ = await _robot_project(client, alice_headers)
+    part = (await _create(client, alice_headers, project, kind="part", name="Controller"))["entity"]
+    await _save(client, alice_headers, project, _connection(part["id"]))
+
+    response = await client.post(
+        f"/api/v1/projects/{project}/bench/sessions",
+        headers=alice_headers,
+        json={"mode": "real", "config": {"provider": "hardware", "entity_id": part["id"]}},
+    )
+
+    assert response.status_code == 201, response.text
+    record = response.json()["data"]
+    assert record["robot_entity_id"] == part["id"]
+    assert record["subject"] == {
+        "kind": "part",
+        "root_id": part["id"],
+        "name": "Controller",
+        "part_ids": [],
+        "recording": None,
+    }
+    assert record["started_via"] == "bench"
+    (view,) = views
+    assert view.robot_entity_id == uuid.UUID(part["id"])
+    assert view.root_of(uuid.UUID(part["id"])) == uuid.UUID(part["id"])
+    await app.state.bench_sessions.aclose_all()
+
+
 # ------------------------------------------------------------ SOLUSDEV-320 P5-T4 host binding
 
 

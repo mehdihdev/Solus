@@ -14,12 +14,15 @@ from test_sol_reasoner import _ctx, _run
     "mode,expected",
     [
         # model_rounds, tool_calls, timeout_seconds, max_input_tokens (the standard tier's
-        # 24,000-token context budget + 22,000 fixed prompt + 1,000 per allowed tool call),
+        # 24,000-token context budget + 27,000 fixed prompt + 1,000 per allowed tool call),
         # max_model_calls, web_searches, web_fetches (SOLUSDEV-321 P1-T3; P5 fix 1, M3;
-        # SOLUSDEV-322 P8-T4 and the P10 merge of main; SOLUSDEV-326 P2-T5's card tools;
-        # P7-T13 re-pinned the fixed prompt to 22,000).
-        (ActionMode.GUIDE, (5, 8, 120, 54_000, 6, 1, 2)),
-        (ActionMode.DO, (16, 24, 300, 70_000, 18, 1, 2)),
+        # SOLUSDEV-322 P8-T4 and the P10 merge of main; SOLUSDEV-326 P2-T5's card tools and
+        # P6's SSH host tools; SOLUSDEV-330 P1's nine bench tools: 23,000 with both merged; P7's
+        # two look tools: 24,000; P9's save-test card: 25,000; main's final hardware onboarding
+        # merged in (SOLUSDEV-326 P7-T13's servo-bus opt-in measured with the bench): 26,000;
+        # with the routine host bound too, so `hardware.run_routine` counts: 27,000).
+        (ActionMode.GUIDE, (5, 8, 120, 59_000, 6, 1, 2)),
+        (ActionMode.DO, (16, 24, 300, 75_000, 18, 1, 2)),
     ],
 )
 def test_server_owned_limits(mode: ActionMode, expected: tuple[int, ...]) -> None:
@@ -40,7 +43,7 @@ def test_a_measured_fixed_part_replaces_the_default() -> None:
     from solus_api.orchestration.enums import Complexity
 
     default = turn_limits(ActionMode.GUIDE, Complexity.STANDARD)
-    assert default.max_input_tokens == 24_000 + 22_000 + 8 * 1_000
+    assert default.max_input_tokens == 24_000 + 27_000 + 8 * 1_000
     big = turn_limits(ActionMode.GUIDE, Complexity.STANDARD, fixed_tokens=20_000)
     assert big.max_input_tokens == 24_000 + 20_000 + 8 * 1_000
     assert big == replace(default, max_input_tokens=big.max_input_tokens)
@@ -60,10 +63,12 @@ def test_the_default_fixed_part_tracks_what_the_runner_measures(tmp_path: Path) 
     from solus_api.agent import prompt
     from solus_api.agent.research import model_visible
     from solus_api.agent.runtime import build_sol_registry
+    from solus_api.agent.tools.hardware_card_registry import RoutineHost
     from solus_api.agent.turn_limits import FIXED_PROMPT_TOKENS
     from solus_api.connectors.registry import ConnectorRegistry
     from solus_api.connectors.secrets import InMemorySecretStore
     from solus_api.graph.live import LiveHub
+    from solus_api.livebench.bench_subject_types import BenchDeps
     from solus_api.models import SolMode
     from solus_api.orchestration import gateway
     from solus_api.orchestration.type_estimator import estimate_tokens
@@ -73,6 +78,9 @@ def test_the_default_fixed_part_tracks_what_the_runner_measures(tmp_path: Path) 
     async def enqueue(*args: Any, **kwargs: Any) -> None:
         return None
 
+    stand_in: Any = object()
+    hub = LiveHub()
+    artifacts = LocalArtifactStore(str(tmp_path))
     registry = build_sol_registry(
         async_sessionmaker(),
         uuid.uuid4(),
@@ -81,7 +89,7 @@ def test_the_default_fixed_part_tracks_what_the_runner_measures(tmp_path: Path) 
         secret_store=InMemorySecretStore(),
         connectors=ConnectorRegistry(),
         systems=FakeSolSystems(),
-        artifact_store=LocalArtifactStore(str(tmp_path)),
+        artifact_store=artifacts,
         enqueue=enqueue,
         presence_service=object(),
         companion_deployment_service=object(),
@@ -89,9 +97,28 @@ def test_the_default_fixed_part_tracks_what_the_runner_measures(tmp_path: Path) 
         # SOLUSDEV-326 P2-T4: a local API's hardware reads, and the note that names them; P2-T5:
         # with the app's hub, its card tools too.
         hardware_local=object(),
-        graph_hub=LiveHub(),
+        graph_hub=hub,
         # SOLUSDEV-326 P7-T13: measured with the servo-bus opt-in on, so its descriptors count.
         hardware_bus_writes=True,
+        # SOLUSDEV-326 P8: `hardware.run_routine` is bound only with a routine host (a local API
+        # where a watcher runs, the configuration the bench runs in). Without it the measure
+        # leaves that tool's schema out; building the tools calls nothing on the host.
+        routine_host=RoutineHost(stand_in, stand_in, artifacts, 3600),
+        # SOLUSDEV-330 P1: the bench's deps, so the nine bench tools and both bench notes count.
+        # Building the tools calls nothing on the manager, the captures or the local runner.
+        # SOLUSDEV-330 P7: with the look scheduler bound, `bench.look` and `bench.watch` count too
+        # (building the tools calls nothing on it). P6: with the recording job runner bound,
+        # `bench.map_channel` counts as well.
+        bench=BenchDeps(
+            local=object(),
+            settings=None,
+            manager=stand_in,
+            captures=stand_in,
+            artifacts=artifacts,
+            hub=hub,
+            looks=stand_in,
+            recordings=stand_in,
+        ),
     )
     nonce = prompt.new_nonce()
     system = prompt.system_prompt(
@@ -102,6 +129,8 @@ def test_the_default_fixed_part_tracks_what_the_runner_measures(tmp_path: Path) 
         action_mode=ActionMode.DO,
         nonce=nonce,
         hardware=True,
+        bench=True,
+        bench_sessions=True,
     )
     tools = prompt.tool_specs(model_visible(registry.list()), nonce=nonce)
     estimator = gateway.default_orchestration_config().type_estimator

@@ -17,17 +17,22 @@ import argsOnly from "../fixtures/action-gate/pending-args-only.json";
 import withCard from "../fixtures/action-gate/pending-with-card.json";
 import withDiff from "../fixtures/action-gate/pending-with-diff.json";
 import openCard from "../fixtures/action-gate/open-card.json";
+import benchNotice from "../fixtures/action-gate/bench-notice.json";
 import type { JsonShapeOf } from "./json";
 import {
+  BENCH_NOTICE_EVENTS,
   CARD_KINDS,
   CONFIRMATION_DECISIONS,
   CONFIRMATION_STATUSES,
   CONFIRMATION_TTL_MINUTES,
+  SCENE_NODE_KINDS,
   confirmationDecisionPath,
   isConfirmationRefused,
   openCardsPath,
+  type BenchNotice,
   type ConfirmationOutcomeEnvelope,
   type OpenCards,
+  type SceneRef,
   type ToolConfirmationEvent,
 } from "./action-gate";
 
@@ -41,6 +46,7 @@ const PENDING = [
   withCard,
 ] satisfies JsonShapeOf<ToolConfirmationEvent>[];
 const OPEN = openCard satisfies JsonShapeOf<OpenCards>;
+const BENCH_NOTICE = benchNotice satisfies JsonShapeOf<BenchNotice>;
 const OUTCOMES = [
   approved,
   rejected,
@@ -183,5 +189,26 @@ describe("SOLUSDEV-326 cards", () => {
 
   test("the open-card route is the shipped one", () => {
     expect(openCardsPath("p 1")).toBe("/api/v1/projects/p%201/sol/cards/open");
+  });
+});
+
+describe("SOLUSDEV-330 the bench notice", () => {
+  test("its kind and event are the ones the server admits", () => {
+    expect(BENCH_NOTICE_EVENTS).toEqual([
+      "added",
+      "finding",
+      "stopped",
+      "opened",
+    ]);
+    expect(BENCH_NOTICE.kind).toBe("bench");
+    expect(BENCH_NOTICE_EVENTS).toContain(BENCH_NOTICE.event);
+  });
+});
+
+describe("SOLUSDEV-330 the scene pick", () => {
+  test("names only a stored simulation model, as the Python half does", () => {
+    expect(SCENE_NODE_KINDS).toEqual(["simulation_model"]);
+    const picked: SceneRef = "0199e0a0-0000-7000-8000-000000000001";
+    expect(typeof picked).toBe("string");
   });
 });

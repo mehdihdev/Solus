@@ -69,21 +69,24 @@ class MotionOps(Protocol):
 
 
 class MotionPorts:
-    """Device ref -> the ops of the session holding it. A newer registration closes the older."""
+    """(Serial owner, device ref) -> the ops of the session holding it; a newer registration
+    closes the older. The owner is part of the key (SOLUSDEV-330 P12): this computer and a robot
+    computer can each hold an adapter with one USB serial (clone adapters share serials)."""
 
     def __init__(self, owner: SerialOwner | None = None) -> None:
         self._owner = owner or SERIAL_OWNER
         self._lock = threading.Lock()
-        self._ops: dict[str, tuple[int, MotionOps]] = {}
+        self._ops: dict[tuple[SerialOwner, str], tuple[int, MotionOps]] = {}
         self._tokens = itertools.count(1)
-        self._refs: dict[int, str] = {}
+        self._refs: dict[int, tuple[SerialOwner, str]] = {}
 
-    def register(self, device_ref: str, ops: MotionOps) -> int:
+    def register(self, device_ref: str, ops: MotionOps, owner: SerialOwner | None = None) -> int:
+        key = (owner or self._owner, device_ref)
         with self._lock:
             token = next(self._tokens)
-            older = self._ops.get(device_ref)
-            self._ops[device_ref] = (token, ops)
-            self._refs[token] = device_ref
+            older = self._ops.get(key)
+            self._ops[key] = (token, ops)
+            self._refs[token] = key
             if older is not None:
                 self._refs.pop(older[0], None)
         if older is not None:
@@ -93,13 +96,17 @@ class MotionPorts:
     def unregister(self, token: int) -> None:
         """Drop the registration `token` made; one a newer registration replaced is inert."""
         with self._lock:
-            ref = self._refs.pop(token, None)
-            if ref is not None and self._ops.get(ref, (0, None))[0] == token:
-                del self._ops[ref]
+            key = self._refs.pop(token, None)
+            if key is not None and self._ops.get(key, (0, None))[0] == token:
+                del self._ops[key]
 
-    def port_for(self, device_ref: str, project_id: UUID, user_id: UUID) -> MotionOps:
-        """The ops, only for the caller's own unpaused session on `device_ref`."""
-        held = self._owner.holder(device_ref)
+    def port_for(
+        self, device_ref: str, project_id: UUID, user_id: UUID, owner: SerialOwner | None = None
+    ) -> MotionOps:
+        """The ops, only for the caller's own unpaused session on `device_ref`. `owner`
+        (SOLUSDEV-330 P12): a robot computer's own serial owner, for a bus behind it."""
+        owner = owner or self._owner
+        held = owner.holder(device_ref)
         if held is None:
             raise BusRefused("not_here", "Nothing is connected on that adapter.")
         claimant, paused = held
@@ -110,7 +117,7 @@ class MotionPorts:
         if paused:
             raise BusRefused("precondition", "Live Bench is paused on that adapter.")
         with self._lock:
-            entry = self._ops.get(device_ref)
+            entry = self._ops.get((owner, device_ref))
         if entry is None or entry[1].closed:
             raise BusRefused("not_here", "Connect the robot on Live Bench first.")
         return entry[1]

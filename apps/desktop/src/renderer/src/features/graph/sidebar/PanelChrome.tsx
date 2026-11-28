@@ -5,6 +5,7 @@
 import type { ReactNode } from 'react'
 import { Mono } from '../../../components/ui/Mono'
 import type { Entity } from '../../../lib/api/resources'
+import { SIMULATION_ANCHOR_TYPE } from '../simulationAnchor'
 
 export interface NodePanelMeta {
   /** Who wrote it — only when known (e.g. `SOL` for a SOL-authored note). */
@@ -17,8 +18,10 @@ function typeWords(entity: Entity): string {
   return entity.type === 'solus_config' ? 'root + project' : entity.type.replaceAll('_', ' ')
 }
 
-/** `SOURCE · GITHUB` for an account anchor; else `<source type or domain> · <type>`. */
+/** `SOURCE · GITHUB` for an account anchor, `SIMULATION` for the Simulation anchor; else
+ *  `<source type or domain> · <type>`. */
 export function panelLabel(entity: Entity, sourceType: string | null): string {
+  if (entity.type === SIMULATION_ANCHOR_TYPE) return 'SIMULATION'
   if (entity.type === 'integration_account') {
     const provider = entity.properties?.provider
     const name = typeof provider === 'string' && provider ? provider : entity.name

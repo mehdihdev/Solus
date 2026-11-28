@@ -25,6 +25,7 @@ from livebench.plugins.feetech.feetech_definitions import (
     FEETECH_MODELS,
     HOMING_OFFSET_MAX,
     HOMING_OFFSET_SIGN_BIT,
+    MAX_SERVO_ID,
     PRESENT_POSITION_SIGN_BIT,
     FeetechRegister,
 )
@@ -38,6 +39,37 @@ _INSTR_WRITE: Final = 0x03
 #: header(2) + id + len + err + chk — a status reply carrying no params.
 _STATUS_OVERHEAD: Final = 6
 _BROADCAST_ID: Final = 254
+_LISTEN_READ_MAX: Final = 64
+#: (address, data length) of the five STS motion writes a routine may send (spec 1.4).
+_MOTION_WRITES: Final = frozenset(
+    (CONTROL_TABLE_BY_PROTOCOL[0][name].address, CONTROL_TABLE_BY_PROTOCOL[0][name].size)
+    for name in ("Torque_Enable", "Acceleration", "Goal_Position", "Goal_Speed", "Torque_Limit")
+)
+
+
+def _one_whole_frame(frame: bytes) -> bool:
+    """Exactly one checksummed `FF FF id len instr params… chk` frame, nothing before or after."""
+    if len(frame) < _STATUS_OVERHEAD or frame[:2] != _HEADER or len(frame) != frame[3] + 4:
+        return False
+    return frame[-1] == ~sum(frame[2:-1]) & 0xFF
+
+
+def is_listen_request(frame: bytes) -> bool:
+    """A listen-only session's frame: one PING, or one READ of 1..64 bytes, to one servo."""
+    if not _one_whole_frame(frame) or frame[2] > MAX_SERVO_ID:
+        return False
+    if frame[4] == _INSTR_PING:
+        return frame[3] == 2
+    return frame[4] == _INSTR_READ and frame[3] == 4 and 1 <= frame[6] <= _LISTEN_READ_MAX
+
+
+def is_motion_write(frame: bytes, ids: frozenset[int]) -> bool:
+    """A routine's frame: one WRITE of one motion register to one of `ids`; torque on only."""
+    if not _one_whole_frame(frame) or frame[4] != _INSTR_WRITE or frame[2] == _BROADCAST_ID:
+        return False
+    if frame[2] not in ids or (frame[5], frame[3] - 3) not in _MOTION_WRITES:
+        return False
+    return frame[5] != CONTROL_TABLE_BY_PROTOCOL[0]["Torque_Enable"].address or frame[6] == 1
 
 
 class FeetechBusPort(Protocol):

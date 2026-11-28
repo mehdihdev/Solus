@@ -12,11 +12,13 @@ import { selectPins, usePinnedContextStore } from '../pinnedContextStore'
 import { SolChat } from '../SolChat'
 import { openCitation } from '../SolScreen'
 import { SOL_SEND_MODE } from '../solWindowStore'
-import { useSolChat } from '../useSolChat'
+import { useSolChat, type SolSurface } from '../useSolChat'
 import { useSolConversations } from '../useSolConversations'
+import { useBenchFindingFocusStore } from '../../bench/findings/benchFindingFocusStore'
+import { useBenchLayoutStore } from '../../bench/layout/benchLayoutStore'
 import { ChatSwitcher } from './ChatSwitcher'
 import { closeSidebar, toggleSidebar } from './sidebarActions'
-import { sidebarCopy } from './sidebarCopy'
+import { sidebarCopy, type SidebarCopy } from './sidebarCopy'
 import type { SidebarTrigger } from './sidebarEvents'
 import { useSidebarHotkey } from './sidebarHotkey'
 import { useSidebarPresence, useSidebarResize, useWindowFit } from './sidebarHooks'
@@ -45,6 +47,25 @@ export function SolSidebarHost({ route, navigate }: SolSidebarHostProps): React.
   return <SolSidebarPanel screen={key} presence={presence} navigate={navigate} />
 }
 
+/** The forcing surface a screen's sidebar chats on, if it is one: every turn parks a card.
+ *  SOLUSDEV-326: on Hardware the cards stay in the page's slot. SOLUSDEV-330: Live Bench has no
+ *  slot, so there they stay in the thread. Neither shows the process strip. */
+function surfaceOf(screen: string): SolSurface | undefined {
+  return screen === 'hardware' || screen === 'bench' ? screen : undefined
+}
+
+/** The screen's copy; the bench's greeting depends on whether anything is on the bench. */
+function useSidebarCopy(screen: string): SidebarCopy {
+  const focusedName = useFocusStore((s) => selectFocusedEntity(s)?.name ?? null)
+  const benchEmpty = useBenchLayoutStore((s) => s.model.items.length === 0)
+  return sidebarCopy(screen, focusedName, { empty: benchEmpty })
+}
+
+/** On the bench, a finding's tag in a reply does the bench's own tag jump (live-bench.md §10).
+ *  Module-level, so the memoised rows keep their props. */
+const jumpOnBench = (findingId: string): void =>
+  useBenchFindingFocusStore.getState().requestJump(findingId)
+
 /** Closing hands focus back to the control that opens it again. */
 function returnFocusToToggle(): void {
   document.getElementById(SOL_SIDEBAR_TOGGLE_ID)?.focus()
@@ -63,13 +84,11 @@ function SolSidebarPanel({
   const fit = useWindowFit(screen)
   const resize = useSidebarResize()
   const projectId = useWorkspaceStore((s) => s.project?.id ?? null)
-  // SOLUSDEV-326: on Hardware every turn parks a card, and cards stay in the page's slot.
-  const onHardware = screen === 'hardware'
-  const chat = useSolChat(projectId, onHardware ? 'hardware' : undefined)
+  const surface = surfaceOf(screen)
+  const chat = useSolChat(projectId, surface)
   const solus = useSolusConfig(projectId)
   const pins = usePinnedContextStore((s) => selectPins(s, projectId, chat.activeConversationId))
-  const focusedName = useFocusStore((s) => selectFocusedEntity(s)?.name ?? null)
-  const copy = sidebarCopy(screen, focusedName)
+  const copy = useSidebarCopy(screen)
   const pinIds = pins.map((pin) => pin.id)
   const ask = useChipSend(projectId, chat, pinIds)
   const { expand, popOut } = useSidebarExits(presence, screen, navigate)
@@ -108,9 +127,11 @@ function SolSidebarPanel({
           chat={chat}
           pinnedMentionIds={pinIds}
           placeholder={copy.placeholder}
-          cardsInSlot={onHardware}
+          cardsInSlot={surface === 'hardware'}
+          processStrip={surface === undefined}
           onAddNodeFromGraph={() => navigate('workspace')}
           onFocusEntity={(target) => openCitation(target, solus.sections, navigate)}
+          onJumpFinding={screen === 'bench' ? jumpOnBench : undefined}
           emptyState={
             <SidebarGreeting greeting={copy.greeting} suggestions={copy.suggestions} onAsk={ask} />
           }

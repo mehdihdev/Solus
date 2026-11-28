@@ -56,7 +56,7 @@ flowchart LR
     BRIDGE["BridgeHost<br/>schema · allowlist · scope · policy snapshot · limits"]
     FRAME["ExtensionFrame<br/>&lt;iframe sandbox='allow-scripts'&gt;"]
     PAGE["Extension page screen<br/>rail entry above Store"]
-    CANVAS["Live Bench widget canvas<br/>CTR-01 slots + ExtensionFrame slots"]
+    CANVAS["Widget canvas (widgets view)<br/>CTR-01 slots + ExtensionFrame slots"]
     STORE --> BRIDGE
     PAGE --> FRAME
     CANVAS --> FRAME
@@ -81,22 +81,22 @@ flowchart LR
 
 Ownership, one line each:
 
-| Component        | Process  | Owns                                                                                                                                                                   |
-| ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Registry         | API      | What exists, what each project has installed at which pinned version, grants, team blocks, project defaults, per-project settings values, `storage.own` blobs          |
-| Review job       | API      | Turning an uploaded bundle into a visible version: manifest validation, bundle ≤ 25 MiB, per-asset caps, disallowed asset types rejected, sha256 recorded              |
-| ArtifactStore    | API      | Bundle bytes; the same path SOL artifacts already ride (ADR-035 §5)                                                                                                    |
-| Installer        | main     | Downloading a version, guarding the archive, verifying its hash, writing the cache atomically, maintaining `index.json`                                                |
-| Bundle cache     | main     | `~/.solus/extensions/` — the only place `solus-ext://` may read from                                                                                                   |
-| Protocol handler | main     | Mapping `solus-ext://<id>/<version>/<path>` to a cached file, or 404                                                                                                   |
-| Window host      | main     | Creating the second `BrowserWindow` for a window view, sizing it from the manifest, guarding its navigation                                                            |
-| Net proxy        | main     | The only code that talks to a non-Solus host on an extension's behalf                                                                                                  |
-| Developer mode   | main     | Registering an unpacked folder as `dev:<id>` and serving it through the same protocol                                                                                  |
-| ExtensionFrame   | renderer | The `<iframe>` element, its `sandbox`/`src`, the `loading → ready → error` state machine, the fade-in                                                                  |
-| BridgeHost       | renderer | Every message in or out of a frame: validation, method allowlist, scope check, policy snapshot check, limits, the real call, event fan-out, refusal events             |
-| Page screen      | renderer | `MainScreen 'ext-page'`: rail entry, header, one ExtensionFrame in `page` mode                                                                                         |
-| Widget canvas    | renderer | Live Bench slot grid; built-in CTR-01 widgets render directly, extension widgets through ExtensionFrame in `widget` mode; layout saved server-side per (project, user) |
-| Store            | renderer | Catalog, detail, install/uninstall/enable, the permissions step, update flow (`docs/wireflows/store.md`)                                                               |
+| Component        | Process  | Owns                                                                                                                                                                                                                               |
+| ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Registry         | API      | What exists, what each project has installed at which pinned version, grants, team blocks, project defaults, per-project settings values, `storage.own` blobs                                                                      |
+| Review job       | API      | Turning an uploaded bundle into a visible version: manifest validation, bundle ≤ 25 MiB, per-asset caps, disallowed asset types rejected, sha256 recorded                                                                          |
+| ArtifactStore    | API      | Bundle bytes; the same path SOL artifacts already ride (ADR-035 §5)                                                                                                                                                                |
+| Installer        | main     | Downloading a version, guarding the archive, verifying its hash, writing the cache atomically, maintaining `index.json`                                                                                                            |
+| Bundle cache     | main     | `~/.solus/extensions/` — the only place `solus-ext://` may read from                                                                                                                                                               |
+| Protocol handler | main     | Mapping `solus-ext://<id>/<version>/<path>` to a cached file, or 404                                                                                                                                                               |
+| Window host      | main     | Creating the second `BrowserWindow` for a window view, sizing it from the manifest, guarding its navigation                                                                                                                        |
+| Net proxy        | main     | The only code that talks to a non-Solus host on an extension's behalf                                                                                                                                                              |
+| Developer mode   | main     | Registering an unpacked folder as `dev:<id>` and serving it through the same protocol                                                                                                                                              |
+| ExtensionFrame   | renderer | The `<iframe>` element, its `sandbox`/`src`, the `loading → ready → error` state machine, the fade-in                                                                                                                              |
+| BridgeHost       | renderer | Every message in or out of a frame: validation, method allowlist, scope check, policy snapshot check, limits, the real call, event fan-out, refusal events                                                                         |
+| Page screen      | renderer | `MainScreen 'ext-page'`: rail entry, header, one ExtensionFrame in `page` mode                                                                                                                                                     |
+| Widget canvas    | renderer | Slot grid of the widgets view (opened from the Live Bench card in the Workspace); built-in CTR-01 widgets render directly, extension widgets through ExtensionFrame in `widget` mode; layout saved server-side per (project, user) |
+| Store            | renderer | Catalog, detail, install/uninstall/enable, the permissions step, update flow (`docs/wireflows/store.md`)                                                                                                                           |
 
 ## 3. Trust boundaries
 

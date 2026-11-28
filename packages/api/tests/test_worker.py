@@ -336,12 +336,42 @@ async def test_queued_webhook_bypasses_warm_signal_before_acknowledging(maker: A
         assert state_for(row)["acknowledged"] == 1
 
 
-async def test_recovery_ranks_dirty_sources_before_clean_team_neighbors(maker: Any) -> None:
+async def _automatic(db: AsyncSession, source: Source) -> None:
+    """P8: the source syncs on a change notice (the CAD default is `tell_me`), set by the owner
+    of the account connection it is bound to."""
+    from solus_api.models import AccountConnection, ConnectionStatus, SourceSyncUnit, User
+
+    owner = User(supabase_user_id=f"sb-{uuid.uuid4()}", email=f"{uuid.uuid4()}@x.test")
+    db.add(owner)
+    await db.flush()
+    connection = AccountConnection(
+        user_id=owner.id, provider=SourceType.ONSHAPE, status=ConnectionStatus.CONNECTED
+    )
+    db.add(connection)
+    await db.flush()
+    source.connection_id = connection.id
+    db.add(
+        SourceSyncUnit(
+            project_id=source.project_id,
+            team_id=source.team_id,
+            source_id=source.id,
+            unit_key="",
+            policy="automatic",
+            updated_by=owner.id,
+        )  # fmt: skip
+    )
+
+
+@pytest.mark.parametrize("automatic", [True, False], ids=["automatic", "default"])
+async def test_recovery_ranks_dirty_sources_before_clean_team_neighbors(
+    maker: Any, automatic: bool
+) -> None:
+    """`default`: the same dirty source with no policy row is marked and nothing is queued."""
     from datetime import timedelta
     from unittest.mock import AsyncMock
 
     from solus_api.connectors.worker import recover_onshape_hints
-    from solus_api.models import utcnow
+    from solus_api.models import SourceSyncUnit, utcnow
     from solus_api.services.onshape_webhooks import hint_state, save_state
 
     store = InMemorySecretStore()
@@ -351,6 +381,8 @@ async def test_recovery_ranks_dirty_sources_before_clean_team_neighbors(maker: A
         row.type = SourceType.ONSHAPE
         row.last_synced_at = utcnow()
         save_state(row, hint_state({}))
+        if automatic:
+            await _automatic(db, row)
         for index in range(3):
             db.add(
                 Source(
@@ -366,6 +398,16 @@ async def test_recovery_ranks_dirty_sources_before_clean_team_neighbors(maker: A
         await db.commit()
     redis = AsyncMock()
     assert await recover_onshape_hints({"sessionmaker": maker, "redis": redis}) == 1
+    if not automatic:
+        redis.enqueue_job.assert_not_awaited()
+        async with maker() as db:
+            marked = await db.scalars(
+                select(SourceSyncUnit.unit_key).where(
+                    SourceSyncUnit.source_id == source.id, SourceSyncUnit.changed_at.is_not(None)
+                )
+            )
+            assert list(marked) == [""]
+        return
     redis.enqueue_job.assert_awaited_once_with(
         "sync_source",
         str(source.id),
@@ -557,3 +599,26 @@ async def test_the_hourly_sweep_asks_the_daily_expertise_check(
     assert await worker.scheduled_change_detection(ctx) == 3
     detected, (handed, now) = asked
     assert detected == "detected" and handed is sessions and now.tzinfo is not None
+
+
+def test_the_staged_apply_finish_is_one_job_named_as_the_api_enqueues_it() -> None:
+    """SOLUSDEV-330 P8-30b (A22 f): the API enqueues `finish_staged_apply` (ids only); the worker
+    runs it once, with no retry (a second run would queue the same meshes again)."""
+    from typing import cast
+
+    from arq.worker import Function
+    from solus_api.connectors import worker
+    from solus_api.core.config import Settings
+    from solus_api.services.node_sync import staged_apply
+
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None, supabase_jwt_secret="dummy", database_url="sqlite+aiosqlite://"
+    )
+    functions = {
+        f.name: f
+        for f in cast(Any, worker.build_worker_settings(settings)).functions
+        if isinstance(f, Function)
+    }
+    job = functions[staged_apply._SA_FINISH_JOB]
+    assert job.coroutine is worker.finish_staged_apply_job
+    assert (job.max_tries, job.keep_result_s) == (1, 0)

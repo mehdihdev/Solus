@@ -1434,9 +1434,25 @@ export interface RobotRealConfig {
   robot_entity_id: string
 }
 
+/** Open a real session over picked parts (bench-sessions.md): no duplicates. */
+export interface PartsRealConfig {
+  provider: 'parts'
+  part_ids: string[]
+}
+
+export interface LocalMediaRealConfig {
+  provider: 'local_media'
+  part_ids: string[]
+}
+
 export type CreateBenchSessionInput =
   | { mode: 'sim'; config: MujocoSimConfig | GazeboSimConfig | McapReplayConfig }
-  | { mode: 'real'; config: SerialRealConfig | RobotRealConfig }
+  | {
+      mode: 'real'
+      config: SerialRealConfig | RobotRealConfig | PartsRealConfig | LocalMediaRealConfig
+      /** Consent to restart a board that resets on open (`409 restart_required` without it). */
+      allow_restart?: boolean
+    }
 
 export type BenchSessionStatus = 'starting' | 'active' | 'ended'
 /** Honest live link state — a dead pump reads `disconnected`, never "streaming". */
@@ -1476,6 +1492,24 @@ export interface BenchSession {
   last_summary: BenchWindowSummary | null
   /** The root a robot session observes (a robot, or a bare part); null for sim/serial sessions. */
   robot_entity_id?: string | null
+  /** What the session observes, as presented to the caller. */
+  subject?: {
+    kind: 'robot' | 'parts' | 'part' | 'recording' | 'scene' | 'device'
+    root_id: string | null
+    name: string
+    part_ids: string[]
+  } | null
+  /** The parts that have resolved so far (at most 64); the picked subset is `subject.part_ids`. */
+  part_ids?: string[]
+  /** Link rows; `features/bench` decodes them as `SessionLink`. */
+  links?: unknown[]
+  streams?: unknown[]
+  /** True when the caller started the session. */
+  mine?: boolean
+  started_via?: 'bench' | 'sol' | 'hardware' | 'sim' | 'api'
+  recording?: { run_id: string; started_at: string } | null
+  model_calls?: unknown
+  looks?: unknown
 }
 
 /** Start a bench session. Errors worth branching on (ApiError.code):
@@ -1494,7 +1528,7 @@ export function createBenchSession(
 
 export function listBenchSessions(
   projectId: string,
-  filters: { status?: BenchSessionStatus; mode?: 'sim' | 'real' } = {},
+  filters: { status?: BenchSessionStatus; mode?: 'sim' | 'real'; signal?: AbortSignal } = {},
   client: ApiClient = api
 ): Promise<BenchSession[]> {
   const params = new URLSearchParams()
@@ -1502,7 +1536,8 @@ export function listBenchSessions(
   if (filters.mode) params.set('mode', filters.mode)
   const query = params.toString()
   return client.request<BenchSession[]>(
-    `/projects/${projectId}/bench/sessions${query ? `?${query}` : ''}`
+    `/projects/${projectId}/bench/sessions${query ? `?${query}` : ''}`,
+    { signal: filters.signal }
   )
 }
 
@@ -1597,7 +1632,8 @@ export const SOLUS_SECTIONS = [
   'errors',
   'environment',
   'members',
-  'history'
+  'history',
+  'tests'
 ] as const
 export type SolusSection = (typeof SOLUS_SECTIONS)[number]
 /** The fixed subsection vocabularies (SOLUSDEV-320). Empty means the section has no
@@ -1610,7 +1646,8 @@ export const SOLUS_SUBSECTIONS: Readonly<Record<SolusSection, readonly string[]>
   errors: [],
   environment: ['spec', 'hardware', 'software', 'divergences'],
   members: [],
-  history: []
+  history: [],
+  tests: []
 }
 /** Sections a person can write into. `history` is a view over activities and owns no rows;
  *  `members` holds only the preferences mirror written by `PUT /members/me/preferences`. */
@@ -1631,7 +1668,8 @@ export const SOLUS_SECTION_LABELS: Readonly<Record<SolusSection, string>> = {
   errors: 'Error logging',
   environment: 'Environment',
   members: 'Members',
-  history: 'History'
+  history: 'History',
+  tests: 'Tests'
 }
 export type SolusEntryKind = 'text' | 'artifact' | 'sol' | 'config'
 

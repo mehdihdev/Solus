@@ -78,6 +78,20 @@ async def test_budget_counts_in_redis_shared_across_instances() -> None:
     assert redis.ttls and set(redis.ttls.values()) == {120}, "every window key expires"
 
 
+async def test_window_names_the_window_a_bump_lands_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SOLUSDEV-330: `window()` is the index a bump is stamped with, so a caller that may give an
+    amount back later can tell that the window it spent in has passed."""
+    monkeypatch.setattr("solus_api.services.upload_budget.time.time", lambda: 7_200.0)
+    redis = FakeRedis()
+    budget = UploadBudget("bytes", 3600, redis)
+    assert budget.window() == 2
+    await budget.bump("team-1", 100)
+    assert redis.counts == {"solus:upload-budget:bytes:2:team-1": 100}
+    monkeypatch.setattr("solus_api.services.upload_budget.time.time", lambda: 10_800.0)
+    assert budget.window() == 3
+    assert await budget.bump("team-1", 5) == 5
+
+
 async def test_budget_keys_are_namespaced_per_budget_name() -> None:
     redis = FakeRedis()
     await UploadBudget("req", 60, redis=redis).bump("k")
@@ -129,3 +143,19 @@ async def test_failure_after_ttl_set_never_leaves_a_ttl_less_key() -> None:
     budget = UploadBudget("atomic", 60, redis)
     await budget.bump("k")
     assert redis.counts and set(redis.counts) == set(redis.ttls)
+
+
+async def test_a_bump_given_its_window_lands_in_that_window_whatever_the_clock_says(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SOLUSDEV-330 round 2, finding 10: a refund names the window it was charged in, and the
+    bump uses it instead of reading the clock again; the later window's key is never made."""
+    monkeypatch.setattr("solus_api.services.upload_budget.time.time", lambda: 7_200.0)
+    redis = FakeRedis()
+    budget = UploadBudget("bytes", 3600, redis)
+    assert await budget.bump("team-1", 100) == 100
+    monkeypatch.setattr("solus_api.services.upload_budget.time.time", lambda: 10_800.0)
+    assert await budget.bump("team-1", -40, window=2) == 60
+    assert redis.counts == {"solus:upload-budget:bytes:2:team-1": 60}
+    assert await budget.bump("team-1", 5) == 5  # no window given: the clock's, as before
+    assert redis.counts["solus:upload-budget:bytes:3:team-1"] == 5

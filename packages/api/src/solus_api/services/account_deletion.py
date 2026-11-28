@@ -42,6 +42,7 @@ from solus_api.graph.live_publisher import (
     queue_source_removed,
     queue_team_removed,
 )
+from solus_api.livebench.twin.twin_mesh_purge import queue_twin_mesh_purge
 from solus_api.models import (
     AccountConnection,
     Activity,
@@ -60,6 +61,7 @@ from solus_api.models import (
     OAuthState,
     Project,
     Role,
+    SolusEntry,
     Source,
     Subscription,
     SubscriptionStatus,
@@ -197,6 +199,7 @@ async def delete_projects_cascade(
     credentials. Explicit, not FK-cascade (portable across PG/SQLite)."""
     if not project_ids:
         return
+    await queue_twin_mesh_purge(session, project_ids=project_ids)  # bytes after commit (P8-35)
     rows = (await session.scalars(select(Source).where(Source.project_id.in_(project_ids)))).all()
     sources = [(row.id, row.secret_ref) for row in rows]
     if cache is not None:
@@ -222,6 +225,8 @@ async def delete_projects_cascade(
         await session.execute(delete(OAuthState).where(OAuthState.source_id.in_(source_ids)))
     await session.execute(delete(Sync).where(Sync.project_id.in_(project_ids)))
     await session.execute(delete(GraphEdge).where(GraphEdge.project_id.in_(project_ids)))
+    # A stored hardware config names its entity through a RESTRICT key: entries go first.
+    await session.execute(delete(SolusEntry).where(SolusEntry.project_id.in_(project_ids)))
     await session.execute(delete(GraphEntity).where(GraphEntity.project_id.in_(project_ids)))
     await session.execute(delete(Source).where(Source.project_id.in_(project_ids)))
     await session.execute(delete(Job).where(Job.project_id.in_(project_ids)))

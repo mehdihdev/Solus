@@ -2,6 +2,7 @@
 // one read per project load, refetched on the findings live key, never thrown.
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../../lib/api/client'
 import type { Finding } from '../../lib/api/findings'
 import * as findingsApi from '../../lib/api/findings'
 import { useAuthStore } from '../../store/authStore'
@@ -74,6 +75,34 @@ describe('useFindings', () => {
     vi.mocked(findingsApi.listFindings).mockResolvedValue([finding({})])
     act(() => result.current.refetch())
     await waitFor(() => expect(result.current.bySubject.get('e1')?.severity).toBe('info'))
+  })
+
+  // SOLUSDEV-330 P6-21 (spec 1.14a, decision 37): the server leaves a recording's findings out of
+  // every list, so the Workspace asks nothing new and its grouping drops no row for its evidence.
+  it('reads GET /findings with status and limit only, and groups every row answered', async () => {
+    const actual = await vi.importActual<typeof findingsApi>('../../lib/api/findings')
+    vi.mocked(findingsApi.listFindings).mockImplementation(actual.listFindings)
+    const recorded = finding({
+      id: 'recorded',
+      severity: 'critical',
+      evidence: { recorded: true, session_id: 'r1' }
+    })
+    const requestPage = vi
+      .spyOn(api, 'requestPage')
+      .mockResolvedValue({ data: [finding({ id: 'live' }), recorded], meta: {} })
+    try {
+      const { result } = renderHook(() => useFindings('p1'))
+      await waitFor(() => expect(result.current.bySubject.get('e1')?.count).toBe(2))
+      expect(requestPage).toHaveBeenCalledTimes(1)
+      const [route, query] = String(requestPage.mock.calls[0]?.[0]).split('?')
+      expect(route).toBe('/projects/p1/findings')
+      const params = new URLSearchParams(query)
+      expect([...params.keys()].sort()).toEqual(['limit', 'status'])
+      expect(Object.fromEntries(params)).toEqual({ status: 'open', limit: '500' })
+      expect(result.current.bySubject.get('e1')).toEqual({ severity: 'critical', count: 2 })
+    } finally {
+      requestPage.mockRestore()
+    }
   })
 
   it('never repopulates a stale project after switching', async () => {

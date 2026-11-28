@@ -186,6 +186,24 @@ without it carries neither piece. `front_app` changes the tool set only as §2.2
 (`runtime.with_front_app` rebuilds `drive.step` on the caller's own companion scope so it offers
 `front` for a drivable, window-bound app) and never the mode or the scope.
 
+**The bench block (`kind=bench`, SOLUSDEV-330 P2 — not a numbered layer).** A per-turn fenced data
+block like the front-app block's: built only for a turn whose body says `surface: "bench"` or
+carries a bench notice (docs/api/API-implementation.md §11, "The bench block"), by
+`agent/bench_context.py:bench_context_block(nonce, context)` from `AgentRunContext.bench`. It is
+one nonce-fenced `kind=bench` block
+(`prompt.data_block(nonce, "bench", payload, cap=BENCH_BLOCK_CAP)`, 4000 characters) holding the open findings on the bench's parts, the
+sessions the person can see and the parts on each; names and headlines are data inside the
+fence. It is built to fit (`_bcx_smaller`): it drops parts first, then findings down to the
+first, counting both, then sets the subject names to null from the last named session
+backwards, and last of all drops the first finding (a notice's pinned finding), counted too; so
+the fence holds whole JSON. If only fixed-size fields are left and it still does not fit, the
+block is logged as an error and cut by `data_block`, which cannot happen at the real cap. It goes
+in the live turn after the front-app block and before the message (`AgentRunner._opening_turns`): never in `system`, never in the cached prefix, and
+outside the fixed prompt measure. It is not a counted layer: `LAYER_ORDER` and the
+`context_used` manifest are unchanged, and it reports no section or token count. It adds no
+word to the system prompt and no tool, and `surface` changes neither the mode, the action mode,
+`force_confirmation` nor the tool set.
+
 ## 3. Token budgets, as set in code
 
 The **total** follows the routing tier (SOLUSDEV-321). `models.yaml` `context_budget:` sets it —

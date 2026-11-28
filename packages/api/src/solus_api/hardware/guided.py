@@ -37,6 +37,8 @@ GONE_WORDS = "The adapter went away. Nothing more was written."
 MISMATCH_WORDS = "That is not the current step, so the guided steps ended. Nothing was written."
 UNKNOWN_FAILURE_WORDS = "The motors did not answer, so the guided steps ended."
 WRITE_UNKNOWN_WORDS = "The write did not confirm in time and may have landed. It was not retried."
+WROTE_THEN_ENDED_WORDS = "The step's write confirmed, then the guided steps ended."
+_PRESS_BACKSTOP = timedelta(seconds=HARD_CAP_S + STEP_DEADLINE_S)  # a hung press ends after this
 
 
 def routine_moving(device_ref: str) -> bool:
@@ -59,10 +61,11 @@ class StartRefused(Exception):  # noqa: N818
 
 
 class StepEnded(Exception):  # noqa: N818 - raised after the operation already ended
-    def __init__(self, reason: str, words: str) -> None:
+    def __init__(self, reason: str, words: str, *, wrote: bool = False) -> None:
         super().__init__(words)
         self.reason = reason
         self.words = words
+        self.wrote = wrote  # the step's write confirmed before the operation ended
 
 
 @dataclass(frozen=True)
@@ -258,7 +261,9 @@ class GuidedRegistry:
                 self._alive(op)
             if spec.write is not None:
                 await self._write(op, spec.write, sole)
-                self._alive(op)
+                if op.ended is not None:  # ended while the write was in flight: it confirmed
+                    said = f"{WROTE_THEN_ENDED_WORDS} {op.detail or ''}".rstrip()
+                    raise StepEnded(op.ended, said, wrote=True)
                 op.wrote_steps += 1
             return await self._next(op)
 
@@ -294,8 +299,10 @@ class GuidedRegistry:
             raise OperationOver
 
     async def _finish(self, op: GuidedOperation, reason: str, words: str) -> NoReturn:
+        other = op.ended is not None  # ended by someone else first: this press's words lead
         await self.end(op.id, reason, words, pressed=True)
-        raise StepEnded(reason, op.detail or words)
+        said = f"{words} {op.detail or ''}".rstrip() if other else op.detail or words
+        raise StepEnded(reason, said)
 
     async def _call(self, op: GuidedOperation, fn: Callable[..., Any], *args: Any) -> Any:
         try:
@@ -313,6 +320,10 @@ class GuidedRegistry:
             await asyncio.wait_for(asyncio.shield(task), STEP_DEADLINE_S)
         except TimeoutError:
             await self._finish(op, "uncertain", WRITE_UNKNOWN_WORDS)
+        except asyncio.CancelledError:  # the press was cancelled mid-write: it may have landed
+            ending = asyncio.shield(self.end(op.id, "uncertain", WRITE_UNKNOWN_WORDS))
+            await asyncio.wait([ending], timeout=STEP_DEADLINE_S)  # bounded; never raises
+            raise
         except Exception as exc:
             reason, words = _end_reason(exc)
             await self._finish(op, reason, words)
@@ -365,6 +376,8 @@ class GuidedRegistry:
             log.warning(
                 "guided poll lost the adapter", extra={"operation_id": op.id}, exc_info=True
             )
+            if op.lock.locked():  # a press is in flight: it reports the end, with its own words
+                return
             await self.end(op.id, "mismatch", GONE_WORDS)
             return
         new = {"line": res["line"], "ok": res["ok"], "done": res["done"], "total": res["total"]}
@@ -381,6 +394,8 @@ class GuidedRegistry:
     async def sweep(self) -> None:
         now = self._clock()
         for op in list(self._ops.values()):
+            if op.lock.locked() and now < op.approved_at + _PRESS_BACKSTOP:
+                continue  # a press is in flight: it reports its own end, as `poll_once` leaves it
             row = op.row
             late = row is not None and row[0] == op.current and now >= row[2]
             if late or now >= op.approved_at + timedelta(seconds=HARD_CAP_S):

@@ -22,6 +22,7 @@ from solus_api.contracts.action_gate import (
     CARD_KINDS,
     CONFIRMATION_TTL_MINUTES,
     OPEN_CARDS_ROUTE,
+    BenchNotice,
     Card,
     ConfirmationDecisionRequest,
     ConfirmationOutcomeEnvelope,
@@ -227,3 +228,27 @@ def test_a_notice_and_an_answer_are_strict() -> None:
             QuestionAnswer.model_validate(bad)
     with pytest.raises(ValidationError):
         DeviceNotice.model_validate({"kind": "device", "device_ref": "usb:x", "text": "plugged"})
+
+
+def test_the_bench_notice_fixture_validates_and_is_strict() -> None:
+    notice = BenchNotice.model_validate(load("bench-notice"))
+    assert (notice.kind, notice.event) == ("bench", "added")
+    good = {"kind": "bench", "event": "finding", "ref": str(notice.ref)}
+    assert BenchNotice.model_validate(good).event == "finding"
+    for bad in (
+        {**good, "event": "removed"},
+        {**good, "ref": "not-a-uuid"},
+        {**good, "text": "look at this"},
+        {**good, "kind": "device"},
+    ):
+        with pytest.raises(ValidationError):
+            BenchNotice.model_validate(bad)
+
+
+def test_a_scene_pick_names_only_a_stored_simulation_model() -> None:
+    """SOLUSDEV-330 P9 (decision 40): the graph kinds a `MessageCreate.scene` may name are part of
+    the contract. The TypeScript twin (`action-gate.test.ts`) pins the same tuple."""
+    from solus_api.contracts import action_gate
+
+    assert action_gate.SCENE_NODE_KINDS == ("simulation_model",)
+    assert "SCENE_NODE_KINDS" in action_gate.__all__

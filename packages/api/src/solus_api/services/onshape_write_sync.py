@@ -25,6 +25,7 @@ from solus_api.services.onshape_webhooks import (
     claim_schedule,
     dirty,
     hint_state,
+    owe_reconcile,
     release_write_hold,
     save_state,
     state_for,
@@ -90,7 +91,7 @@ async def hold_onshape_write_sync(
                     await store.delete(
                         IntegrationCache.signal_key("onshape", ref, args["document_id"])
                     )
-            save_state(source, hint_state(held))
+            save_state(source, owe_reconcile(hint_state(held)))
             await db.commit()
             return source.id
     except ConnectorError:
@@ -205,7 +206,7 @@ async def schedule_onshape_write_sync(
                 for ref in refs:
                     await store.delete(IntegrationCache.signal_key("onshape", ref, document_id))
             await db.refresh(source, with_for_update=True)
-            state, should_enqueue = claim_schedule(hint_state(state_for(source)))
+            state, should_enqueue = claim_schedule(owe_reconcile(hint_state(state_for(source))))
             save_state(source, state)
             await db.commit()
             if not should_enqueue:

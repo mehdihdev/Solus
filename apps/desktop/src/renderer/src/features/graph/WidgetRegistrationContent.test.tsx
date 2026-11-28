@@ -58,6 +58,39 @@ it('opens the persisted Live Bench through its existing callback', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Open Live Bench' }))
   expect(open).toHaveBeenCalledOnce()
 })
+it('offers Open widgets under Open Live Bench only when the widgets view can open (SOLUSDEV-330)', () => {
+  const bench: Entity = { ...widget, type: 'solus:live_bench', name: 'Live Bench' }
+  const openWidgets = vi.fn()
+  const view = render(
+    <WidgetRegistrationContent
+      entity={bench}
+      projectId="p1"
+      mode="Expert"
+      onOpenBench={vi.fn()}
+      onOpenWidgets={openWidgets}
+    />
+  )
+  const names = screen.getAllByRole('button').map((b) => b.textContent)
+  expect(names).toEqual(['Open Live Bench', 'Open widgets'])
+  fireEvent.click(screen.getByRole('button', { name: 'Open widgets' }))
+  expect(openWidgets).toHaveBeenCalledOnce()
+  view.rerender(
+    <WidgetRegistrationContent entity={bench} projectId="p1" mode="Expert" onOpenBench={vi.fn()} />
+  )
+  expect(screen.queryByRole('button', { name: 'Open widgets' })).toBeNull()
+})
+it('never offers Open widgets on an installed widget card', () => {
+  render(
+    <WidgetRegistrationContent
+      entity={widget}
+      projectId="p1"
+      mode="Guide"
+      onOpenWidget={vi.fn()}
+      onOpenWidgets={vi.fn()}
+    />
+  )
+  expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Open Parts list'])
+})
 it('refuses foreign and connector-authored lookalikes', () => {
   const view = render(
     <WidgetRegistrationContent

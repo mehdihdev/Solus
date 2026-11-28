@@ -1,0 +1,379 @@
+/* The bench header (live-bench.md §3, §4, §10, §13): 44 px inside the bench column, a bottom
+   hairline, padding 0 16. Tokens only. The header is the positioned parent of the picker list and
+   the findings list; the add menu is the screen's and anchors on the column. */
+.bench-header {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--bd);
+  color: var(--tx);
+  font: 12px/1.4 var(--font-ui);
+}
+.bench-header__left,
+.bench-header__right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.bench-header__left {
+  flex: 1;
+}
+.bench-header__right {
+  flex: none;
+}
+/* One line, cut with an ellipsis; the full text is the line's title. */
+.bench-header__message {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--mut);
+}
+.bench-header__message-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bench-header__message-text[data-tone='error'] {
+  color: var(--err);
+}
+/* What a screen reader is told of a line that counts (the stale list): heard, never seen. */
+.bench-header__spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* The Stop of a running routine (hardware-onboarding.md, "The Live Bench Stop"): last in the
+   header. The line said when a Stop did not reach Solus is drawn under the header, like the
+   header's lists, so it never moves the grid. */
+.bench-header__routine-stop {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.bench-header__routine-stop:empty {
+  display: none;
+}
+.bench-header__routine-stop [role='alert']:not(:empty) {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 32;
+  padding: 6px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--sur);
+  color: var(--err);
+  white-space: nowrap;
+}
+/* `+ Add`: the ghost small button (components/ui/Button), native so the add menu can anchor on it. */
+.bench-header__add {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border: 1px solid var(--bd);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--tx);
+  font: 500 12px/1 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.bench-header__run {
+  color: var(--mut);
+}
+/* A converted recording's status chip (P6): `File · <name>` in the software tone. */
+.bench-header__file {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--sw);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bench-header__link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--acc);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* ---- the picker -------------------------------------------------------- */
+.bench-picker {
+  position: relative;
+  min-width: 0;
+}
+.bench-picker__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 280px;
+  padding: 4px 6px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: none;
+  color: var(--tx);
+  font: 600 12px/1.4 var(--font-ui);
+  cursor: pointer;
+}
+.bench-picker__trigger:hover,
+.bench-picker__trigger[aria-expanded='true'] {
+  background: var(--sur2);
+}
+.bench-picker__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bench-picker__list,
+.bench-findings-chip__list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 32;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 360px;
+  max-height: 480px;
+  padding: 8px;
+  overflow-y: auto;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--sur);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--bg) 90%, transparent);
+  animation: popover-in 160ms ease-out;
+}
+.bench-picker__rows,
+.bench-picker__parts,
+.bench-findings-chip__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bench-picker__parts {
+  margin: 2px 0 2px 14px;
+  padding-left: 8px;
+  border-left: 1px solid var(--bd);
+}
+.bench-picker__line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+.bench-picker__name,
+.bench-picker__word,
+.bench-picker__off {
+  padding: 2px 4px;
+  border: none;
+  border-radius: 3px;
+  background: none;
+  color: var(--tx);
+  font: inherit;
+  text-align: left;
+}
+.bench-picker__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+button.bench-picker__name,
+button.bench-picker__word,
+.bench-picker__off {
+  cursor: pointer;
+}
+button.bench-picker__name:hover,
+button.bench-picker__word:hover,
+.bench-picker__off:hover {
+  background: var(--sur2);
+}
+.bench-picker__word {
+  color: var(--mut);
+  white-space: nowrap;
+}
+.bench-picker__off {
+  color: var(--mut);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.bench-picker__note {
+  margin: 0 0 4px 20px;
+  color: var(--mut);
+  font-size: 11.5px;
+}
+/* The status ring: filled for a live part, hollow for one that is not. */
+.bench-picker__ring {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--mut);
+  border-radius: 50%;
+}
+.bench-picker__ring[data-status='connected'],
+.bench-picker__ring[data-status='streaming'] {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+.bench-picker__ring[data-status='identifying'] {
+  border-color: var(--acc);
+  background: var(--acc);
+}
+.bench-picker__ring[data-status='not_connected'] {
+  border-color: var(--err);
+}
+
+/* ---- the status chip --------------------------------------------------- */
+.bench-status-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--mut);
+  white-space: nowrap;
+}
+.bench-status-chip[data-tone='ok'] {
+  color: var(--ok);
+}
+.bench-status-chip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.bench-status-chip__dot[data-live] {
+  animation: sol-pulse 2.4s ease-in-out infinite;
+}
+
+/* ---- the findings chip ------------------------------------------------- */
+.bench-findings-chip {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+/* A failed findings read, in the chip's place; a cited finding that is read, or cannot be. */
+.bench-findings-chip__failed,
+.bench-findings-chip__note[data-tone='error'] {
+  color: var(--err);
+}
+.bench-findings-chip__failed {
+  white-space: nowrap;
+}
+.bench-findings-chip__note {
+  margin: 0;
+  color: var(--mut);
+}
+.bench-findings-chip__button {
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--err) 8%, transparent);
+  color: var(--err);
+  font: 600 11.5px/1.4 var(--font-ui);
+  cursor: pointer;
+}
+.bench-findings-chip__button[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--err) 35%, transparent);
+}
+.bench-findings-chip__list {
+  width: 420px;
+}
+.bench-findings-chip__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.bench-findings-chip__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.bench-findings-chip__row > :last-child {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---- Record ------------------------------------------------------------ */
+.bench-record {
+  position: relative;
+}
+.bench-record__button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--bd);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--tx);
+  font: 500 12px/1.4 var(--font-ui);
+  cursor: pointer;
+}
+.bench-record__button[aria-disabled='true'] {
+  color: var(--mut);
+  cursor: default;
+}
+.bench-record__button[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--err) 35%, transparent);
+  color: var(--err);
+  font-family: var(--font-mono);
+}
+.bench-record__dot {
+  color: var(--err);
+}
+.bench-record__button[aria-pressed='true'] .bench-record__dot {
+  animation: sol-pulse 2.4s ease-in-out infinite;
+}
+/* The helper line, shown on hover and focus; always in the tree so it can describe the button. */
+.bench-record__why {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 32;
+  width: max-content;
+  max-width: 260px;
+  padding: 6px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--sur);
+  color: var(--mut);
+  font-size: 11.5px;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.bench-record:hover .bench-record__why,
+.bench-record:focus-within .bench-record__why {
+  visibility: visible;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bench-picker__list,
+  .bench-findings-chip__list {
+    animation: none;
+  }
+  .bench-status-chip__dot[data-live],
+  .bench-record__button[aria-pressed='true'] .bench-record__dot {
+    animation: none;
+  }
+}

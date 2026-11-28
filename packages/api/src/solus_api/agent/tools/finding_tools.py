@@ -9,8 +9,9 @@ an evidence too large for the result still shows the keys that fit. `get_run` re
 summary of one bench run through `runs.store.record`, the project-scoped loader the run routes
 use; a run's packets, an artifact of up to 8 MiB, are not rendered. `get_envelope` tells one
 quantity of one part through `part_envelopes`: its nominal, warn and limit and where each came
-from, or that nothing states any. It reads the database alone, so a baseline run's learned bounds
-(its packets are an artifact, and no store is bound here) are not among them. An id the project
+from, or that nothing states any. It reads the database alone: a band measured in a baseline
+session (the part's `attrs.measured`) is among them, but the older learned bounds of a baseline
+run's packets (an artifact, and no store is bound here) are not. An id the project
 does not hold — absent, deleted, another kind, or another project's — is the same `not_found`, so
 neither is an existence oracle. The project is bound at registration by Solus code; no argument
 names it.
@@ -29,6 +30,7 @@ from solus_api.core.errors import APIError
 from solus_api.graph.findings import load_finding, serialize_finding, subject_rows
 from solus_api.livebench.findings.envelopes import QUANTITIES, envelope_line, part_envelopes
 from solus_api.livebench.runs import store as run_store
+from solus_api.livebench.runs.run_visibility import visible_summary
 from solus_api.orchestration.gateway import default_orchestration_config
 
 if TYPE_CHECKING:
@@ -81,8 +83,11 @@ async def get_run_handler(
     async with sessions() as session:
         # ponytail: the summary only. The packets (`run_store.load`, an artifact of up to 8 MiB
         # read through the artifact store) cannot fit the cap; add a digest of them when a
-        # question needs one.
-        summary = run_store.summary(await run_store.record(session, project_id, run_id))
+        # question needs one. Read as the routes read one run's summary: a part hidden from
+        # the member is not in `subject.part_ids` (bench-runs.md, "Per viewer").
+        summary = await visible_summary(
+            session, await run_store.record(session, project_id, run_id)
+        )
     return [summary.model_dump(mode="json")]
 
 
@@ -158,8 +163,8 @@ def register_finding_tools(
             "Read the operating envelope of ONE quantity of a part in this project by id: its "
             "nominal, warn and limit bounds in one unit and where each came from (the part's "
             "config limits, its library definition, a scene joint, a simulation's expected "
-            "value), or that nothing states any. A baseline run's learned bounds are not read "
-            "here.",
+            "value, a band measured in a baseline session), or that nothing states any. The "
+            "older learned bounds of a baseline run's packets are not read here.",
             _ENVELOPE_PARAMS,
             partial(get_envelope_handler, sessions=sessions, project_id=project_id),
         )

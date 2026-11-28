@@ -34,16 +34,21 @@ from solus_api.connectors.registry import ConnectorContext, ConnectorRegistry
 from solus_api.connectors.secrets import InMemorySecretStore
 from solus_api.connectors.webhook_token import WEBHOOK_TOKEN_KEY, mint_webhook_token
 from solus_api.models import (
+    AccountConnection,
+    ConnectionStatus,
     Project,
     Source,
     SourceStatus,
+    SourceSyncUnit,
     SourceType,
     SyncTrigger,
     Team,
+    User,
     utcnow,
 )
 from solus_api.services import onshape_webhooks as hooks
 from solus_api.services.connections import account_ref_for
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 PUBLIC = "https://api.solus.example"
@@ -66,7 +71,9 @@ async def _seed(
     documents: list[str] | None = None,
     register: bool = False,
     account: str | None = None,
+    automatic: bool = False,
 ) -> tuple[Source, InMemorySecretStore, str]:
+    """`automatic`: a change notice syncs the source (P8's default for it is `tell_me`)."""
     token, digest = mint_webhook_token()
     secrets = InMemorySecretStore()
     async with maker() as db:
@@ -92,10 +99,38 @@ async def _seed(
         if state is not None:
             hooks.save_state(source, state)
         db.add(source)
+        if automatic:
+            await _automatic(db, source)
         await db.commit()
         await db.refresh(source)
     await secrets.put(source.secret_ref or "", "tok")
     return source, secrets, token
+
+
+async def _automatic(db: AsyncSession, source: Source) -> None:
+    """The whole source `automatic`, set by the owner of the account connection it is bound to."""
+    owner = User(supabase_user_id=f"sb-{uuid.uuid4()}", email=f"{uuid.uuid4()}@x.test")
+    db.add(owner)
+    await db.flush()
+    connection = AccountConnection(
+        user_id=owner.id, provider=SourceType.ONSHAPE, status=ConnectionStatus.CONNECTED
+    )
+    db.add(connection)
+    await db.flush()
+    source.connection_id = connection.id
+    db.add(SourceSyncUnit(project_id=source.project_id, team_id=source.team_id,
+                          source_id=source.id, unit_key="", policy="automatic",
+                          updated_by=owner.id))  # fmt: skip
+
+
+async def _marks(maker: Any, source: Source) -> list[str]:
+    async with maker() as db:
+        rows = await db.scalars(
+            select(SourceSyncUnit.unit_key).where(
+                SourceSyncUnit.source_id == source.id, SourceSyncUnit.changed_at.is_not(None)
+            )
+        )
+        return list(rows)
 
 
 def _healthy(**extra: Any) -> dict[str, Any]:
@@ -537,7 +572,8 @@ async def test_the_queued_sweep_job_does_not_probe_again(
 
 
 async def test_a_failing_dirty_source_backs_off_exponentially(maker: Any) -> None:
-    source, _, _ = await _seed(maker, state=hooks.hint_state({}, event_id="x"))
+    dirty = hooks.hint_state({}, event_id="x")
+    source, _, _ = await _seed(maker, state=dirty, automatic=True)  # P8: a notice syncs it
     pool = AsyncMock()
 
     async def recover() -> int:
@@ -574,10 +610,19 @@ async def test_a_failing_dirty_source_backs_off_exponentially(maker: Any) -> Non
     assert pool.enqueue_job.await_count == 8
 
 
-async def test_recovery_enqueues_the_quiet_job_labelled_recovery(maker: Any) -> None:
-    source, _, _ = await _seed(maker, state=hooks.hint_state({}, event_id="x"))
+@pytest.mark.parametrize("automatic", [True, False], ids=["automatic", "default"])
+async def test_recovery_enqueues_the_quiet_job_labelled_recovery(
+    maker: Any, automatic: bool
+) -> None:
+    """`default` (P8: `tell_me`): the source is marked and nothing is queued."""
+    dirty = hooks.hint_state({}, event_id="x")
+    source, _, _ = await _seed(maker, state=dirty, automatic=automatic)
     pool = AsyncMock()
     await worker.recover_onshape_hints({"sessionmaker": maker, "redis": pool})
+    if not automatic:
+        pool.enqueue_job.assert_not_awaited()
+        assert await _marks(maker, source) == [""]
+        return
     pool.enqueue_job.assert_awaited_once_with(
         "sync_source",
         str(source.id),
@@ -800,8 +845,12 @@ async def test_an_unknown_label_is_refused(maker: Any, monkeypatch: pytest.Monke
 # ------------------------------------------------------- the sweep's own hint
 
 
-async def test_a_sweep_detected_change_is_enqueued_as_a_deferred_quiet_job(maker: Any) -> None:
-    source, _, _ = await _seed(maker)
+@pytest.mark.parametrize("automatic", [True, False], ids=["automatic", "default"])
+async def test_a_sweep_detected_change_is_enqueued_as_a_deferred_quiet_job(
+    maker: Any, automatic: bool
+) -> None:
+    """`default` (P8: `tell_me`): the source is marked and nothing is queued."""
+    source, _, _ = await _seed(maker, automatic=automatic)
     pool = AsyncMock()
     settings = type("S", (), {"onshape_quiet_period_seconds": 90})()
 
@@ -809,6 +858,10 @@ async def test_a_sweep_detected_change_is_enqueued_as_a_deferred_quiet_job(maker
         {"sessionmaker": maker, "redis": pool, "settings": settings}, source.id
     )
 
+    if not automatic:
+        pool.enqueue_job.assert_not_awaited()
+        assert await _marks(maker, source) == [""]
+        return
     pool.enqueue_job.assert_awaited_once_with(
         "sync_source",
         str(source.id),

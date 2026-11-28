@@ -575,3 +575,42 @@ def test_ngspice_bin_is_unset_until_named_and_an_empty_value_is_unset(
     absent = tmp_path / "no-such-binary"
     monkeypatch.setenv("SOLUS_NGSPICE_BIN", str(absent))
     assert settings().ngspice_bin == absent
+
+
+@pytest.mark.parametrize(
+    ("value", "opted"), [(None, False), ("1", True), ("true", True), ("0", False)]
+)
+def test_the_converter_runs_without_landlock_only_when_the_operator_says_so(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, opted: bool
+) -> None:
+    """SOLUSDEV-330 C2 (the owner, 2026-11-23): off by default; `SOLUS_CONVERTER_WITHOUT_LANDLOCK`
+    turns it on. The converter's parent reads the same name, parsed the same way."""
+    from solus_api.livebench.recordings import convert_cage, converter
+
+    monkeypatch.delenv("SOLUS_CONVERTER_WITHOUT_LANDLOCK", raising=False)
+    if value is not None:
+        monkeypatch.setenv("SOLUS_CONVERTER_WITHOUT_LANDLOCK", value)
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None, supabase_jwt_secret="dummy", database_url="sqlite+aiosqlite://"
+    )
+    assert settings.converter_without_landlock is opted
+    assert convert_cage.CAGE_WITHOUT_LANDLOCK == "SOLUS_CONVERTER_WITHOUT_LANDLOCK"
+    converter._cv_opted_in.cache_clear()
+    try:
+        assert converter._cv_opted_in() is opted
+    finally:
+        converter._cv_opted_in.cache_clear()
+
+
+@pytest.mark.parametrize(("value", "on"), [(None, False), ("1", True), ("0", False)])
+def test_writes_through_a_robot_computer_are_off_unless_the_operator_turns_them_on(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, on: bool
+) -> None:
+    """SOLUSDEV-330 P12 (Q3): a second switch on top of `hardware_bus_writes`, off by default."""
+    monkeypatch.delenv("SOLUS_HARDWARE_REMOTE_BUS_WRITES", raising=False)
+    if value is not None:
+        monkeypatch.setenv("SOLUS_HARDWARE_REMOTE_BUS_WRITES", value)
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None, supabase_jwt_secret="dummy", database_url="sqlite+aiosqlite://"
+    )
+    assert settings.hardware_remote_bus_writes is on

@@ -4,7 +4,9 @@
 `calibrated_config` is the part's next EntityHardwareConfig: `component.calibration` as
 `{mode, values: {homing_offset, range_min, range_max, drive_mode: 0}, source, owner: "solus"}` with
 ONE provenance record `{by: user, source}` at that path (every record under it is dropped), the rest
-of the document untouched (docs/schemas/hardware-config.md, "Calibration and cameras").
+of the document untouched (docs/schemas/hardware-config.md, "Calibration and cameras"). The one
+exception (SOLUSDEV-330, approved 2026-11-23): the Live Bench twin's two display keys in the same
+`values` map, `twin_zero` and `twin_direction`, and their two records are carried over unchanged.
 """
 
 from __future__ import annotations
@@ -28,6 +30,9 @@ _RULE_OF: Final = (
     ("range_min", "min_limit"),
     ("range_max", "max_limit"),
 )
+#: The twin's display keys (hardware-config.md, "Joint zero"): the person's own, never written to a
+#: motor, so a new calibration keeps them.
+KEPT_VALUE_KEYS: Final = ("twin_zero", "twin_direction")
 
 
 def motor_ids(ids: Any) -> str:
@@ -68,12 +73,16 @@ def calibrated_config(
     """`current` (or an empty config of `entity_id`) with the joint's verified values saved."""
     config = current or EntityHardwareConfig(entity_id=entity_id)
     mode = CalibrationMode(joint["mode"]) if joint["mode"] else None
-    values = {key: joint[key] for key in VALUE_KEYS[:3]} | {"drive_mode": 0}
+    held = config.component.calibration if config.component else None
+    kept = {key: held.values[key] for key in KEPT_VALUE_KEYS if held and key in held.values}
+    values = {key: joint[key] for key in VALUE_KEYS[:3]} | {"drive_mode": 0} | kept
     calibration = PartCalibration(mode=mode, values=values, source=source, owner="solus")
+    kept_paths = {f"{CALIBRATION_PATH}.values.{key}" for key in kept}
     records = {
         path: record
         for path, record in config.provenance.items()
-        if path != CALIBRATION_PATH and not path.startswith(f"{CALIBRATION_PATH}.")
+        if path in kept_paths
+        or (path != CALIBRATION_PATH and not path.startswith(f"{CALIBRATION_PATH}."))
     }
     records[CALIBRATION_PATH] = ProvenanceRecord(by=FieldProvenance.USER, source=source)
     if config.component is None:

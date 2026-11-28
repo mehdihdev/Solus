@@ -12,8 +12,9 @@ from typing import Literal
 #: Why a model call ran (SOLUSDEV-321). Every `complete()` / `stream()` caller
 #: names one; it rides the `model call start` log line and the credit-ledger
 #: attrs so spend is countable per purpose. `web` tags Brave searches, which are
-#: debited like tool calls rather than routed to a model.
-Purpose = Literal["answer", "narration", "planner", "vision", "motif", "extract", "web"]
+#: debited like tool calls rather than routed to a model; `look` tags a Live Bench look at a
+#: camera's stills (SOLUSDEV-330 P7).
+Purpose = Literal["answer", "narration", "planner", "vision", "motif", "extract", "web", "look"]
 
 
 class Complexity(enum.StrEnum):

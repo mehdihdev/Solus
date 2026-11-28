@@ -9,7 +9,8 @@ reads are impossible by construction (and proven by `test_bench_router.py`).
 Trust boundary (§7): each packet decodes through the ratified LB-06 `from_wire`
 (single error type); a hostile packet increments `rejected` and drops itself, never
 the batch, never the route. Unresolved devices drop and count (`unresolved`) — the
-LNK-06 rule that a stray device must not error a stream.
+LNK-06 rule that a stray device must not error a stream. A packet or event on a part the
+sender may not see is refused and counted as unresolved, nothing of it kept (P7-25, 6.D6).
 
 Streaming note: this is deliberately a poll/push REST surface. The WS/SSE upgrade
 is scheduled by the API plan's later-phases line, and `sol-interface.md` §4
@@ -19,42 +20,38 @@ contract change.
 
 import asyncio
 import json
-import logging
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Iterable
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from solus_api.agent.interfaces import TelemetryWindow
 from solus_api.core.errors import APIError
 from solus_api.core.responses import envelope
-from solus_api.deps import ProjectCtx, SessionDep, require_role
+from solus_api.deps import ProjectContext, ProjectCtx, SessionDep, require_role
 from solus_api.graph.codec import PacketDecodeError, from_wire
 from solus_api.graph.read_scope import current_scope
 from solus_api.graph.telemetry import TelemetryPlumbing
-from solus_api.hardware.local_runtime import plan_session, prepare_session
-from solus_api.hardware.store import hardware_entity, robot_root
-from solus_api.livebench.replay_provider import confined_file, replay_session
-from solus_api.livebench.sessions import (
-    AmbiguousDeviceError,
-    BenchSessionOut,
-    DeviceBusyError,
-    DeviceNotFoundError,
-    SessionManager,
-    SessionNotFoundError,
-    SessionStillStartingError,
-    TooManySessionsError,
+from solus_api.livebench.bench_session_service import (
+    RUNNER_ABSENT,
+    close_bench_session,
+    open_bench_session,
+    visible_session,
+    visible_sessions,
 )
+from solus_api.livebench.bench_subject_types import (
+    BenchActor,
+    LocalMediaRealConfig,
+    PartsRealConfig,
+    StartedVia,
+)
+from solus_api.livebench.bench_subjects import bench_deps_of, raw_devices_of_others
+from solus_api.livebench.sessions import SessionManager
 from solus_api.models import GraphEntity, Role
-from solus_api.services.events import emit_event
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/bench")
 
@@ -172,10 +169,12 @@ def get_event_ring(request: Request) -> BenchEventRing:
 
 @router.post("/telemetry")
 async def ingest_telemetry(
-    ctx: ProjectCtx, body: TelemetryBatchIn, request: Request
+    ctx: ProjectCtx, session: SessionDep, body: TelemetryBatchIn, request: Request
 ) -> dict[str, Any]:
     _reject_if_body_exceeds_cap(request)
     require_role(ctx, Role.MEMBER)
+    # 6.D6: what the sender may not see is answered as an unknown device
+    hidden = await current_scope(ctx.project.id).hidden_ids(session)
     plumbing = get_plumbing(request)
     ring = get_event_ring(request)
 
@@ -198,7 +197,7 @@ async def ingest_telemetry(
 
     accepted = unresolved = 0
     for packet in decoded:
-        result = await plumbing.ingest(ctx.project.id, packet)
+        result = await plumbing.ingest(ctx.project.id, packet, refuse=hidden)
         if result.entity_id is None:
             unresolved += 1
         else:
@@ -208,8 +207,20 @@ async def ingest_telemetry(
         for device in {event.device_id for event in body.events}
     }
     for event in body.events:
+        if owners[event.device_id] in hidden:
+            continue
         ring.append(ctx.project.id, event, owner=owners[event.device_id])
     return envelope({"accepted": accepted, "unresolved": unresolved, "rejected": rejected})
+
+
+async def _others_raw(request: Request, ctx: ProjectContext, device_ids: Iterable[str]) -> set[str]:
+    """SOLUSDEV-330 P1 (docs/api/bench-sessions.md §6): the devices among `device_ids` that
+    another member's real session streams and that still resolve to nothing. Such a device is
+    its session owner's alone; once it resolves, the entity's own visibility applies."""
+    hidden = raw_devices_of_others(get_session_manager(request), ctx.project.id, ctx.user.id)
+    plumbing = get_plumbing(request)
+    theirs = [device for device in dict.fromkeys(device_ids) if device in hidden]
+    return {device for device in theirs if await plumbing.resolve(ctx.project.id, device) is None}
 
 
 @router.get("/telemetry-devices")
@@ -219,7 +230,8 @@ async def observed_telemetry_devices(
     # SOLUSDEV-326: a device on hardware another member keeps out of the graph is left out.
     hidden = await current_scope(ctx.project.id).hidden_ids(session)
     devices = get_plumbing(request).observed_device_ids(ctx.project.id, exclude=hidden)
-    return envelope({"device_ids": devices})
+    raw = await _others_raw(request, ctx, devices)
+    return envelope({"device_ids": [device for device in devices if device not in raw]})
 
 
 @router.get("/recent/{entity_id}")
@@ -267,6 +279,8 @@ async def recent_events(
     limit: Annotated[int, Query(ge=1, le=MAX_EVENTS_KEPT)] = 100,
 ) -> dict[str, Any]:
     events = get_event_ring(request).owned(ctx.project.id, limit)
+    raw = await _others_raw(request, ctx, (event["device_id"] for _, event in events))
+    events = [(owner, event) for owner, event in events if event["device_id"] not in raw]
     hidden = await current_scope(ctx.project.id).hidden_ids(session)
     if hidden:  # SOLUSDEV-326: an event on hardware another member keeps out of the graph,
         # attributed when it was recorded (a sim alias included) or by its device now.
@@ -295,7 +309,6 @@ MAX_TOPICS = 32
 MAX_TOPIC_LEN = 256
 MAX_SESSION_SECONDS = 3600.0
 MAX_WINDOW_SECONDS = 60.0
-_RUNNER_ABSENT = "livebench is not installed on this server"
 _SIM_PROVIDERS = {"mujoco", "gazebo", "mcap-replay"}
 _GAZEBO_NAME = r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"  # never option-shaped, never text-format syntax
 
@@ -429,9 +442,13 @@ class BenchSessionIn(BaseModel):
         | SerialRealConfig
         | RobotRealConfig
         | HardwareRealConfig
-        | ReplayRealConfig,
+        | ReplayRealConfig
+        | PartsRealConfig
+        | LocalMediaRealConfig,
         Field(discriminator="provider"),
     ]
+    #: the caller's consent that the open may restart a running board (bench-sessions.md §5)
+    allow_restart: bool = False
 
     @model_validator(mode="after")
     def _mode_matches_provider(self) -> "BenchSessionIn":
@@ -472,7 +489,7 @@ def _device_wire(device: Any) -> dict[str, Any]:
 
 
 def _unavailable_sources() -> dict[str, Any]:
-    reason = _RUNNER_ABSENT
+    reason = RUNNER_ABSENT
     return {
         "runner": {"available": False, "reason": reason},
         "simulators": [
@@ -511,182 +528,41 @@ async def bench_sources(ctx: ProjectCtx, request: Request) -> dict[str, Any]:
     )
 
 
-def _validated_mcap_path(settings: Any, raw: str) -> Path:
-    root = settings.bench_data_root
-    if not root:
-        raise APIError(
-            503,
-            "source_unavailable",
-            "MCAP replay is not configured on this server (bench_data_root unset)",
-        )
-    return confined_file(root, raw, field="mcap_path", root_name="bench data root", suffix=".mcap")
+def _bench_actor(ctx: ProjectContext, via: StartedVia) -> BenchActor:
+    """Who a session route acts for, and through what."""
+    return BenchActor(project_id=ctx.project.id, team_id=ctx.team.id, user=ctx.user, via=via)
 
 
-def _session_opener(
-    local: Any, settings: Any, project_id: uuid.UUID, body: BenchSessionIn, user_id: uuid.UUID
-) -> tuple[Callable[[], Awaitable[Any]], str, dict[str, Any] | None]:
-    """(open_conn, label, device) for the validated session config; a serial device is claimed
-    for `user_id`, the requesting member (SOLUSDEV-326)."""
-    cfg = body.config
-    if isinstance(cfg, MujocoSimConfig):
-
-        async def open_mujoco() -> Any:
-            return await local.open_mujoco(
-                project_id=project_id,
-                xml=cfg.mjcf_xml,
-                scene_name=cfg.scene_name,
-                sample_hz=cfg.sample_hz,
-                duration_seconds=cfg.duration_seconds,
-            )
-
-        return open_mujoco, f"MuJoCo {cfg.scene_name}", None
-    if isinstance(cfg, GazeboSimConfig):
-        gazebo_cfg = cfg
-
-        async def open_gazebo() -> Any:
-            return await local.open_gazebo(
-                list(gazebo_cfg.topics),
-                project_id=project_id,
-                family=gazebo_cfg.family,
-                world=gazebo_cfg.world,
-                model=gazebo_cfg.model,
-            )
-
-        label = (
-            f"Gazebo {gazebo_cfg.world}/{gazebo_cfg.model}"
-            if gazebo_cfg.world
-            else f"Gazebo ({len(gazebo_cfg.topics)} topic(s))"
-        )
-        return open_gazebo, label, None
-    if isinstance(cfg, McapSimConfig):
-        mcap_path = _validated_mcap_path(settings, cfg.mcap_path)
-
-        async def open_mcap() -> Any:
-            return await local.open_mcap(mcap_path, project_id=project_id, topics=cfg.topics)
-
-        return open_mcap, f"MCAP replay {mcap_path.name}", None
-    assert isinstance(cfg, SerialRealConfig)  # the robot provider is opened in start_session
-    serial_cfg = cfg
-
-    async def open_serial() -> Any:
-        try:
-            return await local.open_serial(
-                serial_cfg.serial_number,
-                project_id=project_id,
-                user_id=user_id,
-                baud=serial_cfg.baud,
-                confirmed_device_path=serial_cfg.confirmed_device_path,
-                driver_id=serial_cfg.driver_id,
-                driver_params=serial_cfg.driver_params,
-            )
-        except DeviceBusyError as exc:  # SOLUSDEV-326: busy is never "could not be started"
-            raise APIError(409, "device_busy", str(exc), details=exc.details()) from exc
-
-    # Wire contract with the desktop's session-to-device matching: an explicit
-    # pick rides `device_path`; serial-bound sessions leave it None.
-    device = {
-        "serial_number": serial_cfg.serial_number,
-        "device_path": serial_cfg.confirmed_device_path,
-        "baud": serial_cfg.baud,
-        "driver_id": serial_cfg.driver_id,
-    }
-    return (
-        open_serial,
-        f"Serial {serial_cfg.serial_number or serial_cfg.confirmed_device_path}",
-        device,
-    )
-
-
-async def _robot_opener(
-    local: Any,
-    session: AsyncSession,
-    project_id: uuid.UUID,
-    cfg: RobotRealConfig | HardwareRealConfig,
-    account_id: uuid.UUID,
-) -> tuple[Callable[[], Awaitable[Any]], str, dict[str, Any], uuid.UUID, bool]:
-    """(open_conn, label, device, subject id, evaluate) for a robot or hardware session: the
-    config document is the truth, opened through the one shared opener (SOLUSDEV-326) — the
-    host check, each brain this host reaches, the others reported on the session's device."""
-    subject = (
-        await robot_root(session, project_id, cfg.robot_entity_id)
-        if isinstance(cfg, RobotRealConfig)
-        else await hardware_entity(session, project_id, cfg.entity_id)
-    )
-    plan = await plan_session(local, session, project_id, subject)
-    opener = await prepare_session(local, plan, account_id)
-    return opener.open, opener.label, opener.device, subject.id, opener.evaluate
-
-
-@router.post("/sessions", status_code=201)
+@router.post(
+    "/sessions",
+    status_code=201,
+    responses={
+        200: {"description": "Attached to a session the caller already has; nothing opened"},
+        409: {"description": "Refused: `restart_required` (send `allow_restart`) or a busy source"},
+    },
+)
 async def start_session(
-    ctx: ProjectCtx, session: SessionDep, body: BenchSessionIn, request: Request
+    ctx: ProjectCtx,
+    session: SessionDep,
+    body: BenchSessionIn,
+    request: Request,
+    response: Response,
 ) -> dict[str, Any]:
+    """201 for a new session, 200 when the start attached to one of the caller's own
+    (docs/api/bench-sessions.md §2 and §4). A board that would restart is refused with
+    `409 restart_required` unless the body sends `allow_restart` (§5)."""
     require_role(ctx, Role.MEMBER)
-    local = get_bench_local(request)
-    if local is None:
-        raise APIError(503, "source_unavailable", _RUNNER_ABSENT)
-    settings = request.app.state.settings
-    device: dict[str, Any] | None
-    robot_entity_id: uuid.UUID | None = None
-    evaluate = True
-    if isinstance(body.config, ReplayRealConfig):
-        open_conn, label, device, robot_entity_id = await replay_session(
-            local, session, ctx.project.id, body.config, settings
-        )
-    elif isinstance(body.config, (RobotRealConfig, HardwareRealConfig)):
-        open_conn, label, device, robot_entity_id, evaluate = await _robot_opener(
-            local, session, ctx.project.id, body.config, ctx.user.id
-        )
-    else:
-        open_conn, label, device = _session_opener(
-            local, settings, ctx.project.id, body, ctx.user.id
-        )
-    manager = get_session_manager(request)
-    try:
-        record = await manager.start(
-            ctx.project.id,
-            mode=body.mode,
-            provider=body.config.provider,
-            label=label,
-            open_conn=open_conn,
-            window_seconds=body.config.window_seconds,
-            device=device,
-            robot_entity_id=robot_entity_id,
-            owner_user_id=ctx.user.id,
-            evaluate=evaluate,
-        )
-    except TooManySessionsError as exc:
-        raise APIError(409, "too_many_sessions", str(exc)) from exc
-    except AmbiguousDeviceError as exc:
-        raise APIError(
-            409,
-            "device_ambiguous",
-            "More than one device matches — pick one explicitly",
-            details=[_device_wire(c) for c in exc.candidates],
-        ) from exc
-    except DeviceNotFoundError as exc:
-        raise APIError(404, "device_not_found", str(exc)) from exc
-    except APIError:
-        raise
-    except ValueError as exc:
-        raise APIError(422, "validation_error", str(exc)) from exc
-    except Exception as exc:
-        # Honest degradation (§7): a source that cannot start is unavailable —
-        # log the cause, never crash the route on device/simulator input.
-        logger.exception("bench session start failed: provider=%s", body.config.provider)
-        raise APIError(
-            503, "source_unavailable", f"{body.config.provider} could not be started"
-        ) from exc
-    emit_event(
+    started = await open_bench_session(
+        bench_deps_of(request.app.state),
         session,
-        user=ctx.user,
-        event_type="bench.session_started",
-        team_id=ctx.team.id,
-        project_id=ctx.project.id,
-        payload={"provider": body.config.provider, "mode": body.mode, "session_id": str(record.id)},
+        _bench_actor(ctx, "sim" if body.mode == "sim" else "bench"),
+        body,
+        restart="allow" if body.allow_restart else "refuse",
     )
     await session.commit()
-    return envelope(record.model_dump(mode="json"))
+    if started.attached:
+        response.status_code = 200
+    return envelope(started.record.model_dump(mode="json"))
 
 
 @router.get("/sessions")
@@ -697,30 +573,24 @@ async def list_sessions(
     status: Annotated[Literal["active", "ended"] | None, Query()] = None,
     mode: Annotated[Literal["sim", "real"] | None, Query()] = None,
 ) -> dict[str, Any]:
-    records = get_session_manager(request).list(ctx.project.id, status=status, mode=mode)
-    # SOLUSDEV-326: a session of hardware another member keeps out of the graph is left out.
-    hidden = await current_scope(ctx.project.id).hidden_ids(session)
-    return envelope([r.model_dump(mode="json") for r in records if r.robot_entity_id not in hidden])
-
-
-async def _visible_session(
-    session: AsyncSession, request: Request, project_id: uuid.UUID, session_id: uuid.UUID
-) -> BenchSessionOut:
-    """404 for an unknown session, and (SOLUSDEV-326) for one of hardware the caller cannot see."""
-    try:
-        record = get_session_manager(request).get(project_id, session_id)
-    except SessionNotFoundError as exc:
-        raise APIError(404, "not_found", "Session not found") from exc
-    if record.robot_entity_id in await current_scope(project_id).hidden_ids(session):
-        raise APIError(404, "not_found", "Session not found")
-    return record
+    records = await visible_sessions(
+        bench_deps_of(request.app.state),
+        session,
+        ctx.project.id,
+        ctx.user.id,
+        status=status,
+        mode=mode,
+    )
+    return envelope([record.model_dump(mode="json") for record in records])
 
 
 @router.get("/sessions/{session_id}")
 async def session_detail(
     ctx: ProjectCtx, session: SessionDep, request: Request, session_id: uuid.UUID
 ) -> dict[str, Any]:
-    record = await _visible_session(session, request, ctx.project.id, session_id)
+    record = await visible_session(
+        bench_deps_of(request.app.state), session, ctx.project.id, ctx.user.id, session_id
+    )
     return envelope(record.model_dump(mode="json"))
 
 
@@ -729,24 +599,23 @@ async def stop_session(
     ctx: ProjectCtx, session: SessionDep, request: Request, session_id: uuid.UUID
 ) -> dict[str, Any]:
     require_role(ctx, Role.MEMBER)
-    await _visible_session(session, request, ctx.project.id, session_id)
-    manager = get_session_manager(request)
-    try:
-        record = await manager.stop(ctx.project.id, session_id)
-    except SessionNotFoundError as exc:
-        raise APIError(404, "not_found", "Session not found") from exc
-    except SessionStillStartingError as exc:
-        raise APIError(409, "session_starting", "Session is still starting") from exc
-    emit_event(
-        session,
-        user=ctx.user,
-        event_type="bench.session_stopped",
-        team_id=ctx.team.id,
-        project_id=ctx.project.id,
-        payload={"provider": record.provider, "mode": record.mode, "session_id": str(record.id)},
+    record = await close_bench_session(
+        bench_deps_of(request.app.state), session, _bench_actor(ctx, "bench"), session_id
     )
     await session.commit()
     return envelope(record.model_dump(mode="json"))
+
+
+async def _readable_devices(
+    request: Request, ctx: ProjectContext, device_ids: list[str]
+) -> list[str]:
+    """The asked device ids the caller may read, in the order asked: each one bounded (422), and
+    another member's raw device left out (SOLUSDEV-330 P1)."""
+    for one in device_ids:
+        if not 1 <= len(one) <= 512:
+            raise APIError(422, "validation_error", "device_id length out of range")
+    raw = await _others_raw(request, ctx, device_ids)
+    return [one for one in device_ids if one not in raw]
 
 
 @router.get("/device-recent")
@@ -774,11 +643,9 @@ async def device_recent(
         await current_scope(ctx.project.id).hidden_ids(session) if allowed is None else frozenset()
     )
     plumbing = get_plumbing(request)
-    for one in device_id:
-        if not 1 <= len(one) <= 512:
-            raise APIError(422, "validation_error", "device_id length out of range")
     views = [
-        await plumbing.get_device_recent(ctx.project.id, one, limit=limit) for one in device_id
+        await plumbing.get_device_recent(ctx.project.id, one, limit=limit)
+        for one in await _readable_devices(request, ctx, device_id)
     ]
     manager = get_session_manager(request)
     devices = []

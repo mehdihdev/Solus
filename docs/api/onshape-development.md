@@ -182,9 +182,9 @@ metadata alongside sketchPlane, and refuses construction geometry.
 
 ## Assembly face connectors and fastened mates
 
-`onshape.create_face_mate_connector` requires document_id, element_id,
-instance_id, face_id and name (printable1..120); workspace_id is optional.
-instance_id uses bounded JSON-only `[A-Za-z0-9_+/-]{1,128}` and is never a URL
+`onshape.create_face_mate_connector` requires `document_id`, `element_id`,
+`instance_id`, `face_id` and name (printable1..120); `workspace_id` is optional.
+`instance_id` uses bounded JSON-only `[A-Za-z0-9_+/-]{1,128}` and is never a URL
 segment. It must exactly identify one observed root Part instance in the target
 assembly's default configuration. Nested assemblies/configuration overrides are
 unsupported in this first slice. Donor document/element/part/microversion come
@@ -309,7 +309,6 @@ account status must still be connected, with current credentials, project docume
 selection and write access checked independently. This lets a verified CAD edit's
 follow-up read run while its graph-sync job is in flight.
 
-
 ### Generic feature creation readback (SOLUSDEV-261)
 
 `onshape.add_feature` reports success only after a fresh feature-tree read finds
@@ -319,7 +318,6 @@ Missing/malformed identity, unhealthy or absent readback and transport failures
 after write dispatch return `mutation_unverified`; callers must inspect current
 state rather than replaying the write. This verifies identity and feature health,
 not arbitrary parameter equivalence or resulting geometry acceptance.
-
 
 ### Verified revision acquisition and feature specifications (T1/T2)
 
@@ -595,7 +593,6 @@ remain untrusted descriptive data and are never inferred from geometry or used
 as authority. They are bound into the observation snapshot and the existing
 whole-page size limit still applies.
 
-
 ## ADR-038 — SOL reads through the mirror (SOLUSDEV-312)
 
 - Agent tool connectors are built with `purpose="agent"` (deferrable) and a
@@ -620,7 +617,6 @@ whole-page size limit still applies.
   (even on failure), so the next read re-probes.
 - Measured (tests): a Guide turn of four reads on one synced document costs 5
   requests cold and 1 warm (was 8); a two-write Build turn costs 10 (was 20).
-
 
 ## Removal, rename, move and part metadata — SOLUSDEV-319 (tier-1 amendment)
 
@@ -707,3 +703,23 @@ visible-text strings ≤ 256 characters; Material and appearance are excluded
 (structured, library-bound). The POST body is untyped in the public spec, so the
 schema is frozen only after a live capture; until then neither operation is
 registered.
+
+## Change notices and the sync policy — SOLUSDEV-330 P8
+
+An Onshape webhook no longer syncs the source by itself. The accept
+(`routers/webhooks.py:_accept_onshape_hint`) calls the choke point
+(`services/node_sync/change_notices.py:on_change_notice`, `via` `webhook`): a tracked `documentId`
+is the one unit marked (a payload with no `documentId` marks every unit of the source; an untracked
+one keeps today's early return and marks nothing), and the document syncs on its own only under its
+policy. When the notice queues nothing (`tell_me`, `nothing`, a notice that marks an `automatic`
+unit together with one that is not, or no tracked unit), the connector's `acknowledge_notice` hook
+marks the pending webhook generation seen (connector contract, Edit 9). When it queues a sync (every
+marked unit `automatic`), the generation is acknowledged by `worker._run` after the sync; after a
+unit sync that happens only once no `automatic` mark is left, so a second document edited inside the
+quiet lease is synced by the next `recover_onshape_hints`. Onshape counts calls, so the default is
+"tell me, and wait": the document is marked, a badge shows on the canvas and the twin, and nothing
+is fetched until its connection's owner syncs it or sets it to sync automatically. The sweep's
+`dirty` disposition and `recover_onshape_hints` go through the same choke point (`via` `sweep`); the
+recovery names the first `automatic` unit still marked (and queues that unit), else the whole
+source. The reconcile after an approved native write is not a notice: it still syncs through the
+connection the write used ([workspace.md](workspace.md) "Sync per node (SOLUSDEV-330 P8)").

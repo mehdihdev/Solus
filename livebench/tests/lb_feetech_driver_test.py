@@ -5,6 +5,7 @@ names from the configured parts (`<part>.<quantity>`, units in the packet's `uni
 """
 
 import asyncio
+import threading
 import uuid
 from typing import Any
 
@@ -254,6 +255,33 @@ async def test_polling_never_leaves_two_requests_outstanding() -> None:
     await _packets(_open(channel, _arm()), 2)
     # Every request drained the input first (flush count ≥ send count): one in flight, ever.
     assert channel.flushes >= len(channel.sent)
+
+
+class _StalledCloseChannel(FeetechFakeChannel):
+    """A bus whose close is stuck (a relayed port waiting on a stalled robot computer) until
+    the test releases it."""
+
+    def __init__(self) -> None:
+        super().__init__({1: 0})
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def close(self) -> None:
+        self.entered.set()
+        self.release.wait(2)
+        super().close()
+
+
+async def test_aclose_closes_the_bus_off_the_event_loop() -> None:
+    """P12 K10(b): a close stuck on the link never blocks the event loop's other work."""
+    channel = _StalledCloseChannel()
+    closing = asyncio.ensure_future(_open(channel, _arm()).aclose())
+    try:
+        await asyncio.wait_for(asyncio.to_thread(channel.entered.wait, 2), timeout=3)
+        assert not closing.done() and not channel.closed  # the loop ran while close was stuck
+    finally:
+        channel.release.set()
+        await asyncio.wait_for(closing, timeout=3)
+    assert channel.closed
 
 
 def test_driver_declares_exact_channel_presentation_roles() -> None:

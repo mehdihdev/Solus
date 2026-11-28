@@ -1,4 +1,5 @@
 {
+  "BenchNotice": ["event", "kind", "ref"],
   "Card": [
     "body",
     "field",

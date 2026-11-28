@@ -32,6 +32,7 @@ from solus_api.agent.tools.shapes import (
     ToolErrorCode,
     ToolResult,
 )
+from solus_api.agent.turn_context import bind_action_mode
 
 logger = logging.getLogger("solus.agent.modes")
 
@@ -57,8 +58,9 @@ def mode_refusal(call: ToolCall) -> ToolResult:
     """The Guide-mode refusal for a mutating tool. Same envelope as the
     confirmation gate's refusal so runners and the UI branch on one shape.
 
-    It names no switch: since SOLUSDEV-327 the person has none. A Guide turn comes only from
-    "Show me how instead" and the bench's explain-finding, both read-only by design."""
+    It names no switch: since SOLUSDEV-327 the person has none. A Guide turn comes from
+    "Show me how instead" and other screens' explain turns, read-only by design; the bench's own
+    explain turn is Do (SOLUSDEV-330)."""
     return ToolResult.failure(
         call.call_id,
         ToolError(
@@ -104,9 +106,15 @@ def build_mode_dispatch(
             return True
         return registry is not None and await registry_needs_card(registry, call)
 
+    async def let_through(call: ToolCall) -> ToolResult:
+        # SOLUSDEV-330 P1-13: the tool reads the turn's mode while it runs; a refused call
+        # binds nothing, and the binding is gone when the call returns or raises.
+        with bind_action_mode(mode.value):
+            return await dispatch(call)
+
     async def mode_dispatch(call: ToolCall) -> ToolResult:
         refused = mode is ActionMode.GUIDE and await guide_refuses(call)
-        result = mode_refusal(call) if refused else await dispatch(call)
+        result = mode_refusal(call) if refused else await let_through(call)
         # §7 logging: identifiers, mode, and outcome only — never args/values.
         logger.info(
             "agent.tool_invoked tool=%s call_id=%s mode=%s ok=%s mode_refused=%s",

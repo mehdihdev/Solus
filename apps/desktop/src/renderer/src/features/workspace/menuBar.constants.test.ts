@@ -37,4 +37,11 @@ describe('MENUS', () => {
     ])
     expect(screens?.find((i) => i.label === 'Hardware')?.screen).toBe('hardware')
   })
+
+  it('opens the bench add menu from "Connect a device…" only (SOLUSDEV-330 P2)', () => {
+    const withMenu = MENUS.flatMap((m) =>
+      m.items.flatMap((i) => (i !== 'separator' && 'screen' in i && i.benchAddMenu ? [i] : []))
+    )
+    expect(withMenu.map((i) => [i.label, i.screen])).toEqual([['Connect a device…', 'bench']])
+  })
 })

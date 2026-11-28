@@ -1,0 +1,386 @@
+/* SOLUSDEV-330 P2-20 — the bench grid and its panels (live-bench.md §5 and §6). Six tracks, gap 12,
+   padding 14 16; a window spans its `data-span`. The narrow widths are widths of the bench column
+   (`container: bench`), not of the app window: under 720 px a span-2 window takes 3 tracks and a
+   span-4 one takes 6; under 560 px every window takes 6. Tokens only; nothing here animates. */
+.bench-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-auto-rows: min-content;
+  align-content: start;
+  gap: 12px;
+  padding: 14px 16px;
+  min-height: 0;
+}
+.bench-grid--empty {
+  height: 100%;
+  grid-template-rows: minmax(0, 1fr);
+  align-content: stretch;
+}
+.bench-grid > [data-span='2'] {
+  grid-column: span 2;
+}
+.bench-grid > [data-span='3'] {
+  grid-column: span 3;
+}
+.bench-grid > [data-span='4'] {
+  grid-column: span 4;
+}
+.bench-grid > [data-span='6'] {
+  grid-column: span 6;
+}
+
+@container bench (width < 720px) {
+  .bench-grid > [data-span='2'] {
+    grid-column: span 3;
+  }
+  .bench-grid > [data-span='4'] {
+    grid-column: span 6;
+  }
+}
+
+@container bench (width < 560px) {
+  .bench-grid > [data-span] {
+    grid-column: span 6;
+  }
+}
+
+/* ---- the add tile ------------------------------------------------------ */
+.bench-add-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 120px;
+  padding: 12px;
+  border: 1px dashed var(--bd);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mut);
+  font: 600 12px/1.2 var(--font-ui);
+  cursor: pointer;
+}
+.bench-add-tile:hover {
+  color: var(--tx);
+  border-color: var(--mut);
+}
+.bench-add-tile:focus-visible {
+  outline: 1px solid var(--acc);
+  outline-offset: 2px;
+}
+.bench-add-tile--empty {
+  height: 100%;
+  gap: 10px;
+}
+.bench-add-tile__title {
+  color: var(--tx);
+  font: 600 14px/1.2 var(--font-ui);
+}
+.bench-add-tile__sub {
+  max-width: 360px;
+  color: var(--mut);
+  font: 12px/1.4 var(--font-ui);
+  text-align: center;
+}
+
+/* ---- the no-twin line -------------------------------------------------- */
+.bench-notwin {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--mut);
+  font: 11.5px/1.4 var(--font-ui);
+}
+.bench-notwin p {
+  margin: 0;
+}
+
+/* ---- topology ---------------------------------------------------------- */
+.bench-links {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bench-links__group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bench-links__heading {
+  margin: 0;
+  color: var(--mut);
+  font: 10px/1 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.bench-link {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  column-gap: 8px;
+  row-gap: 2px;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bench-link__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mut);
+}
+.bench-link__dot[data-status='connected'] {
+  background: var(--ok);
+}
+.bench-link__dot[data-status='unreachable'] {
+  background: var(--err);
+}
+.bench-link__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 12px/1.3 var(--font-ui);
+}
+.bench-link__name--ref,
+.bench-link__health,
+.bench-link__line {
+  font-family: var(--font-mono);
+}
+.bench-link__health,
+.bench-link__line {
+  grid-column: 2;
+  color: var(--mut);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+/* A robot computer's line (P10): the computer reads as the row's name; relayed rows sit under it. */
+.bench-link__health.bench-robot__line {
+  color: var(--tx);
+}
+.bench-robot__via {
+  margin-inline-start: 8px;
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--bd);
+}
+
+/* ---- data check -------------------------------------------------------- */
+.bench-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bench-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  font: 11px/1 var(--font-ui);
+  white-space: nowrap;
+}
+.bench-chip[data-look='met'] {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+}
+.bench-chip[data-look='unchecked'] {
+  color: var(--mut);
+  border-style: dashed;
+  border-color: var(--mut);
+}
+.bench-chip[data-look='problem'] {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 45%, transparent);
+  background: color-mix(in srgb, var(--err) 8%, transparent);
+}
+.bench-check__line {
+  margin: 0;
+  color: var(--mut);
+  font: 11.5px/1.4 var(--font-ui);
+}
+.bench-check__heading {
+  margin: 0;
+  color: var(--mut);
+  font: 600 10px/1 var(--font-ui);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.bench-check__needs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--tx);
+  font: 11.5px/1.4 var(--font-ui);
+}
+.bench-check__needs[data-mode='Expert'] {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+/* ---- raw channels ------------------------------------------------------ */
+.bench-raw {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bench-raw__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  column-gap: 10px;
+  row-gap: 6px;
+  align-items: center;
+}
+.bench-raw__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 11px/1.3 var(--font-mono);
+}
+.bench-raw__reading {
+  color: var(--tx);
+  font: 11px/1.3 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.bench-raw__verdict {
+  color: var(--mut);
+  font: 11px/1.3 var(--font-ui);
+}
+.bench-raw__view {
+  padding: 2px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tx);
+  font: 11px/1.2 var(--font-ui);
+  cursor: pointer;
+}
+.bench-raw__view:focus-visible {
+  outline: 1px solid var(--acc);
+  outline-offset: 1px;
+}
+.bench-raw__plot {
+  grid-column: 1 / -1;
+}
+/* A channel that stopped: its last value and plot greyed, as a part window's body. */
+.bench-raw__row--stale .bench-raw__reading {
+  color: var(--mut);
+}
+.bench-raw__row--stale .bench-plot {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+
+/* ---- the Digital twin (P8) --------------------------------------------- */
+.bench-twin__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bench-twin__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bench-twin__chip {
+  min-height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--mut);
+  font: 11px/1 var(--font-ui);
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease;
+}
+.bench-twin__chip[aria-pressed='true'] {
+  color: var(--tx);
+  border-color: var(--acc);
+}
+.bench-twin__chip:focus-visible {
+  outline: 1px solid var(--acc);
+  outline-offset: 1px;
+}
+.bench-twin__view {
+  position: relative;
+  height: 240px;
+  border-radius: 4px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.bench-twin__anchor {
+  transform: translate(-50%, -100%);
+  pointer-events: auto;
+}
+.bench-twin__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--mut);
+  font: 11px/1.4 var(--font-ui);
+}
+.bench-twin__legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bench-twin__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mut);
+}
+.bench-twin__legend [data-state='live'] .bench-twin__dot {
+  background: var(--sw);
+}
+.bench-twin__legend [data-state='finding'] .bench-twin__dot {
+  background: var(--err);
+}
+.bench-twin__legend [data-state='expected'] .bench-twin__dot {
+  border: 1px dashed var(--tx);
+  background: transparent;
+}
+.bench-twin__labels {
+  max-height: 96px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  color: var(--mut);
+  font: 11.5px/1.4 var(--font-ui);
+}
+.bench-twin__changed {
+  outline: 1px solid var(--warn);
+  color: var(--warn);
+  padding: 0 4px;
+}
+.bench-twin__line {
+  margin: 0;
+  color: var(--mut);
+  font: 11.5px/1.4 var(--font-ui);
+}
+@media (prefers-reduced-motion: reduce) {
+  .bench-twin__chip {
+    transition: none;
+  }
+}

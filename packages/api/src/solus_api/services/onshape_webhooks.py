@@ -115,6 +115,8 @@ def acknowledge_state(state: dict[str, Any], generation: int) -> dict[str, Any]:
     succeeded) and move the burst start to the first hint nobody has acknowledged."""
     result = {k: v for k, v in state.items() if k not in ("recovery_attempts", "recover_after")}
     result["acknowledged"] = max(int(state.get("acknowledged", 0)), generation)
+    if not reconcile_owed(result):
+        result.pop("reconcile_owed", None)
     if dirty(result) and result.get("last_hint_at"):
         result["first_hint_at"] = result["last_hint_at"]
     else:
@@ -155,8 +157,26 @@ def note_recovery_attempt(state: dict[str, Any], *, now: datetime | None = None)
     }
 
 
+def dirty_since(state: dict[str, Any]) -> datetime | None:
+    """When the newest pending change arrived (None: unknown, an older or unreadable state)."""
+    return _parse(state.get("dirty_at"))
+
+
 def dirty(state: dict[str, Any]) -> bool:
     return int(state.get("generation", 0)) > int(state.get("acknowledged", 0))
+
+
+def owe_reconcile(state: dict[str, Any]) -> dict[str, Any]:
+    """ADR-044 item 6's exception: an approved write's generation owes a whole-source sync."""
+    return {**state, "reconcile_owed": int(state.get("generation", 0))}
+
+
+def reconcile_owed(state: dict[str, Any]) -> bool:
+    """Until a sync acknowledges the written generation, no notice may acknowledge it away."""
+    try:
+        return int(state.get("reconcile_owed", 0)) > int(state.get("acknowledged", 0))
+    except (TypeError, ValueError):
+        return False
 
 
 def active_write_holds(state: dict[str, Any]) -> dict[str, str]:

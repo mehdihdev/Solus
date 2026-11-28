@@ -14,8 +14,8 @@ beforeEach(() => {
   useWorkspaceStore.getState().reset()
 })
 
-describe('useSolusConfig', () => {
-  it('labels all seven sections in order from the one source in resources', () => {
+describe('the .solus vocabulary', () => {
+  it('labels all eight sections in order from the one source in resources', () => {
     expect([...resources.SOLUS_SECTIONS]).toEqual([
       'goals',
       'constraints',
@@ -23,7 +23,8 @@ describe('useSolusConfig', () => {
       'errors',
       'environment',
       'members',
-      'history'
+      'history',
+      'tests'
     ])
     expect(SECTION_LABELS).toBe(resources.SOLUS_SECTION_LABELS)
     expect(Object.values(SECTION_LABELS)).toEqual([
@@ -33,7 +34,8 @@ describe('useSolusConfig', () => {
       'Error logging',
       'Environment',
       'Members',
-      'History'
+      'History',
+      'Tests'
     ])
     expect(Object.keys(emptySections())).toEqual([...resources.SOLUS_SECTIONS])
     expect(Object.values(emptySections()).every((v) => v.length === 0)).toBe(true)
@@ -47,11 +49,12 @@ describe('useSolusConfig', () => {
       errors: [],
       environment: ['spec', 'hardware', 'software', 'divergences'],
       members: [],
-      history: []
+      history: [],
+      tests: []
     })
   })
 
-  it('keeps history and members read-only for people', () => {
+  it('keeps history, members and tests read-only for people', () => {
     expect(resources.SOLUS_WRITABLE_SECTIONS).toEqual([
       'goals',
       'constraints',
@@ -61,9 +64,13 @@ describe('useSolusConfig', () => {
     ])
     expect(resources.isWritableSection('history')).toBe(false)
     expect(resources.isWritableSection('members')).toBe(false)
+    // A test is saved by SOL's card only (bench.save_test); typing one is refused.
+    expect(resources.isWritableSection('tests')).toBe(false)
     expect(resources.isWritableSection('goals')).toBe(true)
   })
+})
 
+describe('useSolusConfig', () => {
   it('is offline without a linked project and never fetches', () => {
     const { result } = renderHook(() => useSolusConfig(null))
     expect(result.current.status).toBe('offline')

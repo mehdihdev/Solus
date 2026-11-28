@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from guided_rig import FakeHandle, bus_uncertain
@@ -29,6 +31,7 @@ from hardware_host_rig import (
 from livebench.plugins.lerobot.lerobot_calibration import LerobotCalibrationFile
 from solus_api.agent.tools import hardware_bus_gate as gate
 from solus_api.agent.tools import hardware_calibration as cal
+from solus_api.agent.tools.hardware_cards import CHANGED
 from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolErrorCode
 from solus_api.graph.live import LiveHub
@@ -42,9 +45,12 @@ from solus_api.hardware.config import (
 )
 from solus_api.hardware.guided import OPERATIONS, KeptReadings
 from solus_api.hardware.runtime import resolve_runtime_config
-from solus_api.hardware.store import put_entity_config, read_entity_config
+from solus_api.hardware.store import configuration_entries, put_entity_config, read_entity_config
+from solus_api.livebench.robot_link import bus_route
 from solus_api.livebench.sessions import DeviceBusyError
-from solus_api.models import DataEvent, Domain, GraphEntity
+from solus_api.models import Activity as Note
+from solus_api.models import ConfirmationStatus as Status
+from solus_api.models import DataEvent, Domain, GraphEntity, ToolConfirmation
 from solus_api.services.physical_robots import PhysicalRobotService
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
@@ -328,7 +334,7 @@ async def test_a_calibrations_readings_reach_the_motors_and_each_parts_config(
     shown = runtime.parts[str(parts[0].id)].calibration
     assert shown is not None and shown.values["range_max"] == 3400
     (event,) = await _event_payloads(hc_room)
-    assert event == {"joints": 2, "written": 2, "failed": 0}
+    assert event == {"joints": 2, "written": 2, "failed": 0, "routed": False}
 
 
 async def test_a_repos_records_under_the_calibration_are_replaced_by_one_user_record(
@@ -551,7 +557,7 @@ async def test_a_motor_that_cannot_be_calibrated_is_named_and_the_rest_stay_save
     assert await part_config(engine, hc_room, parts[1]) == (0, None)
     assert local.handle.closes == 1
     (event,) = await _event_payloads(hc_room)
-    assert event == {"joints": 2, "written": 1, "failed": 1}
+    assert event == {"joints": 2, "written": 1, "failed": 1, "routed": False}
 
 
 async def test_torque_that_reads_on_refuses_every_motor_and_writes_nothing(
@@ -695,3 +701,100 @@ async def test_a_call_with_both_or_neither_source_is_refused(
         )
         assert parked.confirmation_id is None
     assert local.opened == []
+
+
+async def test_a_card_parked_before_the_route_was_stamped_reads_changed_and_writes_nothing(
+    engine: AsyncEngine, hc_room: World, local: CalLocal
+) -> None:
+    robot, _ = await bound_robot(hc_room)
+    registry = cal_tools(engine, hc_room, local)
+    parked = await _park_operation(engine, hc_room, robot, registry)
+    async with _factory(engine)() as session:
+        row = await session.get(ToolConfirmation, parked.confirmation_id)
+        assert row is not None and row.args["shown"]["route"] is None  # a local adapter's stamp
+        shown = {k: v for k, v in row.args["shown"].items() if k != "route"}
+        row.args = {**row.args, "shown": shown}  # as a card parked before P12 stored it
+        await session.commit()
+    result = await _approve(engine, registry, parked, hc_room.project.id, hc_room.owner.id)
+    assert result.error is not None and result.error.message == CHANGED
+    assert local.opened == [] and local.handle.applied == []
+
+
+@pytest.mark.parametrize("how", ["all", "partial", "torque", "routed"])  # R22's note (P12 r3)
+async def test_a_save_notes_the_versions_it_wrote_and_nothing_when_it_wrote_nothing(
+    engine: AsyncEngine, hc_room: World, local: CalLocal, how: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    robot, parts = await bound_robot(hc_room)
+    local.handle.blockers = {2: "Not in position mode."} if how == "partial" else {}
+    local.handle.torque_off = how != "torque"
+    delay = {"typical_ms": 1} if how == "routed" else None
+    monkeypatch.setattr(cal, "routed_delay", AsyncMock(return_value=delay))
+    registry = cal_tools(engine, hc_room, local)
+    parked = await _park_operation(engine, hc_room, robot, registry)
+    await _approve(engine, registry, parked, hc_room.project.id, hc_room.owner.id)
+    wrote = {"all": parts, "partial": parts[:1], "torque": [], "routed": parts}[how]
+    now = await configuration_entries(hc_room.db, hc_room.project.id, [p.id for p in wrote])
+    noted = {"routed": how == "routed", "versions": {str(p.id): 1 for p in wrote}}
+    noted["entries"] = {str(e.configured_entity_id): str(e.id) for e in now}  # P12 r4
+    rows = await hc_room.db.scalars(select(Note.payload).where(Note.type == bus_route.SAVED))
+    assert list(rows) == ([noted] if wrote else [])
+
+
+async def _tsc_seed(world: World, parts: list[GraphEntity], *, version: int) -> None:
+    """Parts calibrated from SOURCE (version 1); the caller's approved routed save parked at v."""
+    config = PartConfig(calibration=PartCalibration(values={"range_min": 9}, source=SOURCE))
+    by = ProvenanceRecord(by=FieldProvenance.USER, source=SOURCE)
+    records = {"component.calibration": by, "component.lifecycle": by}
+    for part in parts:
+        await seed_part(world, part, config, records)
+    joints = [{"part_id": str(p.id), "id": i, "version": version} for i, p in enumerate(parts, 1)]
+    route = {"label": "robot computer", "adapter": REF}
+    world.db.add(
+        ToolConfirmation(
+            project_id=world.project.id, team_id=world.project.team_id, user_id=world.owner.id,
+            tool=SAVE, args={"shown": {"source": SOURCE, "route": route, "joints": joints}},
+            summary="Save calibration", status=Status.APPROVED,
+            expires_at=datetime.now(UTC) + timedelta(hours=1), decided_at=datetime.now(UTC),
+        )
+    )  # fmt: skip
+    await world.db.commit()
+
+
+async def _tsc_edit(engine: AsyncEngine, world: World, parts: list[GraphEntity], who: Any) -> None:
+    for part in parts:  # an edit by `who` that keeps the calibration and its source
+        version, config = await part_config(engine, world, part)
+        assert config is not None
+        await put_entity_config(
+            world.db, world.project.id, part, config, expected_version=version, created_by=who.id
+        )
+    await world.db.commit()
+
+
+@pytest.mark.parametrize("editor", ["owner", "mate"])
+@pytest.mark.parametrize("case", ["changed", "torque", "routed-wrote-nothing"])
+async def test_r22_counts_a_save_only_when_its_run_wrote(
+    engine: AsyncEngine, hc_room: World, local: CalLocal, editor: str, case: str
+) -> None:
+    # a local re-save that wrote nothing (changed, torque on), then an edit: still refused; a
+    # routed save that wrote nothing, then a local save parked at its version: cleared
+    robot, parts = await bound_robot(hc_room)
+    ids = (hc_room.project.id, hc_room.owner.id)
+    who, nothing = getattr(hc_room, editor), case == "routed-wrote-nothing"
+    await _tsc_seed(hc_room, parts, version=2 if nothing else 0)  # routed: wrote 1, or nothing
+    if nothing:
+        await _tsc_edit(engine, hc_room, parts, who)  # version 2: both saves park here
+    registry = cal_tools(engine, hc_room, local)
+    args = {"robot_id": str(robot.id), "source_ref": SOURCE}
+    parked = await _hc_park(engine, registry, hc_room, SAVE, args)
+    if case == "changed":
+        await _tsc_edit(engine, hc_room, parts, who)
+    local.handle.torque_off = case != "torque"
+    result = await _approve(engine, registry, parked, *ids)
+    if case == "torque":
+        await _tsc_edit(engine, hc_room, parts, who)
+    assert result.ok == nothing and (await part_config(engine, hc_room, parts[0]))[0] == 2 + nothing
+    joints = [{"part_id": str(p.id), "label": p.name} for p in parts]
+    async with _factory(engine)() as session:
+        brain = await resolve_runtime_config(session, hc_room.project.id, robot.id)
+        with nullcontext() if nothing else pytest.raises(bus_route.RouteRefusal):
+            await bus_route.calibrated_through(session, *ids, brain, joints)

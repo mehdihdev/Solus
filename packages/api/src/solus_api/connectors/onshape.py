@@ -48,6 +48,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from solus_api.connectors import onshape_sync_unit as _osu
 from solus_api.connectors.contracts import (
     AccountInfo,
     Capability,
@@ -69,6 +70,7 @@ from solus_api.connectors.mechanical import (
     CadNode,
     build_mechanical_graph,
 )
+from solus_api.connectors.onshape_twin_export import read_stored_export
 from solus_api.connectors.quota import CallMeter, QuotaBlockedError
 from solus_api.connectors.step_parser import parse_step
 
@@ -570,6 +572,18 @@ class OnshapeConnector(OAuthConnector):
     #: OAuth-only: an API key pair could only ever read OUR documents.
     supports_token_connect: ClassVar[bool] = False
     supports_document_tree: ClassVar[bool] = True
+    stored_export = read_stored_export  # contract Edit 9: cache only, zero calls
+    # Contract Edit 9's unit and cost hooks, zero calls each (`onshape_sync_unit.py`).
+    display_label: ClassVar[str] = "Onshape"
+    sync_unit_of = _osu.sync_unit_of
+    narrow_config = _osu.narrow_config
+    unit_key_prefix = _osu.unit_key_prefix
+    merge_cursor = _osu.merge_cursor
+    sync_call_budget = _osu.sync_call_budget
+    estimate_sync_calls = _osu.estimate_sync_calls
+    quota_state = _osu.quota_state
+    notices_are_free = _osu.notices_are_free
+    acknowledge_notice = _osu.acknowledge_notice
 
     def __init__(
         self,
@@ -849,7 +863,12 @@ class OnshapeConnector(OAuthConnector):
             model,
             recorder,
             scope=target.scope,
-            provenance={**target.provenance, "observed_microversion": version},
+            provenance={
+                **target.provenance,
+                "observed_microversion": version,
+                "export_revision": target.revision or version,
+                "export_fingerprint": target.fingerprint or _DOCUMENT_KEYED,
+            },
             mates=await self._mirrored_mates(target, version),
         )
         return target_entities, target_relations

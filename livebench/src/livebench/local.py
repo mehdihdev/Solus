@@ -592,6 +592,13 @@ def hosts() -> Any:
     return remote
 
 
+def robot_streams() -> Any:
+    """Live Bench's robot-computer helpers (SOLUSDEV-330 P10): build, install, launch, buses."""
+    from livebench import stream
+
+    return stream
+
+
 def detect_devices(
     *, list_devices: Callable[[], list[LocalDevice]] | None = None
 ) -> list[dict[str, Any]]:

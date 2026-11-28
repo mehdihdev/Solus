@@ -13,7 +13,7 @@ One migration (`a32000000004`):
 - `graph_entity.search_text TEXT GENERATED ALWAYS AS (…) STORED` from `name`, `external_ref`,
   `attrs.path`, `attrs.manufacturer`, `attrs.part_number`, `attrs.mpn`, `attrs.net`,
   `attrs.address` and `modality_hints.part_number`; `search_tsv tsvector GENERATED ALWAYS AS
-  (to_tsvector('simple', <the same expression>)) STORED`; `GIN (search_tsv)` and
+(to_tsvector('simple', <the same expression>)) STORED`; `GIN (search_tsv)` and
   `GIN (name gin_trgm_ops)`. Generated columns cannot be app-maintained wrongly: every write path
   (ORM, Core insert, bulk update) is covered. `graph/search_text.py:entity_search_text(entity)` is
   the Python twin and a parity test proves it equal to the SQL.
@@ -33,12 +33,17 @@ with `why ∈ name_match | text_match | ref_match`. `snippet` is the matched tex
 `search_solus(session, project_id, q, *, sections=None, subsections=None, limit=20)` does the same
 over `solus_entries` and returns `{id, entity_id, section, subsection, kind, name, snippet, score,
 why}`. Both run under the caller's graph read scope. Zero external calls by construction.
+The entity search reads through the graph-node scope (`GraphReadScope.entity_predicate`), so a
+recorded finding is never a hit (SOLUSDEV-330 P6, [findings.md §2a](findings.md)).
 
 ## 3. Route
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/api/v1/projects/{project_id}/search?q=&scope=entities\|solus\|all&kinds=&domains=&sections=&subsections=&limit=` | `q` 1..255 chars; `scope` default `all`; `kinds`/`domains`/`sections`/`subsections` comma lists; `limit` 1..50 per group (default 20) |
+| Method | Path                                                                                                               | Purpose                                                                                                                               |
+| ------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/api/v1/projects/{project_id}/search?q=&scope=entities\|solus\|all&kinds=&domains=&sections=&subsections=&limit=` | `q` 1..255 chars; `scope` default `all`; `kinds`/`domains`/`sections`/`subsections` comma lists; `limit` 1..50 per group (default 20) |
+
+`sections=tests` (SOLUSDEV-330 P9, [solus.md](solus.md) §1) is a section like any other: a
+test entry's search text is its name plus its flattened payload (rule ids, notes, part ids).
 
 Response (`SearchResponse`, a Pydantic model so it reaches `schema.ts`):
 
@@ -68,7 +73,7 @@ entity is found by its new name on the next query with no extra event work.
 
 ## 5. Error catalogue
 
-| HTTP | `error.code` | Where |
-| --- | --- | --- |
-| 404 | `not_found` | non-member project |
-| 422 | `validation_error` | empty or over-long `q`, unknown scope/section, limit out of range |
+| HTTP | `error.code`       | Where                                                             |
+| ---- | ------------------ | ----------------------------------------------------------------- |
+| 404  | `not_found`        | non-member project                                                |
+| 422  | `validation_error` | empty or over-long `q`, unknown scope/section, limit out of range |

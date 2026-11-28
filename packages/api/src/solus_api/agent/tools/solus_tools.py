@@ -498,7 +498,10 @@ def register_solus_write_tools(
             "Remove an entry from this project's .solus — its graph node too, and for an "
             "imported file its stored bytes. Irreversible; the person approves first."
         ),
-        consent="Remove an entry from this project's .solus (a file's stored bytes go too)",
+        consent=(
+            "Remove an entry from this project's .solus (an uploaded file's stored bytes go "
+            "too; a run's or a presence plan's own file stays stored)"
+        ),
         params={"entry_id": _UUID},
         returns=_OK,
         handler=writer.delete,

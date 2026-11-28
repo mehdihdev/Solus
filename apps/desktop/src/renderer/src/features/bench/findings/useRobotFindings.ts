@@ -58,12 +58,31 @@ export function severityGroups(findings: readonly Finding[]): SeverityGroup[] {
   })
 }
 
+let lastStamp = 0
+
+/** The client's clock for the bench's findings reads and the parts that join it: `Date.now()`,
+ *  made strictly increasing so two stamps of one millisecond keep their order. */
+export function benchClockNow(): number {
+  lastStamp = Math.max(Date.now(), lastStamp + 0.001)
+  return lastStamp
+}
+
+interface HeldRead {
+  scope: string
+  /** When the read was issued (`benchClockNow`). */
+  issuedAt: number
+  byRobot: Record<string, Finding[] | null>
+}
+
 /** Open findings per connected robot. `refetch` re-reads at once (after an action, or a
- *  `graph.changed` the pane's stream delivers). */
+ *  `graph.changed` the pane's stream delivers); a change of `joins` (a part joined the bench)
+ *  does too. `issuedAt` is when the read served was issued, null while none is served. A read of
+ *  other robots is dropped, so robots that come back wait for a read of their own. */
 export function useRobotFindings(
   projectId: string | null,
-  robots: readonly ConnectedRobot[]
-): { groups: RobotFindings[]; refetch: () => void } {
+  robots: readonly ConnectedRobot[],
+  joins = 0
+): { groups: RobotFindings[]; refetch: () => void; issuedAt: number | null } {
   const generation = useWorkspaceSessionGeneration()
   const enabled = useWorkspaceFetchEnabled()
   const revision = useLiveRevisionSum([projectId ? findingsLiveKey(projectId) : null])
@@ -71,32 +90,33 @@ export function useRobotFindings(
   const refetch = useCallback(() => setTick((value) => value + 1), [])
   const robotKey = robots.map((robot) => robot.robotId).join('\n')
   const scope = JSON.stringify([projectId, robotKey, generation])
-  const [state, setState] = useState<{
-    scope: string
-    byRobot: Record<string, Finding[] | null>
-  } | null>(null)
+  const [state, setState] = useState<HeldRead | null>(null)
+  if (state !== null && state.scope !== scope) setState(null)
   useEffect(() => {
     if (!projectId || !enabled || !robotKey) return
     let active = true
     const ids = robotKey.split('\n')
+    const issuedAt = benchClockNow()
     void Promise.all(
       ids.map((robot) => listFindings(projectId, { status: 'open', robot }).catch(() => null))
     ).then((lists) => {
-      if (active && workspaceSessionGeneration() === generation)
-        setState({ scope, byRobot: Object.fromEntries(ids.map((id, i) => [id, lists[i]])) })
+      if (!active || workspaceSessionGeneration() !== generation) return
+      const byRobot = Object.fromEntries(ids.map((id, i) => [id, lists[i]]))
+      setState({ scope, issuedAt, byRobot })
     })
     return () => {
       active = false
     }
-  }, [projectId, enabled, generation, robotKey, scope, revision, tick])
-  const byRobot = state?.scope === scope ? state.byRobot : null
+  }, [projectId, enabled, generation, robotKey, scope, revision, tick, joins])
+  const held = state?.scope === scope ? state : null
   return {
     groups: robots.map((robot) => {
-      const findings = byRobot ? byRobot[robot.robotId] : undefined
+      const findings = held ? held.byRobot[robot.robotId] : undefined
       const status = findings === undefined ? 'loading' : findings === null ? 'failed' : 'ready'
       return { ...robot, status, findings: findings ?? [] }
     }),
-    refetch
+    refetch,
+    issuedAt: held?.issuedAt ?? null
   }
 }
 

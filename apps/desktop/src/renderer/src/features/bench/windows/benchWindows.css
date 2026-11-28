@@ -1,0 +1,538 @@
+/* SOLUSDEV-330 P2-17 — the bench windows (live-bench.md §6, §13). The frame: --sur, 1 px --bd,
+   radius 6; header 32 px on --sur2; body padding 10 12, gap 8; footer mono 10 px --mut with a top
+   hairline. A window with a finding has an --err border and a 1 px outer ring at 35%. A greyed
+   window turns its whole body --mut. Tokens only. */
+.bench-window {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  background: var(--sur);
+  color: var(--tx);
+  overflow: hidden;
+}
+.bench-window--finding {
+  border-color: var(--err);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--err) 35%, transparent);
+}
+.bench-window--enter {
+  animation: sol-fade-rise 220ms ease-out;
+}
+
+.bench-window__header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  flex: 0 0 32px;
+  padding: 0 12px;
+  background: var(--sur2);
+  border-bottom: 1px solid var(--bd);
+  min-width: 0;
+}
+.bench-window__header:focus-visible {
+  outline: 1px solid var(--acc);
+  outline-offset: -1px;
+}
+.bench-window__title {
+  margin: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 12px/1 var(--font-ui);
+}
+.bench-window__kind {
+  margin-left: auto;
+  color: var(--mut);
+  font: 10px/1 var(--font-mono);
+  white-space: nowrap;
+}
+.bench-window__identifying {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--acc);
+  font: 11px/1 var(--font-ui);
+}
+.bench-window__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--acc);
+  animation: sol-pulse 2.4s ease-in-out infinite;
+}
+
+.bench-window__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  min-width: 0;
+  flex: 1;
+}
+/* Ranked above the IMU axis colours and the finding tile's red, so no frozen number looks live. */
+.bench-window__body--stale,
+.bench-window__body--stale .bench-window__value,
+.bench-window__body--stale .bench-window__state,
+.bench-tile.bench-window__body--stale .bench-tile__value,
+.bench-window__body--stale .bench-imu__value[data-axis] {
+  color: var(--mut);
+}
+.bench-window__body--stale .bench-plot {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+.bench-window__row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.bench-window__value {
+  font: 600 22px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bench-window__state,
+.bench-window__line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mut);
+  font: 11.5px/1.3 var(--font-ui);
+}
+.bench-window__rate,
+.bench-window__empty {
+  color: var(--mut);
+  font: 12px/1.4 var(--font-mono);
+}
+.bench-window__footer {
+  padding: 6px 12px;
+  border-top: 1px solid var(--bd);
+  color: var(--mut);
+  font: 10px/1 var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bench-signal-select {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--tx);
+  font: 11px/1.3 var(--font-ui);
+}
+
+/* The plot over its band: the band behind (8% --ok, dashed edges; 10% --err while an open
+   finding names the channel), the commanded trace under the measured one. */
+.bench-plot {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+}
+.bench-plot__band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: color-mix(in srgb, var(--ok) 8%, transparent);
+  border-top: 1px dashed var(--ok);
+  border-bottom: 1px dashed var(--ok);
+}
+.bench-plot__band--finding {
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+  border-color: var(--err);
+}
+.bench-plot__trace {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* The trace layer stretches to the plot box; its line keeps its drawn width. */
+.bench-plot__trace polyline {
+  vector-effect: non-scaling-stroke;
+}
+
+/* Actuators: tabs, then three-column tiles on --bg. */
+.bench-tabs {
+  display: flex;
+  gap: 4px;
+}
+.bench-tab {
+  padding: 3px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mut);
+  font: 11px/1.2 var(--font-ui);
+  cursor: pointer;
+}
+.bench-tab[aria-selected='true'] {
+  background: var(--sur2);
+  color: var(--tx);
+}
+.bench-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.bench-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--bg);
+  transition: box-shadow 150ms ease-out;
+}
+.bench-tile--finding {
+  border-color: var(--err);
+  background: color-mix(in srgb, var(--err) 8%, var(--bg));
+}
+.bench-tile--finding .bench-tile__value {
+  color: var(--err);
+}
+.bench-tile--ringed {
+  box-shadow: 0 0 0 1px var(--acc);
+}
+.bench-tile__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+/* The name fills the head's first line; the tags (at most three and `+N`) wrap under it, so the
+   name ends in an ellipsis only when it alone does not fit the tile (entry 307). */
+.bench-tile__head > .bench-tile__name {
+  flex: 0 0 100%;
+}
+.bench-tile__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 11px/1.2 var(--font-mono);
+}
+.bench-tile__value {
+  font: 600 15px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+/* IMU: the values in the trace colours. */
+.bench-imu__values {
+  display: flex;
+  gap: 12px;
+}
+.bench-imu__value {
+  font: 600 15px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.bench-imu__value[data-axis='0'] {
+  color: var(--sw);
+}
+.bench-imu__value[data-axis='1'] {
+  color: var(--ok);
+}
+.bench-imu__value[data-axis='2'] {
+  color: var(--warn);
+}
+/* A quaternion's fourth component. */
+.bench-imu__value[data-axis='3'] {
+  color: var(--acc);
+}
+.bench-imu__label {
+  margin-right: 4px;
+  color: var(--mut);
+  font: 10px/1 var(--font-mono);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bench-window--enter {
+    animation: bench-window-fade 220ms ease-out;
+  }
+  .bench-window__dot {
+    animation: none;
+  }
+  .bench-tile {
+    transition: none;
+  }
+}
+
+/* Reduced motion: the entry keeps its fade and loses its movement. */
+@keyframes bench-window-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* SOLUSDEV-330 P2 fixes (entry 234): a part's or a robot's tags, at most three and a `+N` chip.
+   The strip never shrinks, so a name beside it keeps its room. Tokens only. */
+.finding-tag-strip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.finding-tag-strip__more {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--sur2);
+  color: var(--mut);
+  font: 600 10px/1 var(--font-mono);
+  white-space: nowrap;
+}
+
+/* SOLUSDEV-330 P2 fixes (entry 234): a picker row (header/BenchPicker.tsx) keeps its name and
+   `Take off the bench` at their own width; when the row is too narrow its parts wrap to a second
+   line instead of the name shrinking or the button leaving the list. A name longer than the row
+   still ends in an ellipsis. The child selectors outrank header/benchHeader.css whatever the
+   order the two files load in.
+   Round 3 (entry 304): the name stays on the line of its status ring. It is at most the row less
+   the ring (8px) and the line's gap (6px), so only what follows it wraps. */
+.bench-picker__line {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.bench-picker__line > .bench-picker__name {
+  flex: 1 0 auto;
+  max-width: calc(100% - 8px - 6px);
+}
+.bench-picker__line > .bench-picker__off {
+  flex: none;
+}
+
+/* SOLUSDEV-330 P5-10: the lidar window (live-bench.md §6, "Lidar"). A scan is drawn in `--ok`
+   dots on `--bg`: the canvas is square and as wide as the body; a point cloud fills the same
+   square. Tokens only. */
+.bench-lidar__canvas,
+.bench-lidar__view {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  min-width: 0;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--bg);
+}
+.bench-lidar__view {
+  position: relative;
+  overflow: hidden;
+}
+.bench-lidar__points,
+.bench-lidar__points > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.bench-lidar__view > .bench-window__empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 8px;
+  text-align: center;
+}
+
+/* SOLUSDEV-330 P5-12: the camera window, the Cameras window and the Set limits form
+   (live-bench.md §6, "Camera"). A 150 px video area on --bg with the track label bottom-left in
+   mono; the stream's lines wrap; the Cameras window lays its tiles out two to a row. Tokens only. */
+.bench-camera {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.bench-camera__area {
+  position: relative;
+  height: 150px;
+  overflow: hidden;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--bg);
+}
+.bench-camera__video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.bench-camera__label {
+  position: absolute;
+  left: 6px;
+  bottom: 4px;
+  max-width: calc(100% - 12px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mut);
+  font: 10px/1.2 var(--font-mono);
+}
+.bench-camera__prompt,
+.bench-camera__choose,
+.bench-limits,
+.bench-limits__form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.bench-camera__title {
+  margin: 0;
+  font: 600 12px/1.3 var(--font-ui);
+}
+.bench-camera__picked,
+.bench-limits__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.bench-camera__note,
+.bench-camera__footer,
+.bench-limits__note {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--mut);
+  font: 11.5px/1.3 var(--font-ui);
+}
+.bench-camera__footer {
+  font: 10px/1.2 var(--font-mono);
+}
+.bench-camera__button,
+.bench-limits__button {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tx);
+  font: 11px/1.3 var(--font-ui);
+  cursor: pointer;
+}
+.bench-limits__button:disabled {
+  color: var(--mut);
+  cursor: default;
+}
+.bench-limits__field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--mut);
+  font: 11px/1.3 var(--font-ui);
+}
+.bench-limits__field > input {
+  max-width: 120px;
+  padding: 2px 6px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--tx);
+  font: 11px/1.3 var(--font-mono);
+}
+.bench-camera-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* ---- a converted recording (P6): This recording and its Raw channels ---- */
+.bench-recording,
+.recording-raw {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bench-recording__line {
+  overflow: hidden;
+  color: var(--tx);
+  font: 12px/1.4 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bench-recording[data-stale] .bench-recording__line,
+.recording-raw[data-stale] .recording-raw__row {
+  color: var(--mut);
+}
+.recording-raw__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  column-gap: 10px;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: 4px;
+}
+/* A row SOL parked a map card for: the accent outline, a 7 % tint and the primary [Map]. */
+.recording-raw__row--card {
+  outline: 1px solid var(--acc);
+  background: color-mix(in srgb, var(--acc) 7%, transparent);
+}
+.recording-raw__name {
+  min-width: 0;
+  overflow: hidden;
+  font: 11px/1.3 var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recording-raw__type {
+  color: var(--mut);
+  font: 11px/1.3 var(--font-mono);
+}
+.recording-raw__verdict {
+  color: var(--mut);
+  font: 11px/1.3 var(--font-ui);
+}
+.recording-raw__view,
+.recording-raw__map {
+  padding: 2px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tx);
+  font: 11px/1.2 var(--font-ui);
+  cursor: pointer;
+}
+.recording-raw__map {
+  border-color: var(--acc);
+  background: var(--acc);
+  color: var(--acc-ink);
+  font-weight: 600;
+}
+.recording-raw__view:disabled {
+  color: var(--mut);
+  cursor: default;
+}
+.recording-raw__view:focus-visible,
+.recording-raw__map:focus-visible {
+  outline: 1px solid var(--acc);
+  outline-offset: 1px;
+}
+
+/* ---- a recorded lidar (P6-24): the recorded rate and points, on a line of its own (the frame's
+   footer reads the recording's line under Replay) ---- */
+.bench-lidar__recorded {
+  color: var(--mut);
+  font: 11px/1.3 var(--font-mono);
+}

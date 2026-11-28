@@ -410,7 +410,12 @@ async def test_deciding_a_device_suggestion_binds_it_and_starts_the_robots_sessi
         select(HardwareSuggestion.id).where(HardwareSuggestion.project_id == project.id)
     )
     assert row_id is not None
-    opener = SimpleNamespace(label="Rover", device={"device_ref": "usb:BBB"}, open=object())
+    opener = SimpleNamespace(
+        label="Rover",
+        device={"device_ref": "usb:BBB"},
+        open=object(),
+        documents=[(0, "usb:BBB", {})],
+    )
 
     async def plan(local: Any, session: Any, project_id: uuid.UUID, subject: Any) -> Any:
         assert subject.id == robot_id
@@ -448,6 +453,8 @@ async def test_deciding_a_device_suggestion_binds_it_and_starts_the_robots_sessi
     (started,) = manager.starts
     assert (started["robot_entity_id"], started["owner_user_id"]) == (robot_id, user)
     assert started["open_conn"] is opener.open and started["device"] is opener.device
+    # SOLUSDEV-330 P1: it says which boards it opens, so a later bench start attaches to it
+    assert started["device_refs"] == frozenset({"usb:BBB"})
 
 
 async def test_deciding_a_suggestion_naming_a_robot_its_member_cannot_see_is_404(

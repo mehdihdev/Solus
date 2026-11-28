@@ -228,8 +228,10 @@ Connectors are DESIGNED to be driven automatically so syncs feel real-time after
 integrated service:
 
 - **Native-feed connectors** (GitHub/GitLab/Onshape): event-driven via signature-verified inbound
-  webhooks (`API.md:163`, `POST /api/v1/webhooks/{provider}`) → `detect_changes`/`sync` fires on the
-  event.
+  webhooks (`API.md:163`, `POST /api/v1/webhooks/{provider}`) → the event marks the changed unit
+  (`source_sync_units`); `detect_changes`/`sync` then fires on its own only when the unit's
+  policy says so (by default: yes for a provider with no call cost, no for one with
+  `sync_call_budget()` True; ADR-044 item 6).
 - **File-parse connectors** (EDA/CAD): "automatic" via the GIT repo's change events — a new commit
   containing the exported artifact (netlist/STEP) fires the same path → re-parse-and-diff.
 
@@ -415,3 +417,39 @@ answerable without re-deriving it from the token.
 **Why this shape.** Identical reasoning to Edit 7: the next CAD connector (Fusion, SolidWorks,
 AutoCAD) becomes choosable by declaring `access_modes`, with no route change, no picker change and
 no catalog change — and nothing in the frontend may branch on a provider id.
+
+## Edit 9 — sync units, call budgets and stored exports (SOLUSDEV-330 P8)
+
+Optional capabilities, duck-typed and resolved with `getattr` (never on the `Connector` ABC):
+a connector that lacks one simply does not have that capability, and shared code never names a
+provider to find out.
+
+- `async stored_export(cache, account_ref, attrs) -> str | None`: the STEP text of a node's
+  element at the export revision its attrs record, from the integration cache only (no HTTP
+  client, no credential, zero calls). The node's attrs carry `export_revision` and
+  `export_fingerprint` for this.
+- `sync_unit_of(attrs, *, config=None, name=None) -> (unit_key, label) | None`: the smallest part
+  of the source a node can sync as (for a CAD connector, one document); None means the whole
+  source. The two keywords are optional and every connector accepts them: `config` is the
+  source's stored config, for a connector whose unit depends on it (a source tracked as one
+  element, with no selection, syncs whole and answers None); `name` is the node's own name when
+  the caller holds it, used only for the label (attrs do not carry it; without it the label is
+  the unit key). A connector that needs neither ignores them.
+- `narrow_config(config, unit_key) -> dict`: a COPY of the source config limited to that unit;
+  raises `ValueError` for a unit the config does not track. The stored config is never changed.
+- `unit_key_prefix(unit_key) -> str`: the `external_ref` prefix that every entity of the unit
+  has; the runtime applies a unit sync's result only under it.
+- `merge_cursor(old, new, unit_key) -> dict`: the source cursor after a unit sync, keeping every
+  other unit's entries.
+- `sync_call_budget() -> bool`: True when the provider counts and bills calls.
+- `estimate_sync_calls(unit_key, element_kinds) -> int`: an upper bound on a unit sync's calls,
+  computed with zero calls.
+- `async quota_state(settings, redis, source)`: the call meter's state for the source's account
+  ledger (used, allowance, band), or None; zero calls.
+- `notices_are_free(source) -> bool` and `acknowledge_notice(source) -> None`: whether change
+  notices arrive by a healthy push subscription, and marking the source's pending change
+  generation seen when a notice is recorded (the caller commits).
+- `display_label: str`: the provider's display word, data for user-facing copy.
+
+A unit sync writes a `Sync` row with its `unit_key`; a connector without `sync_unit_of` syncs
+whole.

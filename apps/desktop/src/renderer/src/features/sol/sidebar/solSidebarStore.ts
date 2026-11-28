@@ -25,9 +25,10 @@ export interface SolSidebarState {
   reset: () => void
 }
 
-/** The screen name the sidebar reports and copies itself from; detail routes by their kind. */
+/** The screen name the sidebar reports and copies itself from; detail routes by their kind.
+ *  SOLUSDEV-330: the widgets view is part of the Workspace, so it reports `workspace`. */
 export function sidebarKey(route: ShellRoute): string {
-  return route.name
+  return route.name === 'widgets' ? 'workspace' : route.name
 }
 
 export function clampSidebarWidth(width: number): number {

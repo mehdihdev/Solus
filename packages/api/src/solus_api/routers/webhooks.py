@@ -46,10 +46,12 @@ from solus_api.core.errors import APIError
 from solus_api.deps import SessionDep, SettingsDep
 from solus_api.models import Source, SourceStatus
 from solus_api.services.connections import account_ref_for, invalidate_listing
+from solus_api.services.node_sync.change_notices import NoticeOutcome, on_change_notice
 from solus_api.services.onshape_webhooks import (
     DEFAULT_QUIET_SECONDS,
     TRANSLATION_COMPLETE_EVENT,
     claim_schedule,
+    dirty,
     hint_state,
     save_state,
     state_for,
@@ -114,17 +116,30 @@ async def _drain_bounded(request: Request) -> bytes:
     return b"".join(chunks)
 
 
-async def _defer_onshape_recovery(session: AsyncSession, source: Source) -> None:
+async def _locked_notice(session: AsyncSession, source: Source, unit: str | None) -> NoticeOutcome:
+    """The notice on the Source row locked and read afresh (P8b r4 [0]). The hint's commit let
+    the lock go, so a CAD write's hold and owed reconcile may have landed since; the notice's
+    acknowledge must see them, not overwrite them with the copy read before. The source row is
+    locked before the notice touches its unit rows: the same order as the Apply and the
+    revoke. The caller commits."""
+    await session.refresh(source, with_for_update=True)
+    return await on_change_notice(session, source, unit and [unit], "webhook")
+
+
+async def _defer_onshape_recovery(session: AsyncSession, source: Source, unit: str | None) -> None:
     from datetime import timedelta
 
     from solus_api.models import utcnow
 
     if source.type.value == "onshape":
-        await session.refresh(source, with_for_update=True)
-        save_state(
-            source,
-            {**state_for(source), "recover_after": (utcnow() + timedelta(days=1)).isoformat()},
-        )
+        # P8b r3 [0]: the bump is committed, so its notice is recorded (a mark, no connector
+        # call); only the queueing is skipped at a limiter. The recovery is deferred only while
+        # the change is still owed (a notice that acknowledged it leaves nothing to recover).
+        await _locked_notice(session, source, unit)
+        state = state_for(source)
+        if dirty(state):
+            recover_after = (utcnow() + timedelta(days=1)).isoformat()
+            save_state(source, {**state, "recover_after": recover_after})
         await session.commit()
 
 
@@ -133,6 +148,7 @@ class _Hint:
     """What an accepted Onshape delivery asks of us."""
 
     schedule: bool
+    unit: str | None = None  # the tracked document the delivery names (P8-28)
 
 
 _NO_HINT = _Hint(schedule=False)
@@ -221,9 +237,11 @@ async def _accept_onshape_hint(
         return _NO_HINT
     state, should_enqueue = claim_schedule(state)
     save_state(source, state)
+    if not should_enqueue:  # a change inside another delivery's lease: marked, never queued
+        await on_change_notice(session, source, document and [document], "webhook")
     await session.commit()
 
-    return _Hint(schedule=should_enqueue)
+    return _Hint(schedule=should_enqueue, unit=document)
 
 
 @router.post("/{provider}/{source_id}/{token}", status_code=204)
@@ -268,6 +286,7 @@ async def provider_webhook(
         logger.info("webhook rejected provider=%.32r source=%s", provider, source_id)
         raise APIError(404, "not_found", "Unknown webhook endpoint")
 
+    hint = _NO_HINT  # another provider's delivery names no unit
     if provider == "onshape":
         # Bound the work an AUTHENTICATED source can cause before any of it (row lock,
         # commit, Redis write) is done, for deliveries that will not schedule a sync too.
@@ -295,11 +314,15 @@ async def provider_webhook(
     limiter = getattr(request.app.state, "webhook_limiter", None)
     if limiter is None:
         logger.error("webhook limiter is not configured; refusing to schedule work")
-        await _defer_onshape_recovery(session, source)
+        await _defer_onshape_recovery(session, source, hint.unit)
         return Response(status_code=204)
     if limiter.bump(str(source_id)) > WEBHOOK_DELIVERIES_PER_DAY:
         logger.warning("webhook delivery budget spent source=%s", source_id)
-        await _defer_onshape_recovery(session, source)
+        await _defer_onshape_recovery(session, source, hint.unit)
+        return Response(status_code=204)
+    notice = await _locked_notice(session, source, hint.unit)
+    await session.commit()  # P8-28: synced only when every unit the notice marked is automatic
+    if not notice.queues:
         return Response(status_code=204)
 
     if source.status is not SourceStatus.CONNECTED:
@@ -317,11 +340,11 @@ async def provider_webhook(
     cache = getattr(request.app.state, "integration_cache", None)
     if cache is not None and provider != "onshape":
         await invalidate_listing(cache, provider=provider, account_ref=account_ref_for(source))
-    background.add_task(_probe_source, request.app, source_id)
+    background.add_task(_probe_source, request.app, source_id, hint.unit)
     return Response(status_code=204)
 
 
-async def _probe_source(app: FastAPI, source_id: uuid.UUID) -> None:
+async def _probe_source(app: FastAPI, source_id: uuid.UUID, unit_key: str | None = None) -> None:
     """Schedule the ordinary sync for this source.
 
     Deliberately the SAME path a manual trigger and the sweep take, so a webhook
@@ -353,6 +376,7 @@ async def _probe_source(app: FastAPI, source_id: uuid.UUID) -> None:
                 quiet=True,
                 _job_id=worker.quiet_job_id(source_id),
                 _defer_by=settings.onshape_quiet_period_seconds,
+                unit_key=unit_key,
             )
             return
         if pool is not None:
@@ -374,6 +398,7 @@ async def _probe_source(app: FastAPI, source_id: uuid.UUID) -> None:
                     artifact_store=getattr(state, "artifact_store", None),
                     webhook_callback_base=settings.public_api_base_url,
                     label="webhook",
+                    unit_key=unit_key,
                 )
             except Exception:  # noqa: BLE001 — a webhook must never surface an error
                 logger.exception("webhook-triggered sync failed source=%s", source_id)

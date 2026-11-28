@@ -4,6 +4,7 @@ import * as workspaceSession from '../../graph/workspaceSession'
 import { ScenePanel } from './ScenePanel'
 import { listSceneModels, importSceneModel } from './sceneApi'
 import { listEntities, uploadArtifact } from '../../../lib/api/resources'
+import { api } from '../../../lib/api/client'
 vi.mock('./SceneViewer', () => ({ SceneViewer: () => <div>3D scene</div> }))
 vi.mock('./sceneApi', () => ({
   listSceneModels: vi.fn(),
@@ -116,6 +117,35 @@ it('keeps compact scene management in a closed inline disclosure', async () => {
   expect(settings).toContainElement(screen.getByLabelText('Fixture CAD translation X'))
   expect(container.querySelector('details article')).not.toBeNull()
   expect(screen.getByText('3D scene').closest('details')).toBeNull()
+})
+
+it('offers no CAD import or CAD binding control and sends no CAD request', async () => {
+  const request = vi.spyOn(api, 'request').mockResolvedValue([])
+  vi.mocked(listSceneModels).mockResolvedValue([
+    {
+      id: 'model',
+      robot_id: 'robot',
+      name: 'Fixture model',
+      version: 1,
+      source_current: true,
+      bindings: [],
+      model: { links: [], joints: [], warnings: [] }
+    }
+  ] as never)
+  try {
+    render(<ScenePanel projectId="p" />)
+    await screen.findByRole('option', { name: 'Bench robot' })
+    await screen.findByRole('heading', { name: 'Fixture model' })
+    expect(screen.queryByRole('button', { name: /CAD/i })).toBeNull()
+    expect(screen.queryByLabelText(/CAD source/i)).toBeNull()
+    expect(screen.queryByRole('region', { name: /CAD/i })).toBeNull()
+    expect(screen.getByLabelText('Local URDF or MJCF')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Import model' })).toBeInTheDocument()
+    const paths = request.mock.calls.map(([path]) => path)
+    expect(paths.filter((path) => /cad-(sources|imports|bindings)/.test(path))).toEqual([])
+  } finally {
+    request.mockRestore()
+  }
 })
 
 it('refuses an import when the account changes across the empty mesh-upload await', async () => {

@@ -1,0 +1,113 @@
+{
+  "runs": [
+    {
+      "id": "00000000-0000-4000-8000-000000000020",
+      "robot_id": "00000000-0000-4000-8000-000000000010",
+      "subject": {
+        "kind": "robot",
+        "root_id": "00000000-0000-4000-8000-000000000010",
+        "part_ids": [
+          "00000000-0000-4000-8000-000000000011",
+          "00000000-0000-4000-8000-000000000012"
+        ],
+        "source": "live"
+      },
+      "session_ids": [
+        "00000000-0000-4000-8000-000000000030"
+      ],
+      "session_id": "00000000-0000-4000-8000-000000000030",
+      "name": "Sweep 1",
+      "origin": "live",
+      "status": "completed",
+      "started_at": "2026-11-04T09:00:00Z",
+      "ended_at": "2026-11-04T09:00:30Z",
+      "packet_count": 4,
+      "drop_count": 0,
+      "recorded_count": null,
+      "artifact_id": "00000000-0000-4000-8000-000000000040",
+      "baseline": true,
+      "pinned": false,
+      "recording_mode": null
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000021",
+      "robot_id": null,
+      "subject": {
+        "kind": "part",
+        "root_id": "00000000-0000-4000-8000-000000000013",
+        "part_ids": [
+          "00000000-0000-4000-8000-000000000013"
+        ],
+        "source": "live"
+      },
+      "session_ids": [
+        "00000000-0000-4000-8000-000000000031",
+        "00000000-0000-4000-8000-000000000032"
+      ],
+      "session_id": "00000000-0000-4000-8000-000000000031",
+      "name": "Sweep 2",
+      "origin": "live",
+      "status": "completed",
+      "started_at": "2026-11-04T09:00:00Z",
+      "ended_at": "2026-11-04T09:00:30Z",
+      "packet_count": 2,
+      "drop_count": 0,
+      "recorded_count": null,
+      "artifact_id": "00000000-0000-4000-8000-000000000041",
+      "baseline": false,
+      "pinned": true,
+      "recording_mode": null
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000022",
+      "robot_id": "00000000-0000-4000-8000-000000000010",
+      "subject": {
+        "kind": "robot",
+        "root_id": "00000000-0000-4000-8000-000000000010",
+        "part_ids": [
+          "00000000-0000-4000-8000-000000000011"
+        ],
+        "source": "sim_session"
+      },
+      "session_ids": [],
+      "session_id": null,
+      "name": "Sweep 3",
+      "origin": "sim",
+      "status": "completed",
+      "started_at": "2026-11-04T09:00:00Z",
+      "ended_at": "2026-11-04T09:00:30Z",
+      "packet_count": 2,
+      "drop_count": 0,
+      "recorded_count": null,
+      "artifact_id": "00000000-0000-4000-8000-000000000042",
+      "baseline": false,
+      "pinned": false,
+      "recording_mode": null
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000023",
+      "robot_id": "00000000-0000-4000-8000-000000000010",
+      "subject": {
+        "kind": "robot",
+        "root_id": "00000000-0000-4000-8000-000000000010",
+        "part_ids": [],
+        "source": "recording"
+      },
+      "session_ids": [],
+      "session_id": null,
+      "name": "Imported sweep",
+      "origin": "recorded",
+      "status": "completed",
+      "started_at": "2026-11-04T09:00:00Z",
+      "ended_at": "2026-11-04T09:00:30Z",
+      "packet_count": 2,
+      "drop_count": 0,
+      "recorded_count": null,
+      "artifact_id": "00000000-0000-4000-8000-000000000043",
+      "baseline": false,
+      "pinned": false,
+      "recording_mode": null
+    }
+  ],
+  "next_cursor": "00000000-0000-4000-8000-000000000023"
+}

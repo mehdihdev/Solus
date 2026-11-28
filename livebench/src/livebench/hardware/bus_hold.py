@@ -3,8 +3,8 @@
 `open_bus` claims the device from the serial owner as a `bus_operation` of the requesting member,
 opens its channel through the transport registry, asks the driver's optional `bus_ops` for a
 `BusOps`, and returns a `BusHandle`: wire dicts only, one lock around every method, so a poll
-thread and a write thread never interleave frames. Only a device on THIS machine is opened:
-writes over a robot computer are not built (Q7). Nothing here opens a port except `open_bus`.
+thread and a write thread never interleave frames. A device behind a robot computer is opened
+through its relay by the caller's routed facade (SOLUSDEV-330 P12). Only `open_bus` opens a port.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from livebench.local import LocalDevice
 
 _ONE_RESPONDER = "exactly_one_responder"
-_NOT_HERE = "Plug the adapter into this computer: writes over a robot computer are not built yet."
+_NOT_HERE = "The adapter is no longer connected."
 _CLOSED = "The bus is closed: open it again."
 _WRITABLE = frozenset({"id", "torque_enable"})  # offsets change only via apply_calibration
 _NO_SOLE = "No motor has been confirmed alone on the bus: run the check first."

@@ -30,6 +30,7 @@ from solus_api.agent.tools.hardware_bus_gate import (
     card_device_words,
 )
 from solus_api.agent.tools.hardware_bus_names import RUN_GUIDED, STOP_LABEL
+from solus_api.agent.tools.hardware_bus_write import routed_delay
 from solus_api.agent.tools.hardware_card_words import _line_row, _refusal_of
 from solus_api.agent.tools.hardware_guided_step import StepParking, running_for, step_words
 from solus_api.agent.tools.shapes import ToolErrorCode
@@ -39,6 +40,7 @@ from solus_api.hardware.config import DEVICE_REF_PATTERN
 from solus_api.hardware.guided import BUSY_WORDS, OPERATIONS, StartRefused
 from solus_api.hardware.guided_plan import GuidedPlan, PlanRefused, derive_plan
 from solus_api.hardware.sim_arm import device_words
+from solus_api.livebench.robot_link import bus_route
 from solus_api.livebench.sessions import DeviceBusyError
 
 logger = logging.getLogger("solus.agent.tools.hardware_guided")
@@ -139,12 +141,14 @@ class RunGuided(BusCard):
             raise bus_refusal(self.project_id, self.user_id, ref, BUSY_WORDS)
         choice = {key: args[key] for key in _SOURCE_KEYS if key in args}
         target, plan = await self._derive(ref, choice, steps)
+        delay = await routed_delay(self, target)
         return {
             "target": _plain(target.stamp()),
             "plan": None if plan is None else _wire(plan),
             "steps": steps,
             "choice": choice,
             "conversation_id": str(conversation),
+            **({"delay": delay} if delay else {}),
         }
 
     async def _derive(
@@ -241,6 +245,7 @@ class RunGuided(BusCard):
             raise bus_refusal(
                 self.project_id, self.user_id, ref, CHANGED, ToolErrorCode.UNAVAILABLE
             )
+        await routed_delay(self, target)
         handle = await self._open(target)
         try:
             op = await OPERATIONS.start(
@@ -258,18 +263,20 @@ class RunGuided(BusCard):
             raise bus_refusal(
                 self.project_id, self.user_id, ref, refused.words, ToolErrorCode.UNAVAILABLE
             ) from None
+        started = {"steps": len(plan.steps), "writes": plan.writes, "routed": bool(target.route)}
         async with self.sessions() as session:
             await self._emit(
                 session,
-                [("hardware.guided_started", {"steps": len(plan.steps), "writes": plan.writes})],
+                [("hardware.guided_started", started)],
             )
             await session.commit()
         return {"operation_id": op.id, "steps": len(plan.steps), "first": plan.steps[0].title}
 
     async def _open(self, target: BusTarget) -> Any:
         try:
-            return await asyncio.to_thread(
-                self.local.open_bus,
+            return await bus_route.open_bus_owned(
+                self.local,
+                target.route,
                 target.device_ref,
                 target.driver_id,
                 target.params,

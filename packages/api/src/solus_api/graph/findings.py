@@ -34,6 +34,11 @@ from solus_api.core.errors import APIError
 from solus_api.core.pagination import cursor_filter, encode_cursor, page_meta
 from solus_api.graph import kinds
 from solus_api.graph.edges import write_edge
+from solus_api.graph.recorded_findings import (
+    RECORDED_RESOLVE_REFUSED,
+    is_recorded_finding,
+    recorded_finding_clause,
+)
 from solus_api.models import Domain, GraphEdge, GraphEntity, SolusEntry, SolusSection, utcnow
 from solus_api.services.activity import record_project_activity
 from solus_api.services.solus_config import MAX_TEXT_CHARS, add_text_entry
@@ -185,14 +190,17 @@ async def list_findings(
     robot: uuid.UUID | None = None,
     cursor: str | None = None,
     limit: int = 100,
+    run: uuid.UUID | None = None,
 ) -> tuple[list[GraphEntity], dict[str, Any]]:
     """Newest first. `last_seen` moves with `updated_at` on every raise, so the row's own
-    timestamp orders and pages this (a status change also bumps it — acceptable for a hint)."""
+    timestamp orders and pages this (a status change also bumps it — acceptable for a hint).
+    A recording's findings only when `run` names it (SOLUSDEV-330 P6, findings.md §2a)."""
     stmt = select(GraphEntity).where(
         GraphEntity.project_id == project_id,
         GraphEntity.kind == kinds.FINDING,
         GraphEntity.deleted_at.is_(None),
         GraphEntity.attrs["status"].astext == status,
+        recorded_finding_clause(run),
     )
     if severity is not None:
         stmt = stmt.where(GraphEntity.attrs["severity"].astext == severity)
@@ -237,6 +245,7 @@ async def count_findings_by_severity(
             GraphEntity.kind == kinds.FINDING,
             GraphEntity.deleted_at.is_(None),
             GraphEntity.attrs["status"].astext == status,
+            recorded_finding_clause(),
         )
         .group_by("severity")
     )
@@ -447,6 +456,8 @@ async def resolve_finding(
 ) -> tuple[SolusEntry, GraphEdge | None]:
     """→ `resolved`; ONE `.solus` errors entry (ErrorMeta payload); `fixed_by` when named."""
     row = await _load_for_write(session, project_id, finding_id)
+    if is_recorded_finding(row.attrs):  # what Resolve files every member reads (findings.md §2a)
+        raise APIError(409, "conflict", RECORDED_RESOLVE_REFUSED)
     if fix_ref is not None:
         await _live_subjects(session, project_id, [fix_ref])
     a = row.attrs

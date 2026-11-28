@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from solus_api.graph.edges import projected_copy
+from solus_api.graph.recorded_findings import recorded_finding_clause
 from solus_api.models import (
     GraphEdge,
     GraphEntity,
@@ -33,6 +34,19 @@ ONBOARDED_BY: Final = "onboarded_by"
 #: A machine's attrs only its owner reads (M38, SOLUSDEV-326): its command history, the devices
 #: it has seen and what each member dismissed. Every model-facing read drops them for everyone.
 OWNER_ONLY_MACHINE_ATTRS: Final = frozenset({"recent_commands", "devices", "dismissed"})
+#: What a generic graph read answers of a bench run's `summary`; nothing else of the record
+#: (SOLUSDEV-330 P5b, docs/api/bench-runs.md "A run record in the generic graph reads").
+RUN_PUBLIC_SUMMARY: Final = ("id", "name", "origin", "status", "started_at", "ended_at")
+
+
+def public_run_attrs(attrs: Mapping[str, Any]) -> dict[str, Any]:
+    """A bench run's attrs as a generic graph read answers them: `summary` cut to
+    RUN_PUBLIC_SUMMARY, and no other key. Never raises on a malformed record (an absent or
+    non-mapping summary answers {}). The run routes are the read path for everything else."""
+    summary = attrs.get("summary")
+    if not isinstance(summary, Mapping):
+        return {}
+    return {"summary": {key: summary[key] for key in RUN_PUBLIC_SUMMARY if key in summary}}
 
 
 def visible_to(viewer_id: UUID | None) -> ColumnElement[bool]:
@@ -77,7 +91,9 @@ class GraphReadScope:
     def branch_for_source(self, source_id: UUID) -> str | None:
         return dict(self.source_branches).get(source_id)
 
-    def entity_predicate(self, *, include_hidden: bool = False) -> ColumnElement[bool]:
+    def entity_predicate(
+        self, *, include_hidden: bool = False, include_recorded: bool = False
+    ) -> ColumnElement[bool]:
         """The project's entities in this view. `include_hidden` opts out of the viewer clause,
         for reads that must never be one person's (telemetry resolution)."""
         ordinary = select(Source.id).where(
@@ -95,6 +111,7 @@ class GraphReadScope:
             visible_to(self.viewer_id)
             if self.viewer_id is not None and not include_hidden
             else true(),
+            true() if include_recorded else recorded_finding_clause(),  # for reads that name it
         )
 
     def hides(self, attrs: Mapping[str, Any]) -> bool:

@@ -29,6 +29,7 @@ from solus_api.hardware.config import (
 )
 
 from livebench.hardware.channel import Channel, Frame
+from livebench.hardware.driver import DriverStamps
 from livebench.plugins.mavlink.mavlink_codec import MavlinkMessage, MavlinkParser
 from livebench.plugins.mavlink.mavlink_definitions import (
     ATTITUDE,
@@ -172,6 +173,7 @@ class MavlinkSource:
 class MavlinkDriver:
     driver_id: ClassVar[str] = DRIVER_ID
     requires_packages: ClassVar[tuple[str, ...]] = ("pymavlink",)
+    stamps: ClassVar[DriverStamps] = "host"
     display_name: ClassVar[str] = "MAVLink autopilot link"
     transports: ClassVar[frozenset[TransportKind]] = frozenset(
         {TransportKind.WIFI, TransportKind.ETHERNET, TransportKind.USB_SERIAL}

@@ -780,7 +780,11 @@ nvidia_smi: bool, ngspice: version | null}`), `isaac` only from its probe's `ava
 - `sim.map_to_parts` (`agent/tools/sim_mapping.py`, SOLUSDEV-322 P5-T1) registers whenever a person
   is bound. Arguments: `{provider, session_id?, model_entity_id?, channels: [{device_id,
 joint_name}] ≤ 64, robot_id?}` (strict, closed; ids are uuid text; a `session_id` must be a live
-  ledger row of that provider in this project). Matching per channel, first rung with candidates:
+  ledger row of that provider in this project). With `robot_id`, the candidate parts are that
+  robot's parts as the bench reads them: what its topology edges reach
+  (`livebench/focus_scope.focus_entity_ids`, in the viewer's scope, so hardware another member
+  keeps out of the graph is never a candidate), plus any part whose `attrs.robot_id` names the
+  robot. Matching per channel, first rung with candidates:
   the bound `simulation_model`'s joint binding `name` → a live part whose normalized name is the
   joint or whose hardware config carries a telemetry channel `<joint>.<signal>` → (P6, not yet) the
   generated model's URDF joint names. Exactly one candidate maps; none or several stay unmapped.
@@ -957,6 +961,766 @@ appliable, predicted, matrix: {changed, changed_count, truncated}, apply, next}`
      `{applied, rerun: {decision, sim_result_id, values, verdict}}`. A re-run that cannot happen
      says why. One that fails after the write is `rerun: {decision: failed, reason}` beside
      `applied`, and logged (M4): the change stands and is reported, never hidden behind an error.
+
+## 8a. The Simulation node (SOLUSDEV-330 P9)
+
+**Authority:** decision 40 of `docs/qa/INTERIM_SOLUSDEV-330-live-bench.md` §1 (9.1: a test lives
+in `.solus`; 9.2: a picked scene reaches SOL as an id, server-resolved, bench surface only),
+ADR-044, CLAUDE.md §7. The Workspace's Simulation node is a client-only anchor with a side panel
+([workspace-navigation.md](../architecture/workspace-navigation.md)). The panel lists the
+person's simulators, the scene files in their sim folders, the project's simulation models (the
+scene nodes, each with `Run`), the project's tests (`.solus` › Tests, [solus.md](solus.md) §1)
+and `Run on Live Bench`. The server side is six pieces: what a scene node is, one read route,
+the scene turn, the ledger's `created_by`, a test's run in sim, and the seam to the look
+cadence; P9H adds a test's run on hardware (below). Shared code names no simulator: a provider is a word from the ledger row or from
+`sim.available`'s rows, and only the read route (`routers/bench_simulation.py`) names the
+companion's tools, as `routers/isaac_connection.py` does.
+
+### What a scene node is (`livebench/sim_scenes.py`)
+
+A scene node is a graph entity of a kind in `contracts/action_gate.SCENE_NODE_KINDS` (today
+`("simulation_model",)`), live, of this project, that the viewer may see. "May see" is all of:
+
+- the entity passes the bound scope (`current_scope(project_id).entity_predicate()`);
+- every entity its definition binds (`attrs.simulation_model` parsed as
+  `agent/tools/isaac_models.SimulationModel`, `.entity_ids()`) passes it too;
+- its `attrs.robot_id`, when set, names a robot the scope shows.
+
+One missing piece is "not found", with no difference a caller can see. A world FILE is not a
+scene node: it is a file on the person's machine that only their companion lists, by a
+root-relative path, so it is listed as text and has no `Run` of its own. A `bench_scene_model`
+(the bench's imported URDF/MJCF scene) is not one either: no simulator tool puts it into a world,
+so a `Run` on it would start nothing.
+
+```text
+MAX_SCENE_ROWS       = 200   # one panel; the rest counted
+SCENE_NAME_MAX_CHARS = 120   # = SimulationModelCreate.name's bound
+SceneNode {id: UUID, name: str, robot_id: UUID|null, robot_name: str|null, parts: int, joints: int, compiled: bool}
+scene_node(session, project_id, scene_id) -> SceneNode | None
+scene_nodes(session, project_id) -> (rows by name then id, the count left out)
+```
+
+`parts` is the number of the model's links, `joints` of its joints, `compiled` whether
+`attrs.artifacts.mjcf` is set. Both functions read in the BOUND scope (the caller binds it) and
+never raise on a malformed node: it is left out and counted in a log line with ids only. A
+model's name is data: it is answered as stored, and every reader quotes or renders it as text.
+
+### The read route
+
+`GET /api/v1/projects/{project_id}/bench/simulation` (`routers/bench_simulation.py`, models
+`livebench/sim_panel_types.py`). Authenticated (`ProjectCtx`), `require_verified` at the router,
+`require_role(ctx, Role.MEMBER)` (a viewer is `403`), team-scoped (a non-member project is
+`404`). At most 20 a minute per (user, project) (`bench_simulation_limiter`, 60 s): the 21st is
+`429` `Too many simulation reads; wait a minute` with `Retry-After: 60`, and emits
+`rate_limit.exceeded {budget: "bench_simulation", retry_after_seconds: 60}`. It starts, opens and
+stops nothing.
+
+What it reads, for the caller only, in order:
+
+1. `scenes`: `sim_scenes.scene_nodes` in the caller's bound scope.
+2. `owned_world`: `SessionsLedger.running`, the first live `owner = "sol"` row of the project;
+   `yours` is its `created_by` equal to the caller.
+3. `runner`: whether this API has a local runner (`get_bench_local(request) is not None`): bench
+   sessions and `bench.run_test` exist only there.
+4. Only when the caller's bridge holds a session (`bridge.get(user, team, project)`): the caller's
+   owned READ tools, built as `routers/isaac_connection.py` builds them (the caller's ids, no
+   artifact store, no hub). Under ONE `asyncio.wait_for(..., 8.0)` (`READ_WALL_SECONDS`, the
+   companion's whole share of the read): `SimAvailability(...).handler({})` over a fresh
+   `ToolRegistry` holding only the probe tools that exist, and the two list tools
+   (`gazebo.list_worlds` → `worlds[].path`, `isaac.list_stages` → `stages[].path`, each with
+   `roots`), gathered. A list tool's `ToolException` answers no files for that provider and
+   leaves the others. A timeout answers `companion: "timed_out"`, with `simulators` from the
+   same handler over an EMPTY registry and no files. Without a bridge session:
+   `companion: "not_connected"`, the simulators from the handler over an empty registry (its rows
+   then say the companion is offline), and no files.
+5. `simulators`: every `sim.available` row whose provider is not in `NOT_SCENE_SIMULATORS`
+   (`calculators`, `ngspice`: they run no scene), mapped (`runnable_here` → `runnable`,
+   `running_sessions.owned/attached` → `owned_running` / `attached_running`), `capabilities`
+   dropped. `sim.available`'s own answer and text do not change.
+
+```text
+BenchSimulationOut {
+  runner: bool,                                       # this API has a local runner
+  companion: connected|not_connected|timed_out,
+  simulators: [SimulatorRow] ≤ 8,
+  scenes: [SceneRow] ≤ 200, scenes_more: int ≥ 0,
+  files: [SceneFileRow] ≤ 500, files_more: int ≥ 0, files_dropped: int ≥ 0,
+  roots: int ≥ 0 | null,                              # the companion's count of sim roots, never their names
+  owned_world: OwnedWorld | null                      # a live owner="sol" world in this project
+}
+SimulatorRow {provider: ^[a-z][a-z0-9_]{0,31}$, on_server: bool, installed: bool|null, version: str ≤ 64 | null, connected: bool,
+              runnable: bool, owned_running: int ≥ 0, attached_running: int ≥ 0, reason: str ≤ 300 | null}
+SceneRow     {id: UUID, name: str ≤ 120, robot_id: UUID|null, robot_name: str ≤ 120 | null, parts: int, joints: int, compiled: bool}
+SceneFileRow {provider: ^[a-z][a-z0-9_]{0,31}$, ref: str (the path rule)}
+OwnedWorld   {provider: ^[a-z][a-z0-9_]{0,31}$, yours: bool}
+```
+
+`on_server` is true for a provider this deployment runs itself and false for one read off the
+person's machine; the panel words a row "on this Solus" from it, never from the provider's name.
+A version read off the person's machine that is empty or longer than 64 characters is null.
+
+Every model is frozen and `extra="forbid"`. **Companion results are untrusted data.** Each
+`path` must match `agent/tools/gazebo_models.RelPath` (at most 16 plain components, no `..`, no
+leading `/`, no dotfiles, at most 512 characters); one that does not is dropped and counted in
+`files_dropped`; rows past 500 (`MAX_FILE_ROWS`) are counted in `files_more`; any `owned` or
+`owner` key in a result is ignored; a `roots` that is not a non-negative int is null. Nothing
+from a companion result is logged but counts. The route is a direct READ site of owned tools: no
+writer, no `invoke_stored` and no registry invoke is reachable from it.
+
+### The scene turn: `MessageCreate.scene`
+
+The panel's `Run` on a simulation model sends a SOL turn with `scene: <the model's id>` and
+`surface: "bench"`, and no `content` ([API-implementation.md](API-implementation.md) §11; the
+contract: `docs/contracts/action-gate.md` item 4). The field is an id, never a path or a name.
+It is exclusive with `content`, `screenshot`, `resume_confirmation_id`, `process_prompt`,
+`notice` and `answer` (`422`), and is taken only with `surface: "bench"` (`422` `a scene is
+picked on the bench surface only` otherwise).
+
+The server resolves the node in the caller's bound scope (`routers/sol_bench_scene.py`'s `scene_prompt`, the scene node rules above). Any reason it is not a scene node for the caller
+(hidden, deleted, another team's, another kind, a random id) answers one `422 validation_error`
+`That scene is not available.`, with no turn stored and no model call. Otherwise Solus writes
+the turn's words itself from the stored node:
+
+```text
+The person picked a scene in the Simulation panel: the simulation model {name} (model_entity_id {id};
+{parts} parts, {joints} joints). Run it on Live Bench: if no world Solus started for them is running
+here, list their worlds and start one; put this model in that world; then start a bench session on
+that world and model so the bench shows it.
+```
+
+`{name}` is `json.dumps` of the node's name made one line and cut to 120 characters (quoted data,
+never raw); the line names no simulator. `record_scene` stores the user turn authored by Solus
+(`attrs = {authored_by: "solus", scene: <id>}`) and emits `bench.scene_picked {scene_id}`. The
+turn forces confirmation, as every bench turn already does (the desktop sends
+`force_confirmation: true` on the bench surface), so it grants and removes nothing: it sends only
+the Build policy's owned auto-tools to the gate. It does NOT card a simulator SOL starts itself:
+the simulator tools decide by their own per-call hook (`agent/dynamic_gate.needs_card`:
+`open_world` and a writer in a world Solus owns need no card, [gazebo-integration.md](gazebo-integration.md),
+"The per-call hook"). The turn's tools, mode and gates are those of any bench turn. No notice cap
+and no debounce apply: a scene turn is the person's own click, like a typed turn, counted by
+SOL's usual per-person limits (20 calls a minute) and credits; no session exists yet, so no bench
+model-call ledger kind is counted. SOL then starts a world Solus owns, puts the model in it and
+opens a bench session with its existing tools; the bench adopts that session as it adopts every
+SOL-started session.
+
+### The ledger's `created_by`
+
+`SimSessionRecord` answers `created_by: UUID | None` (the column exists;
+[sim-session.md](../schemas/sim-session.md)). The read route's `owned_world.yours` and
+`bench.run_test`'s choice of world read it. Who owns a session does not change.
+
+### A test's run in sim (`bench.run_test`)
+
+`bench.run_test {test_id, step: start|judge = start, where: sim|hardware = sim}` is one tool of
+two steps, not a card, registered only with a local runner; its services are
+`livebench/sim_tests/sim_test_runner.py` (`start_test`, `judge_test_run`). The tool and its
+registration are in [bench-tools.md](bench-tools.md). **No tool calls another tool**: start
+answers the routine call to make next, and SOL makes it through its own per-call gate. Each
+refusal below is a `ToolException` result with one fixed sentence, never an exception past the
+registry.
+
+**start**, in order:
+
+1. `where: "hardware"` → the hardware start (below, "A test's run on hardware"; where
+   `hardware.run_routine` is not registered the tool answers `Hardware routines are off on this
+Solus, so this test can run in sim only.` before anything is read). `where: "sim"` →
+   `start_test`, which takes no `where`, and the steps below.
+2. A Guide turn refuses, as `bench.start_session`.
+3. The test is loaded in the member's scope (a live `tests` entry): `Test not found.`; a payload
+   that does not parse, or a rule id the bench no longer has → `This test is not valid any more;
+save it again.` (`invalid_args`).
+4. Every part of the spec, driven and watched, must be a live part the member may see, else `This
+test names a part you cannot see; it cannot run for you.` (`not_found`; no part name answered).
+5. An unexpired running mark → `This test is already running.` (`unavailable`). An EXPIRED mark is
+   cleared first (the lazy expiry): the result `not_judged`, `not_finished` is written and
+   `bench.test_judged` emitted. It touches no session, recording or seam unless the caller is the
+   mark's `started_by`; then, and only then, it also does judge steps 7 and 8's cleanup for that
+   mark. A teammate's start never stops the starter's session or recording. An unexpired mark of
+   either kind, sim or hardware, refuses; an expired hardware mark is judged `not_finished` with
+   no session id, Run id or end reason, and its cleanup (a mark that opened nothing) only commits.
+6. The world: `SessionsLedger.running` rows of the project with `owner = "sol"` and no
+   `ended_at`. Of those whose `created_by` is the member, the first whose provider the bench can
+   stream (a tag of `BenchSessionIn`'s config union) → that one; when they own only rows it cannot
+   stream → `This simulator cannot stream to the bench.` (`unavailable`). When they own none, one
+   of a teammate → `A world
+Solus started for a teammate is running in this project; a test runs in your own world.`
+   (`unavailable`). Else the routed answer `{"routed": true, "say": "No world Solus started for
+you is running here. Start one with your simulator tools (list your worlds, open one, put the
+model in it), then call bench.run_test again."}`, not an error.
+7. The world's name: a row with `scene_name` null → `The world Solus started has no name Solus
+can read; open it again with your simulator tools.` (`unavailable`), checked before any alias
+   is read.
+8. The joints, for the DRIVEN parts only (the waypoints' targets or the sweep's part): each part's
+   `attrs.sim_aliases` rows with the row's provider whose `device_id` is
+   `<scene_name>/<model>/<joint>` (three components, each name-shaped). A driven part with none → `A
+part of this test has no joint in this world; map it with sim.map_to_parts first.`
+   (`invalid_args`; the sentence goes on `Unmapped part ids: <ids>.`). More than one `<model>` →
+   `The parts of this test answer to more than one model in this world; map them to one model.`
+   (`invalid_args`). A watched-only part needs no alias.
+9. The routed call, from the STORED routine only, with every routine key present (an unused one
+   null): `{session_id, model, routine: <kind>, duration_s, joints: [<the joint of each driven
+part, in part_ids order>], waypoints: [{t_s, positions: {<joint>: rad}}] | null, sweep: {joint,
+lower, upper, speed_rad_s} | null}`, every number a float. Its routed digest is the sha256 of
+   the routine keys (`model`, `routine`, `duration_s`, `joints`, `waypoints`, `sweep`) with every
+   number as a float, so `1` and `1.0` give one digest and `session_id` and `dry_run` are
+   ignored: the same digest the judge takes of the routine a sim Run files.
+10. A robot to file for: the run hook files a Run only for a robot (`sim_runs.record_sim_run`),
+    and which model the routine tool will name is not known here. So a live simulation model of
+    the project (`SCENE_NODE_KINDS`, at most 16 read) whose `attrs.robot_id` is a live robot the
+    member may see (`robot_root`) passes; else a driven part on a robot (`robot_of_part`) passes;
+    else `A test's run can be filed only for a robot: neither this simulation model nor a part the
+test drives belongs to one. Nothing was started.` (`unavailable`). A project with some bound
+    model can still start a lone-part test whose run then files nothing; the judge's `NOT_YET`
+    sentence covers it. The reads' transaction then ends, so the project's lock is not held
+    while a session opens.
+11. The listening session: `bench_session_service.open_bench_session` as the member with
+    `via="sol"`, mode `sim`, config `{provider, world: <scene_name>, model}` (the default 1 s
+    window), `for_test=<the test's seat>` (its attach does not make the session a person's; the seat
+    is entered in the step the open returns, and a session being closed by a test's end is never
+    attached to). A provider the bench cannot stream → `This simulator cannot stream to the bench.`
+    (`unavailable`). The attach rule holds: when the caller's own live session already holds that
+    world (likely right after a scene turn), the test uses it (`opened_session` false); it never
+    attaches to a teammate's session. The bench adopts a new session in the windows of the parts it
+    resolves.
+12. A recording, no card: `run_recording_service.start_recording` with the name `Test · <name>` (one
+    line, at most 120), `origin="sim"` and the routed routine. With no recorder, when the session
+    already records, or when the recording is refused (a simulator session that has resolved none
+    of the robot's parts yet), the run id is null (logged by its code) and the test still runs. The open is committed before the
+    recording starts, then the recording.
+13. The running mark, under the project lock in one transaction. First the session is claimed:
+    another unexpired test of the project whose mark names this session → `Another test is
+running in this simulation. Wait for it to finish.` (`unavailable`). Then the mark is written,
+    re-loading the entry: a second start that also passed step 5 → `This test is already
+running.`; an edit since step 3 → `This test changed; run it again.` (`unavailable`). The mark
+    also stores the routed world's `scene_ref` (null when the ledger row has none). It expires at
+    start + `duration_s` + 120 s.
+14. The seam is armed (below), only once the mark is stored. Then
+    `bench.test_started {entry_id, session_id}`; commit; `graph.changed` (`entities_updated` 1).
+15. The answer: `{test_id, session_id, run_id, routed: true, next_tool: "<provider>.run_routine",
+next_args: <the routed call>, then: "Call bench.run_test with step judge when it returns."}`. In
+    the member's owned world that routine call parks no card. If anything after step 11 fails (the
+    busy-session refusal included), what THIS start did is undone before the refusal is answered,
+    also when the start is cancelled, after its transaction is rolled back (never under the
+    project's lock): the recording it started stopped; then the start leaves its seat on the
+    session, and the session is closed only when no unexpired test is left on it (one that attached
+    and has not stored its mark yet counts), a test opened it and no person's open has attached to
+    it; the seam disarmed only if this start armed it and no other test of the project runs on the
+    session. A commit that fails during the undo is rolled back and the stop and the close still
+    run; the start's own error, or its cancel, is what surfaces. A cancel waits for the undo and is
+    raised after it.
+
+**judge**, in order:
+
+1. A Guide turn refuses. `Test not found.`; no running mark → `This test is not running.`
+   (`invalid_args`); a mark started by someone else → `This test was started by a teammate; they
+judge it.` (`invalid_args`). Each of these touches nothing. Right after the teammate check, a
+   stored mark with `where: "hardware"` goes to the hardware judge (below), whatever `where` the
+   call gave: the stored mark decides. The steps here are a sim mark's.
+2. The sim Run: the project's live `bench_run` entities with `attrs.summary.origin = "sim"`,
+   created at or after the mark's start by the member, at most 16 (`JUDGE_LIST_RUNS`), newest
+   first, every session recording excluded (a Run whose `attrs.summary.session_ids` is not
+   empty; a Run a routine filed names none), the test's own by id too (it carries the same
+   routine, so its digest would match although no routine ran). The one whose routine digest,
+   provider and scene reference equal the mark's (no scene on either side is equal) is the run;
+   another such run, or one whose routine does not digest, means another routine ran. No run
+   before `expires_at` → `The routine has not filed its run yet; call bench.run_test with step
+judge again when it returns. If the routine has ended without filing a run, the test ends not
+judged when its time is up.` (`unavailable`): nothing is written, stopped or disarmed.
+3. The settle: when the run was filed less than 3 s ago (`JUDGE_SETTLE_SECONDS`), the judge
+   waits the difference, so the session's last window closes and its evaluator tick commits
+   before checks and findings are read.
+4. The checks: the session's checks in the member's view (`session_checks.visible_checks`), only
+   once assessed. A part is checked when its check holds at least one channel; for it, the
+   checkable rules are the `SIGNAL_RULES` that apply to its channels (`rule_applies`) and lack
+   nothing (no `unmet` row); a truncated check counts as checking nothing. A session that is gone
+   checks nothing.
+5. The findings: the project's live `finding` entities with `source = "observer"`, of this
+   session, last seen at or after the start, any status, on one of the test's parts (its
+   `attrs.subjects` holds a part id of the test, driven or watched), the newest 512
+   (`JUDGE_FINDINGS`) by `last_seen`. A test whose parts hold more rows than that is judged on
+   the newest 512, a stated bound: a session's observer findings are one row per rule and parts,
+   so a test's own parts do not reach it in practice.
+6. The verdict (`sim_tests/sim_test_verdict.judge_test`, pure), first match wins:
+   1. the test's fingerprint is not the mark's → `not_judged`, `test_changed`;
+   2. no matching run but another routine ran → `not_judged`, `other_routine`;
+   3. no matching run (only past `expires_at`) → `not_judged`, `not_finished`;
+   4. any finding that counts → `failed`: of this session, an observer's, seen since the start,
+      and for some clause one of its rules (the rule or a folded `also` rule), one of the clause's
+      parts (all the test's parts when the clause names none) and a severity at or above the
+      clause's. `failing` keeps the first 8 by `last_seen` then id; `failing_count` counts them
+      all (the run's capped finding list is never read);
+   5. none of the test's parts was checked → `not_judged`, `no_part_checked`;
+   6. some clause has no checkable rule on any part it covers → `not_judged`,
+      `rules_not_checkable` (a rule that cannot apply to a part's channels is in no list of its
+      check, so "not unmet" never means "judged");
+   7. else `passed`. A session that judged nothing never reads `passed`.
+7. Once a verdict is reached (here, or by the starter's own lazy expiry), the transaction ends first
+   (no lock is held across a stop or a close). The recording this test started is always stopped.
+   Then the test leaves its seat on the session (in memory, `sim_test_attached`, decided in one step
+   with no await): the session is closed only when no unexpired test is left on it, a test opened it
+   (this one or an earlier one) and no person's open has attached to it; otherwise it is left
+   (logged `reason=session_in_use` while another test is on it). Of tests ending at once, the last
+   to leave closes it, once; an expired test that is never judged keeps no session open. The seats
+   live in the API process with the sessions; a restart loses both.
+8. Under a fresh lock, only when the stored mark is the one judged: the result is written on the
+   test and the mark cleared; a test edited since it ran gets no verdict stamped (the mark
+   cleared, its last result kept) and is answered `not_judged`, `test_changed`. A stored mark
+   that is another (a newer start's, or none) is left and nothing is written (logged
+   `reason=mark_replaced`; the verdict is still answered). The seam is disarmed only when this
+   mark was cleared and no other test of the project runs on the session. Then
+   `bench.test_judged {entry_id, verdict, failing_count, reason, where}` (`where` from P9H,
+   `"sim"` here); commit; `graph.changed` (`entities_updated` 1).
+9. The answer: `{test_id, verdict, reason, failing: [{rule_id, part_id, severity, at}],
+failing_count, run_id, sim_run_id}`: ids, rule ids and fixed words only. The judge is the
+   starter, who could see every part at start.
+
+A test stored by member A and run by member B runs in B's own world, with A's stored routine, and
+only when B can see every part. The verdict only FILTERS findings the window evaluator raised in
+the test's own session: P9 adds no rule and no detector, writes no edge and no run record.
+
+### A test's run on hardware (`bench.run_test`, SOLUSDEV-330 P9H)
+
+`bench.run_test {test_id, where: "hardware"}` starts a saved test in the caller's OWN live real
+session of the test's robot; it opens nothing, records nothing, moves nothing. `start` maps the
+STORED routine (a sweep or a `joint_trajectory`, radians) to the exact `hardware.run_routine` call
+(degrees, "the sim zero is this joint's calibrated middle") and answers it for SOL to make next, as
+it answers the simulator's call. SOL makes that call; the routine's own card is the only approval,
+and the routine files its own Run ([hardware.md](hardware.md), "Motion routines"; the card and the
+header Stop are onboarding's: [hardware-onboarding.md](../wireflows/hardware-onboarding.md), "The
+routine card and its Stop"). `judge` finds that Run by the stored mark and the Run's
+`manifest.routine` (a card of the member for exactly these args, matched with its stored `shown` key
+left out), then judges the window evaluator's findings of that session from the Run's own start to
+its end plus `JUDGE_SETTLE_SECONDS` (a finding counts only when its `first_seen` is no later than
+that; a Run not yet ended: now) with the sim verdict, plus the routine's end reason and whether the
+planner limited the motion. The verdict is stored on the test (`where: "hardware"`) and shown on the
+Simulation panel's row (`… · on hardware`). The services are
+`livebench/sim_tests/sim_test_hardware.py` (`start_on_hardware`, `judge_on_hardware`, the fixed
+sentences; helpers `_sth_`); the shapes and the verdict stay in `sim_test_types.py` and
+`sim_test_verdict.py`. **Authority:** decision 40, ADR-043 (as clarified 2026-11-22: motion runs
+only inside the person's own live Live Bench session on that adapter), decisions 5 and 17, and the
+P9H choices D1 (a) (a test's hardware must be in the project graph), D3 (a) (`Run on hardware` on
+every test row with a local runner), D4 (a) (the degrees reading is told by SOL's note, not on the
+card) and D5 (a) (five minutes past the routine to decide the card), recorded in
+`docs/qa/INTERIM_SOLUSDEV-330-live-bench.md`.
+
+**The fixed sentences** (`sim_tests/sim_test_hardware.py`; each a `ToolException` result with its
+code, never an exception past the registry). Unchanged and reused: `Test not found.`,
+`NOT_VALID`, `PART_HIDDEN`, `ALREADY_RUNNING`, `CHANGED_WHILE_STARTING`, `GUIDE_REFUSED`,
+`NOT_RUNNING`, `NOT_YOURS`, `NOT_YET` (above). P9's `HARDWARE_BLOCKED` is deleted.
+
+| Name              | Sentence                                                                                                                                                                                     | Code                                                     |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `HW_ROUTINES_OFF` | `Hardware routines are off on this Solus, so this test can run in sim only.`                                                                                                                 | `unavailable`                                            |
+| `HW_GUIDE`        | `This turn only explains: Solus does not move hardware here. Describe the routine and its steps instead.` (`== hardware_routine.GUIDE_WORDS`, pinned)                                        | `unauthorized`                                           |
+| `HW_NO_ROBOT`     | `The parts this test drives do not belong to one robot you can see, so it cannot run on hardware.`                                                                                           | `not_found`                                              |
+| `HW_NOT_IN_GRAPH` | `This test's robot or one of its parts is not in the project graph yet, and a test's result is shared with the team. Add it to the graph first, then run the test on hardware.`              | `unavailable`                                            |
+| `HW_TOO_LONG`     | `A routine on hardware lasts at most 5 seconds and this test's lasts longer. Save a shorter routine to run it on hardware.`                                                                  | `invalid_args`                                           |
+| `HW_TOO_MANY`     | `A routine on hardware moves at most 8 joints and this test drives more.`                                                                                                                    | `invalid_args`                                           |
+| `HW_JOINT_SETS`   | `On hardware every waypoint must give the same joints, and this test's waypoints do not.`                                                                                                    | `invalid_args`                                           |
+| `HW_NO_SESSION`   | `A test runs on hardware only in your own live session of its robot on Live Bench. Connect the robot there (or start its session with bench.start_session), then call bench.run_test again.` | `unavailable`                                            |
+| `HW_UNMAPPABLE`   | `A part this test drives has no joint calibrated in degrees on the adapter of your session, so its radians cannot be sent there.`                                                            | `invalid_args`; the sentence goes on ` Part ids: <ids>.` |
+| `HW_EVERY_JOINT`  | `Put every joint this routine moves on Live Bench first.`                                                                                                                                    | `unavailable`                                            |
+| `HW_RECORDING`    | `Your session of this robot is being recorded. Stop that recording first: a routine on hardware files its own run.`                                                                          | `unavailable`                                            |
+| `HW_SESSION_BUSY` | `Another test is running in this session. Wait for it to finish.`                                                                                                                            | `unavailable`                                            |
+| `HW_STILL_FILING` | `The routine's run is still being filed; call bench.run_test with step judge again in a moment.`                                                                                             | `unavailable`                                            |
+| `HW_JUDGE_NEXT`   | `Call bench.run_test with step judge when the routine has ended, or at once if the routine's call was refused.`                                                                              | the answer's `then`                                      |
+| `HW_NOTE`         | `The test's radians are sent as degrees, assuming the sim zero is each joint's calibrated middle; the card shows the degrees.`                                                               | the answer's `note`                                      |
+
+Refusals, `then`, `note` and `next_args` are tool results, not in `FIXED_PROMPT_TOKENS`.
+
+**The constants** (`sim_test_types.py`, `sim_test_hardware.py`):
+
+```text
+HARDWARE_TARGET        = "hardware"   # ROUTINE_TOOL.format(target=HARDWARE_TARGET) == "hardware.run_routine"; a hardware mark's provider
+HARDWARE_GRACE_SECONDS = 300          # a hardware mark expires at start + duration_s + this: time to read and approve a card
+HARDWARE_ARG_KEYS      = ("routine", "duration_s", "sweep", "waypoints")   # the only keys the routed digest takes
+END_REASON_PATTERN     = r"^[a-z][a-z0-9_]{0,31}$"   # a stored routine_end
+HARDWARE_DEGREE_PLACES = 3            # degrees rounded to 0.001°
+HARDWARE_FILE_SECONDS  = 30.0         # = RunHardwareRoutine.timeout: an approved card files its Run within it
+HW_WAIT_SECONDS        = 10.0         # ONE wait budget per judge call, shared by every poll below
+HW_POLL_SECONDS        = 0.5          # a poll's period inside that budget
+HW_REASON_READS        = 2            # extra manifest reads for an end reason written late (M2 H1b)
+HW_RUNS_READ           = 4            # Runs read per poll, OLDEST first from the read's lower bound (= MAX_ACTIVE_RUNS)
+HW_CARDS_READ          = 64           # the member's routine cards of the mark's robot, newest first, then matched by digest
+HW_DECIDED_SLACK_SECONDS = 5.0        # the Run read starts at a matched card's first approval less this, never before the start
+ROUTINE_DONE           = "done"         # a member of hardware.routines.END_REASONS (a test pins it)
+ROUTINE_NOT_STARTED    = "not_started"  # = hardware_routine.NOT_STARTED (a test pins it)
+ROUTINE_UNLIMITED      = "request"      # a joint the planner did not limit (motion_plan's _Bound; a test pins it)
+```
+
+**The mapping** (pure helpers). Every radian becomes degrees rounded to `HARDWARE_DEGREE_PLACES`
+(`_sth_degrees(rad) = round(math.degrees(rad), 3)`), in this exact shape, every number a float:
+
+```text
+sweep:            {"robot_id": "<robot>", "routine": "sweep",
+                   "sweep": {"joint": "<sweep.part_id>", "lower": deg(lower_rad), "upper": deg(upper_rad), "speed": deg(speed_rad_s)},
+                   "duration_s": duration_s}
+joint_trajectory: {"robot_id": "<robot>", "routine": "joint_trajectory", "duration_s": duration_s,
+                   "waypoints": [{"t_s": t_s, "positions": [{"joint": "<part_id>", "position": deg(rad)}
+                                                           for each target of that waypoint, in spec.part_ids order]}
+                                 for each waypoint]}
+```
+
+The mapping converts units only: it never clamps, scales or widens (a ±1000 rad target maps to its
+plain degrees). **The planner limits, it does not only refuse** (`livebench/hardware/motion_plan.py`:
+`settle`, `limited_speed`): above a cap it refuses (20 % of a span per move, 20 % of a span a second
+for a trajectory, a start outside the limits); beyond the calibrated edge margin or a config limit
+it CLAMPS a target, and it clamps a sweep's speed to the cap or the config's `velocity_max`. The
+card shows `requested -> used`. The judge reads the clamp back from the Run's
+`RoutineRecord.bounds.joints[*].bound`: a joint whose `bound` is not `ROUTINE_UNLIMITED`, or bounds
+it cannot read, make the routine `routine_limited`, which never passes (the saved routine did not
+run as saved).
+
+**The routed digest** (`hardware_args_digest(args)`, in `sim_test_types.py`): the routed digest of
+the routine call WITHOUT `robot_id`, normalized. Every key must be one of `HARDWARE_ARG_KEYS`
+(else `ValueError`: `robot_id`, `shown`, `from_sim_run`, `joint`, `by` and `speed` never digest,
+so a caller drops `robot_id` and, for a parked card row, `shown` first); an absent key is null;
+`routine` a string; `duration_s` a float; `sweep` null or exactly `{joint, lower, upper, speed}`
+(the joint lower-cased text, three floats); `waypoints` null or a list of exactly `{t_s,
+positions}`, `t_s` a float and `positions` a list of exactly `{joint, position}` (the joint
+lower-cased, the position a float), SORTED by joint. A bool, NaN or a non-mapping is a
+`ValueError`. It is the one digest of the routed call, of a card row's args (minus `robot_id` and
+`shown`) and of `RoutineRecord.args` (which `_file_run` writes as `shown["asked"]` minus
+`robot_id`), so `30` and `30.0`, keys in any order, positions in any order and a joint id in
+either case give one digest.
+
+**start** (`start_on_hardware`), as the member with `via="sol"`, in order. Every refusal before step
+11 writes nothing of its own: no new mark, no event, no cadence call; the take-over of an expired
+mark (step 3) is committed whatever follows.
+
+0. `deps.captures` or `deps.artifacts` unset → `HW_ROUTINES_OFF` (the routine cannot file a Run on
+   such an API). The tool answers the same sentence, before anything is read, when
+   `hardware.run_routine` is not registered (bench-tools.md §12, "Registration").
+1. A Guide turn refuses (`GUIDE_REFUSED`, the sim words); then a person whose SOL mode is not
+   Expert → `HW_GUIDE` (the routine's own Guide words).
+2. The test, loaded in the member's scope: `Test not found.`; a rule id the bench no longer has →
+   `NOT_VALID`; a part, driven or watched, the member cannot see → `PART_HIDDEN` (the sim words).
+3. The mark: an unexpired mark of either kind → `ALREADY_RUNNING`; an expired hardware mark is
+   judged `not_finished` with no session id, Run id or end reason, and its cleanup (a mark that
+   opened nothing) only commits.
+4. The structural refusals, before any session is read (`MAX_DURATION_SECONDS` and
+   `MAX_ROUTINE_JOINTS` of `livebench.recognition.active`, imported inside the function, as the
+   routine tool does): `duration_s` over 5 s → `HW_TOO_LONG`; more than 8 driven parts →
+   `HW_TOO_MANY`; a joint_trajectory whose waypoints name different part sets → `HW_JOINT_SETS`.
+   A stored test holds at most 16 waypoints, the planner's own cap.
+5. The robot: `robot_of_part` (`livebench/sim_runs.py`, in the member's scope) of every driven
+   part; all one robot → it; else `HW_NO_ROBOT` (a hidden root, an unknown one and two robots
+   answer the same sentence).
+6. In the graph (decision 17, D1 (a)): `_sth_out_of_graph`, one query over the robot and every
+   part of the spec (`GraphEntity.id.in_(...)`, `not_(visible_to(None))`, `graph/read_scope.py`);
+   any row → `HW_NOT_IN_GRAPH`. A test is shared `.solus` data, and a hardware verdict would tell
+   every member that hardware another member onboarded ran and how it ended; refusing it widens
+   nothing for decision 17 and makes "add it to the graph" a precondition of a test on hardware
+   (sessions, windows and findings of hardware outside the graph stay as decision 5 says). The
+   judge checks again.
+7. The session, as `hardware.run_routine` chooses it (`RunHardwareRoutine._arm`): the robot's
+   brains (`brains_of(await resolve_runtime_config(db, project_id, robot_id))`,
+   `hardware/runtime.py`; an `APIError` is answered as the service's refusal); the project's
+   `active` `real` sessions of the robot (`deps.manager.list`), keyed by their device's
+   `device_ref`, a later session winning; the first brain with an `identity` whose `device_ref`
+   has such a session → that session; none → `HW_NO_SESSION`. Then a session another member owns
+   (`SessionManager.owner_of`; `BenchSessionOut` has no owner field), one that just ended
+   (`SessionNotFoundError`) or one still `starting` → the same words: another member's session
+   leaks nothing. **`start` never opens a session**: `HW_NO_SESSION` points at
+   `bench.start_session`, whose own rules decide (a start that would restart a running board parks
+   the restart card `hardware.inspect_device` uses, ADR-044 item 1).
+8. The joints: every driven part has a row of the chosen brain's `bus_map` with `part_entity_id` the
+   part (the routine builds joints only from those rows), and `brain.parts` holds for it a
+   calibration whose unit is degrees (`unit_for_mode(calibration.mode) == "deg"`,
+   `hardware/config.py`) with both range ends set (`range_min` and `range_max`); else
+   `HW_UNMAPPABLE` + ` Part ids: <ids, comma-separated, in part order>.` A percent, linear,
+   uncalibrated or unmapped joint, one with no calibrated range, or one on another brain, is
+   refused. Then the session must be listening to every driven part (`deps.manager.roots_of`), else
+   `HW_EVERY_JOINT` (the routine tool's own sentence, pinned equal to
+   `hardware_routine.EVERY_JOINT`).
+9. The recording: the session is being recorded (`recording_of`, `livebench/bench_subjects.py`)
+   → `HW_RECORDING`. The routine refuses a recorded session at approval too (M2's
+   `RECORDING_FIRST`): a routine on hardware files its own Run.
+10. The call (the mapping above) and the mark: `{session_id, run_id: null, started_by: member,
+started_at: now, expires_at: now + duration_s + HARDWARE_GRACE_SECONDS, fingerprint,
+routed_digest: hardware_args_digest(the call minus robot_id), provider: "hardware",
+opened_session: false, opened_recording: false, scene_ref: null, where: "hardware", robot_id}`.
+11. The reads' transaction ends (commit); then, under the project lock, the session is claimed:
+    another unexpired test of the project whose mark names this session → `HW_SESSION_BUSY`; the
+    mark is written (`ALREADY_RUNNING`, `CHANGED_WHILE_STARTING` as in sim);
+    `bench.test_started {entry_id, session_id, where: "hardware"}`; commit. A failure in this step
+    rolls back and answers; there is nothing else to undo.
+12. After the commit the look-cadence seam is armed (`set_cadence(look_cadence(deps), project_id,
+session_id, True, until=mark.expires_at)`: the arm ends at the mark's expiry, and SOL looks only
+    while the test's routine moves on this session's adapter; the robot's bus session holds no
+    camera, so the look scheduler arms the tester's own live camera session of the same robot
+    (`look_live.cadence_target`, found once, here at the start, as a finding's look finds it); it
+    answers false, and SOL takes no timed looks, when the tester has no camera of that robot
+    streaming on the bench at that moment), then `graph.changed` (`entities_updated` 1).
+13. The answer: `{"test_id", "session_id", "run_id": null, "where": "hardware", "routed": true,
+"next_tool": "hardware.run_routine", "next_args": <the call>, "then": HW_JUDGE_NEXT, "note":
+HW_NOTE}` (`RUN_ROUTINE` of `agent/tools/hardware_bus_names.py`).
+
+**What start never calls**: `open_bench_session`, `start_recording`, `stop_recording`,
+`close_bench_session`, any tool, the registry (`registry.invoke`), `local.*`, or anything that
+writes to a device. It reads no config value into a command.
+
+**SOL's call.** SOL makes the `next_tool` call with `next_args`. It parks the routine's own card on
+every surface (ADR-043 item 1, never auto-run: a call without the card's stored `shown` refuses);
+approval replays the card's STORED args; the routine re-derives bounds, caps and pose, and files
+its own Run (`RunHardwareRoutine._file_run`, a `RoutineRecord` whose `confirmation_id` is the card
+row's id). A test stores no confirmation, so no stored approval is replayed for motion: every
+start answers a fresh call. A model that changes the call gets a card for what it asked (the
+person sees the concrete motion), and the judge does not count that Run as the test's
+(`other_routine`).
+
+**judge** (`judge_on_hardware`), reached from `judge_test_run` right after its `NOT_YOURS` check
+when the stored mark's `where` is `"hardware"`; in order:
+
+0. No Run can be read (`deps.captures` or `deps.artifacts` unset): before `expires_at` → `NOT_YET`;
+   after it the verdict with no routine (`not_finished`). Otherwise the judge commits at once: the
+   mark is loaded, and no project lock is held across a file read or a wait (the verdict's write
+   re-reads under a fresh lock).
+1. **The cards**: the member's `ToolConfirmation` rows of the project and team for
+   `hardware.run_routine` whose stored `robot_id` (lower-cased) is the mark's robot, created at or
+   after `started_at - CONFIRMATION_TTL`, narrowed in SQL. A card older than that cannot be this
+   attempt's, and one still pending from an earlier start is younger:
+   `confirmations._pending_duplicate` answers SOL's identical call with it (so the rows are NOT
+   filtered by "made after the start"). Rows are read newest first (`created_at`, then id), at most
+   `HW_CARDS_READ` (64), so newer cards on other robots or of other members never push the test's
+   own out. A row is kept when `hardware_args_digest` of its args without `robot_id` and `shown` is
+   the mark's `routed_digest`, the one digest of the routed call (positions in any order and a joint
+   id in either case are the same call); a `ValueError` means not kept. A card approved after the
+   mark expired still ran this test's call. From the kept rows: `pending` (one `PENDING` whose
+   `expires_at` is ahead), `filing` (one `APPROVED`, decided at or after the start, less than
+   `HARDWARE_FILE_SECONDS` ago) and `approved` (one `APPROVED`, decided at or after the start).
+2. **The Run**: the project's live Run entities (`RUN_KIND`, in the member's scope) with
+   `attrs.summary.origin == "live"`, `attrs.created_by` the member, `attrs.summary.session_ids`
+   containing the mark's session, created at or after the read's lower bound, OLDEST first
+   (`created_at`, then id), at most `HW_RUNS_READ`; the EARLIEST that is the test's is its Run. The
+   lower bound is the mark's start; when a kept card was approved at or after the start, it is the
+   earliest such approval's `decided_at` less `HW_DECIDED_SLACK_SECONDS` (5 s), never before the
+   start (an approval of the same call from before the start, a re-run inside the card's 30 minutes,
+   does not count). The decision and the Run's record are both stamped by the app's clock, and the
+   routine files its Run after the approval in the same process, so the 5 s only covers skew between
+   API hosts. Recordings made while the card waited therefore never push the routine's Run out. (The
+   routine's card is only in the Run's manifest, not its summary, so this ascending read is the
+   bound.) The read ends (commit) before any manifest is loaded, and the loads' reads end before any
+   wait. A Run's routine is loaded at most once per judge call (a memo by run id); a Run a live
+   capture holds is read from memory each time. For each, its routine record: the active capture's
+   `manifest.routine` when a capture of this process holds it, else `runs.store.load(...).routine`
+   (8 MB cap). A load that raises (an `APIError`, `checkpoint_unavailable` included, or a
+   `ValueError`) logs one line `sim test hardware manifest unreadable run_id=<id>`, once per call,
+   and the oldest such Run is the UNREADABLE candidate. A Run with no routine (a person's own
+   recording) is skipped. The test's Run: `routine.confirmation_id` one of the kept rows,
+   `routine.approver_id` the member, and `hardware_args_digest(routine.args)` the mark's
+   `routed_digest`. Any other routine Run sets `other_routine`. For the test's Run: its
+   `summary.status`, `started_at` and `ended_at`, the routine's `end_reason` when it is in
+   `MANIFEST_END_REASONS` (else none), `limited` from `routine.bounds`, and `lost`
+   (`captures.lost(run_id, status, entity.updated_at)`).
+3. **An unreadable Run.** No test's Run was found and an unreadable candidate exists: with
+   `approved` it is taken as the test's Run with no end reason and `limited` true (the member
+   approved exactly this call after the start, and a Run of theirs on that session cannot be read;
+   the verdict is `routine_ended`, never `not_started`); without `approved` it counts as
+   `other_routine`. A candidate whose status is `running` and not lost goes through step 5 first. A
+   candidate that becomes readable after step 5's wait is judged only if it is the test's Run (step
+   2's match): another routine's Run is `other_routine`, a plain recording neither.
+4. **No Run.** Before `expires_at` with a `pending` card → `NOT_YET` at once (the person has not
+   decided). Before `expires_at` with a `filing` card → commit (as the settle does), then poll step
+   2 (one Run query per tick, ending in a commit) every `HW_POLL_SECONDS` within the budget; a Run
+   found → go on; none → `NOT_YET`. Otherwise (no kept card at all: SOL's call was refused at park,
+   which parks nothing, or never made; every kept card rejected, expired, stale, or approved more
+   than 30 s ago with no Run; or the mark expired) → the verdict with no Run: `other_routine`, or
+   `not_started`.
+5. **A Run still running** (not lost): commit (the project lock is released), then every
+   `HW_POLL_SECONDS` within the budget, with a commit at the end of each tick (no transaction is
+   open across a wait), refresh the Run (`db.refresh(entity, ["attrs", "updated_at"])`: the app's
+   sessions keep objects after a commit, `expire_on_commit=False`) and re-read its status and
+   `lost`; once it is no longer `running`, read its routine again (step 2's read); an end reason
+   still missing is read again at most `HW_REASON_READS` times, 1 s apart, within the budget (M2 H1b
+   writes a reason after a session's close). These re-reads bypass the memo (they exist to see a
+   late end reason). Still running at the end of the budget: before `expires_at` →
+   `HW_STILL_FILING`, nothing written; after it → judged with no end reason (`routine_ended`: the
+   routine's Run never closed).
+6. **The window**: the mark with `started_at` the later of the mark's start and the Run's own
+   `summary.started_at` (a finding raised only while the card waited, with the arm at rest, and not
+   raised again after the Run started, is not the routine's; the start is bounded by a finding's
+   `last_seen`, as in a sim judge, so one first raised earlier that is still firing during the
+   routine counts). Then the settle on the Run's `ended_at` (or now), the findings and the checks of
+   the session, as a sim judge's steps 3 to 5, over that window. The findings counted are those
+   whose `first_seen` is no later than the Run's `ended_at` plus `JUDGE_SETTLE_SECONDS` (`last_seen`
+   is not used: a finding still firing at the Run's end keeps a later `last_seen`); a Run with no
+   `ended_at` uses now. The sim judge's window has no such end.
+7. **Decision 17 again** (D1 (a)): `_sth_out_of_graph` over the robot and the parts (Remove from
+   graph can happen between start and judge); any row → `left_graph` (`not_in_graph`, and the
+   stored result names no session, Run or end reason).
+8. The verdict (`judge_test`, below) with the routine `JudgedRoutine(run_id, end_reason, limited,
+left_graph)`.
+9. Commit; then the result is stored and the mark cleared as a sim judge's step 8 (the seam
+   disarmed when no other test runs on the session), with `bench.test_judged {entry_id, verdict,
+failing_count, reason, where: "hardware"}`. A hardware mark opened nothing: NO cleanup is
+   called, no recording stopped, no session closed.
+10. The answer: `{"test_id", "verdict", "reason", "failing" (without finding_id),
+"failing_count", "run_id", "sim_run_id": null, "where": "hardware", "routine_end"}`.
+
+**The time bound.** The waits of one judge call sum to at most `HW_WAIT_SECONDS +
+JUDGE_SETTLE_SECONDS` = 13 s; its reads are at most one card query, one Run query plus one per poll
+tick (at most `HW_WAIT_SECONDS / HW_POLL_SECONDS` = 20), and `HW_RUNS_READ + HW_REASON_READS + 1` =
+7 manifest loads (each Run at most once per call by a memo, plus step 5's one re-read and the late
+end reason's two; a test pins 4 loads over a full 20-tick poll with 4 finished Runs). It commits
+after step 0, after the Run query and the loads of each tick, at the end of each wait tick, before
+the settle and before the verdict's write: no project lock or open transaction is held across a file
+read or a wait (but for `runs.store.load`'s own artifact read, which holds no lock). Stated
+residuals: a finding is matched by its rule and subjects, and its `first_seen` is its first raise
+ever, so one first raised before the Run and raised again only after its end still counts; four Runs
+of the member on that session filed between the card's approval (less 5 s) and the routine's own
+Run, a matter of seconds, push it out of the read (`not_started`); deleting a test while it runs on
+hardware leaves the 5 s look cadence on until that session ends (bounded by the session's look cap).
+The tool keeps the registry's 30 s `DEFAULT_TIMEOUT_SECONDS`; every write comes after the waits, so
+a call the timeout cuts writes nothing and the next judge repeats it.
+
+**A lost Run and an unreadable Run.** A Run is lost when the app stopped mid-routine
+(`captures.lost`: its record says `running`, no capture of this process holds it, and it was last
+saved over 30 s ago); it is judged with the end reason its checkpoint holds (usually none, or a
+late H1b reason). A Run whose manifest cannot be loaded (no checkpoint yet) is the unreadable
+candidate of step 3: `routine_ended` with an approved card, else `other_routine` (a person's own
+recording of the session would otherwise end a test as if its routine ran).
+
+**The verdict** (`sim_tests/sim_test_verdict.judge_test`, still pure). `JudgeInput` gains a last
+field `routine: JudgedRoutine | None = None`:
+
+```text
+JudgedRoutine (frozen)  run_id: UUID | None      # the test's routine Run; None when none was filed for it
+                        end_reason: str | None   # its manifest.routine.end_reason when in MANIFEST_END_REASONS, else None
+                        limited: bool = False    # a joint of routine.bounds["joints"] whose "bound" != ROUTINE_UNLIMITED, or bounds unreadable
+                        left_graph: bool = False # the robot or a part of the test is out of the graph at judge time (D1 (a))
+```
+
+`routine` is None for a sim mark, and for a hardware mark nobody looked for (the lazy expiry). For
+a mark with `where: "hardware"`, first match wins:
+
+1. the test's fingerprint is not the mark's → `not_judged`, `test_changed`;
+2. no routine was looked for → `not_judged`, `not_finished`;
+3. the hardware left the graph → `not_judged`, `not_in_graph`;
+4. no Run → `not_judged`, `other_routine` when another routine ran, else `not_started`;
+5. the Run ended `not_started` → `not_judged`, `not_started` (nothing moved; findings are not read
+   as the test's);
+6. any finding that counts (the sim rule, unchanged) → `failed`, whatever the end reason or limit;
+7. an end other than `done` (`stopped`, `finding`, `stream_gap`, `timeout`, `restart`,
+   `session_ended`, …, or none for a lost or unreadable Run) → `not_judged`, `routine_ended`;
+8. the planner limited the routine → `not_judged`, `routine_limited` (it did not run as saved, so
+   it cannot pass);
+9. no part checked, or a clause not checkable (unchanged) → `not_judged`, `no_part_checked` or
+   `rules_not_checkable`;
+10. else `passed`.
+
+A sim mark follows the sim rules exactly. The result takes `where` from the mark. For hardware,
+`sim_run_id` is null; with a routine that did not leave the graph, `session_id` is the mark's,
+`run_id` the routine's Run and `routine_end` its end reason; otherwise (no routine looked for, the
+lazy path, or `left_graph`) `session_id`, `run_id` and `routine_end` are null, so a result written
+without looking at the graph never names a session or a Run.
+
+**The end reasons** a routine's Run can close with (onboarding's `hardware/routines.py` and M2's):
+`done`, `not_started`, `stopped` (the header Stop, the Run's Stop by anyone who reaches it,
+`bench.record` stop or `bench.stop_session`, M2 H1), `finding`, `stream_gap`, `tracking`,
+`uncertain`, `prepare_failed`, `session_ended`, `timeout`, `restart`, `conversation_deleted`,
+`start_drift`, `slow_link`. **A teammate CAN end the routine**: the Run's Stop route stops the
+routine before it checks the caller's reach to the Run ("Stop always lands", ADR-043 item 4; M2
+H1), and the test is then judged `routine_ended`. That is by design.
+
+**SOL's call refused, approved, cancelled or stopped: the test's state after each.** The mark
+lives until start + `duration_s` + 300 s. The words are onboarding's (`hardware_routine.py`,
+`hardware/routines.py`, `motion_plan.py`) and M2's.
+
+| When                              | Refusal or end (exact words)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Card row                   | Run                                                              | What `judge` answers, and the test after                                                                                                                                                              |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| park                              | `No such robot.`; `Hardware not found.`; `Only the person who added it can change its motors.` (ADR-043 (a)); `A routine can only start inside a conversation.`; `This turn only explains: Solus does not move hardware here. Describe the routine and its steps instead.`; `Connect {robot} on Live Bench first: the run needs its live readings to stop safely.`; `{robot} has no fresh readings yet: wait a moment and ask again.`; `Clear the open warning on {robot} first: Solus does not move it while one is open.`; `Four runs are already active. Stop one first.`; the planner's (`{label} would move more than 20% of its range: a routine may not.`, `{label} would move faster than 20% of its range a second: a routine may not.`, `{label} would move faster than its config allows (<n> <unit>/s): slow the routine down.`, `{label} is outside its limits: move it by hand first.`, `{label} is at its limit: it cannot move that way.`, `{label} has no room to move.`, `{label} has no room to sweep.`, `Waypoint times must rise from 0 to the duration.`); `This change does not fit on one card. Nothing was parked.` | none                       | none                                                             | at once `not_judged · not_started`; mark cleared; a new start works                                                                                                                                   |
+| decide                            | Cancel: `You rejected this action.`; the gate's stale refusal; `This action expired before it was approved; ask again.`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | REJECTED / STALE / EXPIRED | none                                                             | at once `not_started`                                                                                                                                                                                 |
+| approval, before the Run is filed | `What this card showed has changed. Nothing moved.`; `The arm moved since this card; ask again.`; the session, fresh-readings, open-warning, four-runs and planner words above; `Stop the recording of {robot} first: a routine files its own run. Nothing moved.` (M2); `The routine did not start. Nothing moved.`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | APPROVED                   | none                                                             | `NOT_YET` (after polling within the budget) until `decided_at + 30 s`, then `not_started`                                                                                                             |
+| approval, after the Run is filed  | `You already have a routine running. Stop it first.`; `A routine is already running on this adapter. Stop it first.`; `The adapter is busy with another write: try again in a moment.`; `The routine was stopped before it started.`; `Four runs are already active. Stop one first.`; `The routine did not start. Nothing moved.`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | APPROVED                   | closed `not_started` (or `stopped` if the runner may have moved) | `not_started` (or `routine_ended`)                                                                                                                                                                    |
+| running                           | ends `done` / `stopped` (the header Stop, the Run's Stop by anyone who reaches it, `bench.record` stop or `bench.stop_session`, M2 H1) / `finding` / `stream_gap` / `tracking` / `uncertain` / `prepare_failed` / `session_ended` / `timeout` / `restart` / `conversation_deleted` / `start_drift` / `slow_link`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | APPROVED                   | closed with that reason                                          | `failed` on a failing finding; else `done` → `passed` / `routine_limited` / `no_part_checked` / `rules_not_checkable`; any other → `routine_ended`                                                    |
+| never decided                     | the card stays PENDING (30 min)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | PENDING                    | none                                                             | `NOT_YET` until the mark expires, then `not_started` ("the routine did not run while the test waited"). Approving the card later still moves the arm, outside the test.                               |
+| nobody judges                     | the mark expires                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | any                        | any                                                              | the row reads `did not finish · on hardware` (`isTestRunning` false); the next start of the test (sim or hardware) writes `not_finished` with no ids, or a late judge writes the full verdict         |
+| app closes mid-routine            | the motors hold the last goal (ADR-043 clarified)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | APPROVED                   | `running`, lost 30 s after its last save                         | after restart, the starter's judge: `routine_ended` (`routine_end` the checkpoint's, usually null); a Run lost before its first checkpoint (no manifest) is the unreadable candidate: `routine_ended` |
+
+**Model calls per hardware run** (SOL's, metered as every turn): the start and SOL's routine call in
+one turn, SOL's resume at the routine's end, its judge call; plus, since M2, the routine's Run gets
+SOL's write-up when it stops, one metered call billed to the approver. Plus SOL's timed looks
+through the tester's own camera of the robot, when it was streaming at the start: one vision call
+about every 5 s, only while the routine moves (none while the card waits, none after the routine
+ends or the mark expires), billed to the tester and counted against that camera session's cap of 40.
+All count toward the person's 20 a minute. The judge waits inside one call instead of SOL polling,
+and a refused call ends the test on the next judge.
+
+**Security, in one place.** The model supplies only `test_id`: session, robot, run, confirmation
+and end reason come from the stored mark, the member's own card rows and the Run's manifest. The
+mapping never clamps, scales or widens; the planner may, the card shows it, and a clamped routine
+is never stored `passed`. Decision 17: parts in the viewer's scope (`PART_HIDDEN`), the robot in
+scope (`HW_NO_ROBOT`, one sentence for hidden and unknown), hardware outside the graph refused
+before anything is written and checked again at judge (`not_in_graph`, no ids stored), and a
+result written without looking at the graph names no session or Run. `HW_NO_SESSION` is the same
+for no session and another member's session. A teammate cannot judge (`NOT_YOURS`) and starts
+only in their own session with their own card; the routine itself refuses hardware another member
+onboarded (`Only the person who added it can change its motors.`). Nothing here writes to a bus,
+opens a device or moves hardware: the routine does, after its card. P9H adds no route, no rule,
+no detector, no model call site, and writes no Run, finding or edge. Its events are
+`bench.test_started` and `bench.test_judged` (Data events, below); the routine's own
+(`hardware.routine_started`, `hardware.routine_ended`, `bench.run_started`, `bench.run_stopped`)
+are onboarding's and M2's.
+
+### The seam to the look cadence (`livebench/sim_tests/look_cadence.py`)
+
+A running test arms the look cadence of its session through a seam, and disarms it when the test is
+judged. The names are the look scheduler's (SOLUSDEV-330 P7):
+`LookScheduler.set_test_running(project_id, session_id, on, until=None) -> bool`, reached as
+`BenchDeps.looks`; `until` is the arm's end, the test's mark's `expires_at` (None: no end).
+
+```text
+LookCadence (Protocol)  set_test_running(project_id, session_id, on, until=None) -> bool
+NoLookCadence           set_test_running(...) -> False          # until the scheduler is wired
+look_cadence(deps)      deps.looks when it has a callable set_test_running, else NoLookCadence()
+set_cadence(cadence, project_id, session_id, on, *, until=None) -> None   # passes until; ignores the bool; an exception is logged by class name with ids and swallowed
+```
+
+`look_cadence` reads `deps.looks` through `getattr` and imports nothing of the scheduler's, so a
+test runs the same before and after the scheduler is wired. The scheduler maps the session it is
+given: a camera session is armed itself; a real session (a hardware test's robot bus session) arms
+its OWNER's live camera session of the same robot, never another member's and never another robot's
+(`look_live.cadence_target`). The scheduler keeps a book of arms (`looks/look_test_arms.py`), keyed
+by the test's session: the mapping is made once, at the test's start, and stored with the session's
+adapter (`device.device_ref`) and the mark's expiry. The judge, the cleanup and any take-over of the
+expired mark (the starter's or a teammate's) disarm the camera that arm stored, without mapping
+again, and a camera stays armed while another test's arm still targets it (a robot of two brains).
+An arm past the mark's expiry is dead: no look is taken for it and `test_running` reads false. **A
+test on hardware is looked at only while its routine moves**: the timed looks are taken only while
+Robot Onboarding's routine registry has a routine moving, or reserved, on the test's own adapter
+(`hardware.routines.ROUTINES.running_on`: read only, in memory), read about once a second while the
+gate is closed. A closed gate spends nothing: no model call, no cap. The first timed look comes at
+the first read that finds the routine moving (within about a second) when the arming or the last
+timed look is at least 5 s old, else 5 s after it; then every 5 s while the routine moves. When the
+routine ends the looks stop; the arm stays until the judge or the expiry. A timed look the guards
+put off (the 5 s spacing after another look, or a look still in flight) is dropped, not retried,
+once the gate has closed: a closed gate spends nothing, a parked look included (a parked look on a
+finding or a scene change is not gated and still fires). The 5 s clock is per camera and only the
+camera's first live arm resets it: a disarm, or another test's arm on a camera they share, wakes the
+loop and moves nothing, so a test still waiting for its routine gets its first look on time. So a
+card left waiting, or a test nobody judges, spends no looks. A camera session armed directly is not
+gated. A camera started after the test began is not armed, and a camera that ends mid-test takes its
+arms with it. A sim test gets nothing: its session has no camera and sim sessions are not mapped, so
+the scheduler answers false. Seeing the 5 s looks needs a real camera of that robot streaming on the
+bench, started by the tester. Proven by `tests/test_look_cadence_camera.py` and
+`tests/test_look_cadence_hardware.py`.
+
+### Data events
+
+| event                 | when                                      | payload                                                 |
+| --------------------- | ----------------------------------------- | ------------------------------------------------------- |
+| `bench.test_started`  | `bench.run_test` start opened its session | `{entry_id, session_id}`                                |
+| `bench.test_started`  | a start on hardware stored its mark       | `{entry_id, session_id, where: "hardware"}`             |
+| `bench.test_judged`   | a judge, or a lazy expiry                 | `{entry_id, verdict, failing_count, reason, where}`     |
+| `bench.scene_picked`  | a scene turn admitted                     | `{scene_id}`                                            |
+| `rate_limit.exceeded` | the read route's `429`                    | `{budget: "bench_simulation", retry_after_seconds: 60}` |
+
+From P9H `bench.test_judged` carries `where` (`"sim"` or `"hardware"`) for both kinds of test, and
+a start on hardware emits `bench.test_started` with `where: "hardware"`; a sim start keeps
+`{entry_id, session_id}`. `bench.test_saved` (an approved `bench.save_test`) is in [bench-tools.md](bench-tools.md). Every
+payload holds ids, fixed words and counts only: never a test's name, a scene's name, a file path
+or a value.
 
 ## 9. The bounded CAD twin (P4-T4, R92, R113)
 

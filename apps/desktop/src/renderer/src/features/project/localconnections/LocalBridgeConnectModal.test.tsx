@@ -25,6 +25,16 @@ describe('LocalBridgeConnectModal', () => {
     expect(screen.getByText(/127\.0\.0\.1:27182/)).toBeInTheDocument()
   })
 
+  // local-connections.md "Where it lives": a local tool's status is its Home › Connected accounts
+  // row. Live Bench shows no tool's status, so the modal never points there.
+  it('points to the place that shows the tool’s status, and nowhere else', () => {
+    render(<LocalBridgeConnectModal tool={FUSION} onClose={vi.fn()} />)
+    expect(
+      screen.getByText(/Its status appears under Home › Connected accounts\./)
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Live Bench/)).toBeNull()
+  })
+
   it('closes', () => {
     const onClose = vi.fn()
     render(<LocalBridgeConnectModal tool={FUSION} onClose={onClose} />)

@@ -24,6 +24,7 @@ from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolCall, ToolErrorCode
 from solus_api.agent.tools.sim_mapping import EVENT, NAME, SimMappingTool
 from solus_api.agent.tools.tool import ToolException
+from solus_api.graph.read_scope import GraphReadScope, bind_scope
 from solus_api.hardware.config import (
     EntityHardwareConfig,
     FieldProvenance,
@@ -32,7 +33,16 @@ from solus_api.hardware.config import (
     TelemetryChannel,
 )
 from solus_api.hardware.store import put_entity_config
-from solus_api.models import DataEvent, Domain, GraphEntity, Project, Team, ToolConfirmation, User
+from solus_api.models import (
+    DataEvent,
+    Domain,
+    GraphEdge,
+    GraphEntity,
+    Project,
+    Team,
+    ToolConfirmation,
+    User,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -531,3 +541,79 @@ async def test_generated_joints_never_reach_across_projects(db: AsyncSession, ma
     assert "Foreign" not in json.dumps(rows) + json.dumps(value)
     for key in ("tip", "hinge"):
         assert (await _alias_state(maker, theirs.parts[key].id))[0] is None
+
+
+# ------------------------------------- a robot's parts by graph edges (P9 part 2, defect 9)
+
+
+async def _robot_by_edges(db: AsyncSession, scope: MappingScope, *members: GraphEntity) -> str:
+    """A Physical Robot whose parts hang off it by topology edges only (no `attrs.robot_id`):
+    robot → host (membership) → each member (connection), as onboarding writes them."""
+    pid = scope.project.id
+    robot = GraphEntity(
+        project_id=pid, domain=Domain.PROJECT, kind="physical_robot", origin="manual", name="Arm 2"
+    )
+    host = GraphEntity(
+        project_id=pid, domain=Domain.ELECTRICAL, kind="part", origin="manual", name="Host board"
+    )
+    db.add_all([robot, host])
+    await db.flush()
+    links = [(robot, host, "hardware_topology_member")]
+    links += [(host, member, "hardware_connected_to") for member in members]
+    db.add_all(
+        GraphEdge(
+            project_id=pid,
+            src_id=src.id,
+            dst_id=dst.id,
+            relation_type=kind,
+            domain_pair="electrical<->electrical",
+            origin="manual",
+            attrs={"managed_by": "hardware_topology_v1", "robot_id": str(robot.id)},
+        )
+        for src, dst, kind in links
+    )
+    await db.commit()
+    return str(robot.id)
+
+
+async def test_robot_scope_reaches_parts_by_graph_edges(db: AsyncSession, maker: Maker) -> None:
+    scope = await _mapping_scope(db)
+    robot_id = await _robot_by_edges(db, scope, scope.parts["wrist_a"])
+
+    rows = await _mapping_tool(maker, scope).preview(
+        _map_args(("demo/arm/wrist", "wrist"), robot_id=robot_id)
+    )
+
+    # `wrist_b` (also named wrist) is not on this robot, so `wrist_a` is the one candidate.
+    assert rows == [{"label": "Wrist", "before": None, "after": "gazebo/demo/arm/wrist"}]
+
+
+async def test_a_robot_part_hidden_from_the_viewer_is_never_a_candidate(
+    db: AsyncSession, maker: Maker
+) -> None:
+    scope = await _mapping_scope(db)
+    onboarder = User(supabase_user_id=str(uuid.uuid4()), email=f"{uuid.uuid4()}@example.test")
+    db.add(onboarder)
+    await db.flush()
+    hidden = GraphEntity(
+        project_id=scope.project.id,
+        domain=Domain.ELECTRICAL,
+        kind="part",
+        origin="manual",
+        name="gripper_jaw",
+        attrs={"in_graph": False, "onboarded_by": str(onboarder.id)},
+    )
+    db.add(hidden)
+    await db.flush()
+    robot_id = await _robot_by_edges(db, scope, hidden)
+    args = _map_args(("demo/arm/gripper_jaw", "gripper_jaw"), robot_id=robot_id)
+
+    with bind_scope(GraphReadScope(scope.project.id, viewer_id=scope.user.id)):
+        with pytest.raises(PreviewRefusal, match="no joint matched"):
+            await _mapping_tool(maker, scope).preview(args)
+    with bind_scope(GraphReadScope(scope.project.id, viewer_id=onboarder.id)):
+        rows = await _mapping_tool(maker, scope).preview(args)
+
+    assert rows == [
+        {"label": "gripper_jaw", "before": None, "after": "gazebo/demo/arm/gripper_jaw"}
+    ]

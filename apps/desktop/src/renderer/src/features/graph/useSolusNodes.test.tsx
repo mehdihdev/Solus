@@ -9,6 +9,7 @@ import { useFocusStore } from '../workspace/focusStore'
 import { useSolChatStore } from '../sol/solChatStore'
 import * as chat from '../sol/solChatStore'
 import { useSolusNodes } from './useSolusNodes'
+import { EntryDelete } from './SolusNodeOverlays'
 import { askSolMessage, sectionCountLabel, formatSize } from './solusActions'
 import { SECTION_LABELS } from './useSolusConfig'
 import { emptySections } from './useSolusConfig'
@@ -135,7 +136,7 @@ describe('pure helpers', () => {
 })
 
 describe('SolusNodesHarness — rendering and writes', () => {
-  it('shows seven EMPTY sections and no invented entries', async () => {
+  it('shows eight EMPTY sections and no invented entries', async () => {
     link()
     render(<SolusNodesHarness />)
     for (const label of [
@@ -145,13 +146,14 @@ describe('SolusNodesHarness — rendering and writes', () => {
       'Error logging',
       'Environment',
       'Members',
-      'History'
+      'History',
+      'Tests'
     ]) {
       expect(await screen.findByText(label)).toBeInTheDocument()
     }
-    // Six empty sections (history renders the activity view, never EMPTY) plus the one
+    // Seven empty sections (history renders the activity view, never EMPTY) plus the one
     // subsection node in the harness.
-    expect(screen.getAllByText('EMPTY')).toHaveLength(7)
+    expect(screen.getAllByText('EMPTY')).toHaveLength(8)
     expect(screen.getByText('AUTO + YOU')).toBeInTheDocument()
   })
 
@@ -431,7 +433,11 @@ describe('SolusNodesHarness — deletion', () => {
     fireEvent.contextMenu(await screen.findByText('rules.pdf'))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
     expect(vi.mocked(resources.deleteSolusEntry)).not.toHaveBeenCalled()
-    expect(screen.getByText(/stored bytes go with it/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Its graph node goes with it, and so do its stored bytes, unless the file belongs to a run or a presence plan\./
+      )
+    ).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Delete file' }))
     await waitFor(() =>
       expect(vi.mocked(resources.deleteSolusEntry)).toHaveBeenCalledWith('p1', 'e2')
@@ -443,6 +449,25 @@ describe('SolusNodesHarness — deletion', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     fireEvent.contextMenu(screen.getByText('Goals'))
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+})
+
+// Round 4, R8 ruling 2 (finding #4): a file that belongs to a run or a presence plan keeps its
+// stored bytes, and the overlay's confirmation says so.
+describe('EntryDelete — the overlay confirmation of a file', () => {
+  it("says a run's or a presence plan's file keeps its stored bytes", () => {
+    render(
+      <EntryDelete
+        entry={entry({ id: 'e2', kind: 'artifact', text: null, name: 'rules.pdf' })}
+        onClose={() => undefined}
+        onConfirm={async () => true}
+      />
+    )
+    expect(
+      screen.getByText(
+        /from \.solus — its graph node goes with it, and so do its stored bytes, unless the file belongs to a run or a presence plan\./
+      )
+    ).toBeInTheDocument()
   })
 })
 

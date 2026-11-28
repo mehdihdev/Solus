@@ -15,11 +15,16 @@ import { useWorkspaceStore, type WorkspaceProject } from '../../store/workspaceS
 import { WorkspaceScreen } from '../graph/WorkspaceScreen'
 import { AlertScreen } from '../graph/AlertScreen'
 import { BenchScreen } from '../bench/BenchScreen'
+import { useCameraOnAwayTitle } from '../bench/media/cameraAwayTitle'
+import { ShellCameraHost } from '../bench/media/ShellCameraHost'
+import { useCameraHostStore } from '../bench/media/cameraHostStore'
+import { WorkspaceWidgetsView } from './widgets/WorkspaceWidgetsView'
 import { SolScreen } from '../sol/SolScreen'
 import { HardwareScreen } from '../hardware/HardwareScreen'
 import { useDeviceStream } from '../hardware/useDeviceStream'
 import { useDeviceStore } from '../hardware/deviceStore'
 import { SolSidebarHost } from '../sol/sidebar/SolSidebarHost'
+import { sidebarKey } from '../sol/sidebar/solSidebarStore'
 import { BillingScreen } from '../billing/BillingScreen'
 import { SettingsScreen } from '../settings/SettingsScreen'
 import { useValidateProject } from './useValidateProject'
@@ -68,6 +73,8 @@ interface ShellNavigation {
   switchProject: (p: WorkspaceProject) => void
   openAlert: (alertId: string) => void
   openExtensionPage: (slug: string) => void
+  /** SOLUSDEV-330 P2: the widgets view, from the Workspace's Live Bench card. */
+  openWidgets: () => void
   /** The Store, landing on one extension's detail page (STORE ST3). */
   openStoreDetail: (slug: string) => void
   /** The toast's action button: an alert id opens that alert, else the toast's screen. */
@@ -115,6 +122,10 @@ function useShellNavigation(): ShellNavigation {
     setRoute({ name: 'ext-page', slug })
     setNotifOpen(false)
   }
+  const openWidgets = (): void => {
+    setRoute({ name: 'widgets' })
+    setNotifOpen(false)
+  }
   const openStoreDetail = (slug: string): void => {
     go('store')
     useExtensionsStore.getState().select(slug)
@@ -141,8 +152,9 @@ function useShellNavigation(): ShellNavigation {
     useExtensionsStore.getState().reset()
     // Pins are this user's account state; the next user must not inherit them.
     usePinsStore.getState().reset()
-    // The plugged-in device rows are this user's own view of this machine (SOLUSDEV-326).
+    // Device rows (SOLUSDEV-326) and cameras kept off the bench (decision 32): this user's own.
     useDeviceStore.getState().reset()
+    useCameraHostStore.getState().reset()
     // SOLUSDEV-323: straight to the compact starter. Navigating to `/` raced
     // RootRoute's own redirect and could strand the window on a blank `/`.
     navigate('/welcome', { replace: true })
@@ -156,6 +168,7 @@ function useShellNavigation(): ShellNavigation {
     switchProject,
     openAlert,
     openExtensionPage,
+    openWidgets,
     openStoreDetail,
     viewToast,
     onSignOut
@@ -190,8 +203,7 @@ export function WorkspaceShell(): React.JSX.Element {
   const online = notifs.status === 'ready'
   const rail = useExtensionRail()
   const name = route.name
-  // Reactive: the bridge pill re-scopes when the topbar switcher changes the
-  // project (merge fix — SOLUSDEV-164 moved the current project into the store).
+  // Reactive: the bridge pill re-scopes when the topbar switcher changes project (SOLUSDEV-164).
   const project = useWorkspaceStore((s) => s.project)
   // The persisted project id names a server row that can disappear under us.
   // Confirm it once, so a dead id drops us to Home instead of 404ing every
@@ -211,7 +223,7 @@ export function WorkspaceShell(): React.JSX.Element {
       </TitleBar>
       <div style={{ position: 'relative', flexShrink: 0 }}>
         <MenuBar
-          activeScreen={name}
+          activeScreen={sidebarKey(route)}
           hasProject={project !== null}
           openCount={online ? notifs.unreadCount : 0}
           projectId={project?.id ?? null}
@@ -261,6 +273,7 @@ export function WorkspaceShell(): React.JSX.Element {
             navigate={go}
             openStoreDetail={nav.openStoreDetail}
             openExtensionPage={nav.openExtensionPage}
+            openWidgets={nav.openWidgets}
             goBack={() => go(useShellStore.getState().lastMain)}
           />
           {/* SOLUSDEV-327: SOL docked beside the screen (never on the SOL page itself). */}
@@ -268,6 +281,7 @@ export function WorkspaceShell(): React.JSX.Element {
         </div>
       </div>
       <ToastView onView={nav.viewToast} />
+      <ShellCameraHost />
       <PaletteHost go={go} openExtensionPage={nav.openExtensionPage} extensions={rail.entries} />
     </div>
   )
@@ -403,6 +417,7 @@ function ScreenView({
   navigate,
   openStoreDetail,
   openExtensionPage,
+  openWidgets,
   goBack
 }: {
   route: ShellRoute
@@ -412,6 +427,7 @@ function ScreenView({
   navigate: (screen: MainScreen) => void
   openStoreDetail: (slug: string) => void
   openExtensionPage: (slug: string) => void
+  openWidgets: () => void
   goBack: () => void
 }): React.JSX.Element | null {
   const screen = ((): React.JSX.Element | null => {
@@ -424,6 +440,7 @@ function ScreenView({
             onOpenBench={() => navigate('bench')}
             onOpenSol={() => navigate('sol')}
             onOpenWidget={openExtensionPage}
+            onOpenWidgets={openWidgets}
             onOpenHardware={() => navigate('hardware')}
           />
         )
@@ -432,6 +449,8 @@ function ScreenView({
         return <BenchScreen onNavigate={navigate} onAddHardware={() => navigate('hardware')} />
       case 'alert':
         return <AlertScreen onBack={goBack} />
+      case 'widgets':
+        return <WorkspaceWidgetsView onBack={goBack} onNavigate={navigate} />
       case 'ext-page':
         return (
           <ExtensionPageRoute
@@ -620,17 +639,24 @@ function Rail({
   onOpenStoreDetail: (slug: string) => void
 }): React.JSX.Element {
   const [menu, setMenu] = useState<{ entry: RailExtensionEntry; x: number; y: number } | null>(null)
-  const renderItem = (item: RailItem): React.JSX.Element => (
-    <RailButton
-      key={item.screen}
-      id={`rail-${item.screen}`}
-      icon={item.icon}
-      label={item.label}
-      active={isRailActive(item, name)}
-      emphasis={item.emphasis}
-      onClick={() => go(item.screen)}
-    />
-  )
+  // A camera kept on off the bench page: the Live Bench item's badge says so (decision 32).
+  const camerasOn = useCameraOnAwayTitle()
+  const renderItem = (item: RailItem): React.JSX.Element => {
+    const away = item.screen === 'bench' ? camerasOn : null
+    return (
+      <RailButton
+        key={item.screen}
+        id={`rail-${item.screen}`}
+        icon={item.icon}
+        label={item.label}
+        title={away ?? undefined}
+        badge={away !== null}
+        active={isRailActive(item, name)}
+        emphasis={item.emphasis}
+        onClick={() => go(item.screen)}
+      />
+    )
+  }
   return (
     <div
       style={{

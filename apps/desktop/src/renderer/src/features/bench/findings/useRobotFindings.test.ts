@@ -13,6 +13,7 @@ import { useWorkspaceStore } from '../../../store/workspaceStore'
 import { findingsLiveKey } from '../../graph/useFindings'
 import { bumpLive } from '../../live/testBump'
 import {
+  benchClockNow,
   connectedRobots,
   loadMissingSignals,
   severityGroups,
@@ -153,6 +154,57 @@ describe('useRobotFindings', () => {
     await act(async () => release([finding({ severity: 'critical' })]))
     await waitFor(() => expect(result.current.groups[0].status).toBe('ready'))
     expect(result.current.groups[0].findings).toEqual([])
+  })
+})
+
+describe('useRobotFindings: when a read was issued (entry 701)', () => {
+  it('keeps the order of two stamps of one millisecond on the client clock', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(5000)
+    const first = benchClockNow()
+    const second = benchClockNow()
+    now.mockRestore()
+    expect(first).toBeGreaterThanOrEqual(5000)
+    expect(second).toBeGreaterThan(first)
+  })
+
+  it('stamps the read it serves with the time it was issued, and a refetch with a later one', async () => {
+    vi.mocked(findingsApi.listFindings).mockResolvedValue([finding({ id: 'f1' })])
+    const before = benchClockNow()
+    const { result } = renderHook(() => useRobotFindings('p1', ROBOTS))
+    expect(result.current.issuedAt).toBeNull()
+    await waitFor(() => expect(result.current.groups[0].status).toBe('ready'))
+    const first = result.current.issuedAt ?? 0
+    expect(first).toBeGreaterThan(before)
+    expect(benchClockNow()).toBeGreaterThan(first)
+    act(() => result.current.refetch())
+    await waitFor(() => expect(result.current.issuedAt).toBeGreaterThan(first))
+  })
+
+  it('reads again, once, when a part joins a root already read', async () => {
+    vi.mocked(findingsApi.listFindings).mockResolvedValue([])
+    const { result, rerender } = renderHook(({ joins }) => useRobotFindings('p1', ROBOTS, joins), {
+      initialProps: { joins: 1 }
+    })
+    await waitFor(() => expect(result.current.groups[0].status).toBe('ready'))
+    const first = result.current.issuedAt ?? 0
+    rerender({ joins: 2 })
+    rerender({ joins: 2 })
+    await waitFor(() => expect(result.current.issuedAt).toBeGreaterThan(first))
+    expect(findingsApi.listFindings).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops the held read when its root leaves: put back, it waits for a new read', async () => {
+    vi.mocked(findingsApi.listFindings).mockResolvedValue([finding({ id: 'old' })])
+    const { result, rerender } = renderHook(({ robots }) => useRobotFindings('p1', robots), {
+      initialProps: { robots: ROBOTS }
+    })
+    await waitFor(() => expect(result.current.groups[0].status).toBe('ready'))
+    rerender({ robots: [] })
+    expect(result.current.issuedAt).toBeNull()
+    vi.mocked(findingsApi.listFindings).mockReturnValue(new Promise<Finding[]>(() => undefined))
+    rerender({ robots: ROBOTS })
+    expect(result.current.groups[0]).toMatchObject({ status: 'loading', findings: [] })
+    expect(result.current.issuedAt).toBeNull()
   })
 })
 

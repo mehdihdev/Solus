@@ -53,8 +53,8 @@ class _RecordedBudget(TurnBudget):
     """A TurnBudget that also remembers what each round noted (the counter itself is replaced
     every round)."""
 
-    def __init__(self, limits: TurnLimits) -> None:
-        super().__init__(limits)
+    def __init__(self, limits: TurnLimits, **kwargs: Any) -> None:
+        super().__init__(limits, **kwargs)
         self.noted: list[int] = []
 
     def note_input_tokens(self, n: int) -> None:
@@ -67,8 +67,8 @@ def budgets(monkeypatch: pytest.MonkeyPatch) -> list[_RecordedBudget]:
     """Every TurnBudget the runner builds, in order."""
     made: list[_RecordedBudget] = []
 
-    def build(limits: TurnLimits) -> _RecordedBudget:
-        made.append(budget := _RecordedBudget(limits))
+    def build(limits: TurnLimits, **kwargs: Any) -> _RecordedBudget:
+        made.append(budget := _RecordedBudget(limits, **kwargs))  # P2: the runner's `on_call`
         return budget
 
     monkeypatch.setattr(runtime, "TurnBudget", build)
@@ -150,7 +150,11 @@ def test_input_tokens_cap_is_per_round_budget_plus_headroom(
     headroom = FIXED_PROMPT_TOKENS + limits.tool_calls * one_result
     assert (one_result, headroom) == (
         1_000,
-        {ActionMode.GUIDE: 30_000, ActionMode.DO: 46_000}[mode],
+        # the fixed part re-measured with SOLUSDEV-326's SSH host tools and SOLUSDEV-330's nine
+        # bench tools together (the merge of main into the bench branch): 23,000; with P7's two
+        # look tools: 24,000; with P9's save-test card: 25,000; with main's final hardware
+        # onboarding merged in: 26,000; with `hardware.run_routine` counted: 27,000
+        {ActionMode.GUIDE: 35_000, ActionMode.DO: 51_000}[mode],
     )
     assert limits.max_input_tokens == config.context_budget.total_for(tier) + headroom
 
@@ -232,6 +236,48 @@ def test_check_names_one_ceiling_in_a_fixed_order() -> None:
     assert hit(tokens=True, rounds=True) == "input_tokens"
     assert hit(rounds=True) == "model_rounds"
     assert hit() is None
+
+
+# ------------------------------------------------------- the model-call hook (SOLUSDEV-330 P2)
+
+
+def test_on_call_is_called_once_per_noted_model_call() -> None:
+    """`on_call` hears every model call the budget notes, after it is counted, and nothing
+    else: a round, a tool call and a web call are not model calls."""
+    seen: list[int] = []
+    budget = TurnBudget(turn_limits(ActionMode.GUIDE), on_call=lambda: seen.append(1))
+    budget.note_model_call()
+    seen.append(budget.model_calls * 10)  # the count already holds the call `on_call` heard
+    budget.note_model_round()
+    budget.note_tool_calls(2)
+    budget.note_web(searches=1)
+    budget.note_model_call()
+    assert seen == [1, 10, 1] and budget.model_calls == 2
+
+
+def test_an_on_call_that_raises_neither_stops_the_count_nor_raises(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The hook is someone else's ledger: when it fails the turn's own count goes on, the
+    failure is logged, and nothing reaches the runner."""
+
+    def broken() -> None:
+        raise RuntimeError("ledger is down")
+
+    limits = turn_limits(ActionMode.GUIDE)
+    budget = TurnBudget(limits, on_call=broken)
+    with caplog.at_level(logging.WARNING, logger="solus.agent.turn_budget"):
+        for _ in range(limits.max_model_calls):
+            budget.note_model_call()
+    assert budget.check() == BudgetHit("model_calls", 6, 6)
+    failures = [r for r in caplog.records if r.name == "solus.agent.turn_budget"]
+    assert len(failures) == limits.max_model_calls and all(r.exc_info for r in failures)
+
+
+def test_a_budget_with_no_on_call_counts_as_it_did() -> None:
+    budget = TurnBudget(turn_limits(ActionMode.GUIDE))
+    budget.note_model_call()
+    assert (budget.model_calls, budget.check()) == (1, None)
 
 
 # ----------------------------------------------------------------------------- the runner

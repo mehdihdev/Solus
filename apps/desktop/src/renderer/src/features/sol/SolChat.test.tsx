@@ -632,7 +632,6 @@ function composerActionModesTests(): void {
     await waitFor(() => expect(streamSolMessage).toHaveBeenCalled())
     expect(screen.getByPlaceholderText('Ask about a signal, a change, a part…')).toHaveValue('')
   })
-
 }
 
 function composerMentionSelectionTests(): void {
@@ -718,7 +717,6 @@ function composerRoutingTests(): void {
     expect(searchProject).not.toHaveBeenCalled()
     expect(screen.queryByRole('listbox', { name: 'Graph entities' })).not.toBeInTheDocument()
   })
-
 }
 
 describe('SolChat research sources (SOLUSDEV-321 P1-T5)', () => {

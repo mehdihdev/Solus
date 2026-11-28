@@ -1,16 +1,20 @@
 """Durable CAD turn holds defer reconciliation without losing dirty generations."""
 
+import json
 import uuid
 from datetime import timedelta
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from solus_api.connectors.contracts import ConnectorError
 from solus_api.connectors.httpcache import InMemoryCacheStore
 from solus_api.connectors.secrets import InMemorySecretStore
-from solus_api.models import Source, utcnow
+from solus_api.connectors.worker import quiet_job_id
+from solus_api.models import Source, SourceSyncUnit, utcnow
 from solus_api.services import onshape_webhooks as state
 from solus_api.services import onshape_write_sync as service
+from sqlalchemy import select
 from test_onshape_write_sync import scope as scope_fixture
 
 
@@ -382,3 +386,147 @@ async def test_concurrent_hold_updates_do_not_lose_an_owner_or_generation(scope)
 def test_hold_rejects_expired_or_unbounded_deadline(seconds):
     with pytest.raises(ConnectorError):
         state.add_write_hold({}, uuid.uuid4(), utcnow() + timedelta(seconds=seconds))
+
+
+# ----------------------------------- A23 (a) and (b): the reconcile after an approved CAD write
+
+
+async def _tth_hold(maker: Any, source: Source, owner: uuid.UUID) -> uuid.UUID | None:
+    return await service.hold_onshape_write_sync(
+        maker,
+        project_id=source.project_id,
+        team_id=source.team_id,
+        tool_name="onshape.update_feature",
+        args={"document_id": "doc1"},
+        store=None,
+        turn_id=owner,
+        turn_deadline=utcnow() + timedelta(seconds=300),
+    )
+
+
+async def _tth_release(
+    maker: Any, source: Source, owner: uuid.UUID, enqueue: AsyncMock
+) -> dict[str, str]:
+    return await service.release_onshape_write_sync(
+        maker,
+        project_id=source.project_id,
+        team_id=source.team_id,
+        source_id=source.id,
+        turn_id=owner,
+        enqueue=enqueue,
+    )
+
+
+async def _tth_state(maker: Any, source: Source) -> dict[str, Any]:
+    async with maker() as db:
+        return state.state_for(await db.get(Source, source.id))
+
+
+async def _tth_marks(maker: Any, source: Source) -> set[str]:
+    async with maker() as db:
+        found = await db.scalars(
+            select(SourceSyncUnit.unit_key).where(
+                SourceSyncUnit.source_id == source.id, SourceSyncUnit.changed_at.is_not(None)
+            )
+        )
+        return set(found)
+
+
+def _tth_recovery_job(source: Source) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """The whole-source reconcile the recovery queues: no `unit_key`."""
+    return (
+        ("sync_source", str(source.id)),
+        {"_job_id": quiet_job_id(source.id), "webhook": True, "quiet": True, "label": "recovery"},
+    )
+
+
+async def test_a_webhook_inside_a_write_hold_leaves_the_reconcile_to_the_release(
+    scope: Any,
+) -> None:
+    """A23 (a): the default (`tell_me`) notice marks the document but never acknowledges the
+    held generation, so the turn's release still queues the whole-source reconcile."""
+    from solus_api.routers.webhooks import _accept_onshape_hint
+
+    maker, source, _ = scope
+    owner = uuid.uuid4()
+    await _tth_hold(maker, source, owner)
+    body = {"documentId": "doc1", "messageId": "m1", "event": "onshape.model.lifecycle.changed"}
+    async with maker() as db:
+        row = await db.get(Source, source.id, with_for_update=True)
+        hint = await _accept_onshape_hint(db, row, json.dumps(body).encode())
+    held = await _tth_state(maker, source)
+    enqueue = AsyncMock(return_value=uuid.uuid4())
+
+    result = await _tth_release(maker, source, owner, enqueue)
+
+    assert hint.schedule is False
+    assert state.dirty(held)
+    assert await _tth_marks(maker, source) == {"doc1"}  # the notice still marked the document
+    assert result == {"status": "queued", "job_id": str(enqueue.return_value)}
+    enqueue.assert_awaited_once()
+
+
+async def test_a_reconcile_whose_enqueue_failed_is_queued_whole_by_the_recovery(
+    scope: Any,
+) -> None:
+    """A23 (b): the recovery enqueues the owed whole-source reconcile directly: no notice, no
+    mark, and the generation is left for that sync to acknowledge."""
+    from solus_api.connectors.worker import recover_onshape_hints
+
+    maker, source, _ = scope
+    owner = uuid.uuid4()
+    await _tth_hold(maker, source, owner)
+    failed = await _tth_release(maker, source, owner, AsyncMock(side_effect=RuntimeError("down")))
+    redis = AsyncMock()
+
+    recovered = await recover_onshape_hints({"sessionmaker": maker, "redis": redis})
+
+    assert failed == {"status": "failed"}
+    assert recovered == 1
+    assert redis.enqueue_job.await_args_list == [_tth_recovery_job(source)]
+    assert await _tth_marks(maker, source) == set()
+    assert state.dirty(await _tth_state(maker, source))
+
+
+async def test_an_approved_write_inside_a_webhooks_lease_is_reconciled_by_the_recovery(
+    scope: Any,
+) -> None:
+    """A23 (b): a default delivery left the 30 s lease and acknowledged its own generation; the
+    write's schedule finds the lease taken and queues no job; the recovery reconciles it."""
+    from solus_api.connectors.worker import recover_onshape_hints
+
+    maker, source, _ = scope
+    async with maker() as db:
+        row = await db.get(Source, source.id)
+        leased, _ = state.claim_schedule(state.hint_state({}, event_id="m1"))
+        state.save_state(row, {**leased, "acknowledged": 1})
+        await db.commit()
+    enqueue = AsyncMock(return_value=uuid.uuid4())
+    scheduled = await service.schedule_onshape_write_sync(
+        maker,
+        project_id=source.project_id,
+        team_id=source.team_id,
+        tool_name="onshape.update_feature",
+        args={"document_id": "doc1"},
+        store=None,
+        enqueue=enqueue,
+    )
+    redis = AsyncMock()
+
+    await recover_onshape_hints({"sessionmaker": maker, "redis": redis})
+
+    assert scheduled == {"status": "queued"}
+    enqueue.assert_not_awaited()
+    assert redis.enqueue_job.await_args_list == [_tth_recovery_job(source)]
+    assert await _tth_marks(maker, source) == set()
+
+
+def test_only_a_sync_that_acknowledges_the_written_generation_clears_the_owed_reconcile() -> None:
+    owed = state.owe_reconcile(state.hint_state({}))
+    later = state.hint_state(owed, event_id="m2")  # a person's edit after the write
+
+    assert state.reconcile_owed(owed) and state.reconcile_owed(later)
+    assert state.reconcile_owed(state.acknowledge_state(later, 0))
+    cleared = state.acknowledge_state(later, 1)  # the sync captured the write's generation
+    assert not state.reconcile_owed(cleared) and "reconcile_owed" not in cleared
+    assert not state.reconcile_owed({"reconcile_owed": "junk", "generation": 2})

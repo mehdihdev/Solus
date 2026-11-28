@@ -21,7 +21,7 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Protocol
 from uuid import UUID
 
@@ -37,7 +37,12 @@ logger = logging.getLogger(__name__)
 #: packet into the project's telemetry plumbing through this. It sees the healed,
 #: identity-pinned stream (post ReconnectingSource), and a failing tap never
 #: kills the pump — same posture as a broken batch callback.
-PacketTap = Callable[[TelemetryPacket], Awaitable[None]]
+#:
+#: What it returns is what the window aggregators see (SOLUSDEV-330 P3): None (or a
+#: raise) hands them the pumped packet as it came; a sequence hands them each of its
+#: packets, in order, and an empty one hands them none — so a session that holds a
+#: packet, or places it on its own time axis, summarizes on that axis.
+PacketTap = Callable[[TelemetryPacket], Awaitable[Sequence[TelemetryPacket] | None]]
 
 
 class PacketSource(Protocol):
@@ -114,27 +119,39 @@ class PacketStreamLiveConnection(LiveConnection):
         except Exception:
             logger.exception("batch callback for %s failed during flush", handle)
 
+    async def _seen(self, packet: TelemetryPacket) -> Sequence[TelemetryPacket]:
+        """The packets the aggregators get for one pumped packet: the tap's answer, or the
+        packet itself when there is no tap, the tap returned None or the tap raised."""
+        if self.tap is None:
+            return (packet,)
+        try:
+            seen = await self.tap(packet)
+        except Exception:
+            logger.exception("packet tap failed; pump continues")
+            return (packet,)
+        return (packet,) if seen is None else seen
+
+    async def _aggregate(self, packet: TelemetryPacket) -> None:
+        """Fold one packet into every subscription; deliver each window it completes."""
+        for handle, aggregator in list(self._aggregators.items()):
+            summary = aggregator.add(packet)
+            if summary is None:
+                continue
+            callback = self._callbacks.get(handle)
+            if callback is None:
+                continue  # a completed window before on_batch registered is dropped
+            try:
+                await callback(summary)
+            except Exception:
+                logger.exception("batch callback for %s failed; pump continues", handle)
+                continue
+            self._status = LiveStatus.STREAMING
+
     async def _run(self) -> None:
         try:
-            async for packet in self._source:
-                if self.tap is not None:
-                    try:
-                        await self.tap(packet)
-                    except Exception:
-                        logger.exception("packet tap failed; pump continues")
-                for handle, aggregator in list(self._aggregators.items()):
-                    summary = aggregator.add(packet)
-                    if summary is None:
-                        continue
-                    callback = self._callbacks.get(handle)
-                    if callback is None:
-                        continue  # a completed window before on_batch registered is dropped
-                    try:
-                        await callback(summary)
-                    except Exception:
-                        logger.exception("batch callback for %s failed; pump continues", handle)
-                        continue
-                    self._status = LiveStatus.STREAMING
+            async for pumped in self._source:
+                for packet in await self._seen(pumped):
+                    await self._aggregate(packet)
         except Exception as exc:
             # Class name only: a connect error's message can embed the full URI.
             logger.error("%s pump died: %s", self.provider, type(exc).__name__)

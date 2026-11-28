@@ -17,6 +17,7 @@ from solus_api.core.errors import APIError
 from solus_api.core.responses import envelope
 from solus_api.deps import ProjectCtx, SessionDep, require_role
 from solus_api.graph.live import graph_changed_frame
+from solus_api.livebench.sim_tests.sim_test_edit import TESTS_ARE_CARDED
 from solus_api.models import Artifact, Role, SolusEntry, SolusEntryKind, SolusSection, utcnow
 from solus_api.schemas import SolusEntryIn, SolusEntryPatch, SolusEntryPayloadPatch
 from solus_api.services.code_env import SUBSECTION, CodeEnvironment, upsert_code_environment
@@ -98,6 +99,8 @@ async def add_entry(
         raise APIError(
             422, "validation_error", "members entries are written through the preferences route"
         )
+    if parsed is SolusSection.TESTS:  # only SOL's card `bench.save_test` creates a test
+        raise APIError(422, "validation_error", TESTS_ARE_CARDED)
     subsection = validate_subsection(parsed, body.subsection)
     artifact: Artifact | None = None
     if isinstance(body, SolusConfigEntryIn):

@@ -46,6 +46,7 @@ class CommandExceedsLimit:
     rule_id = "command_exceeds_limit"
     matrix_cell: MatrixCell | None = MatrixCell.SOFTWARE_MECHANICAL
     needs = Needs(channels=(COMMAND,), facts=(fact_need("position", "limit"),))
+    judges: tuple[str, ...] = ()  # the command is compared with the limit, the reading is not
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return Severity.WARNING
@@ -88,6 +89,7 @@ class CommandRateExceedsLimit:
     rule_id = "command_rate_exceeds_limit"
     matrix_cell: MatrixCell | None = MatrixCell.SOFTWARE_MECHANICAL
     needs = Needs(channels=(COMMANDED_VELOCITY,), facts=(fact_need("velocity", "limit"),))
+    judges: tuple[str, ...] = ()  # the commanded velocity is compared, the measured one is not
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
         return Severity.WARNING

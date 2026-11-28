@@ -9,6 +9,10 @@ import { useShellStore } from '../workspace/shellStore'
 import { useSolSessionStore } from './solSessionStore'
 import { resetSolChatSessions } from './solChatStore'
 import { useSolChat } from './useSolChat'
+import { ApiError } from '../../lib/api/envelope.types'
+import { useAuthStore } from '../../store/authStore'
+
+const user = { email: 'a@b.dev', emailVerified: true }
 
 vi.mock('./solApi', () => ({
   listSolConfirmations: vi.fn().mockResolvedValue([]),
@@ -69,6 +73,22 @@ describe('history', () => {
     listSolTurns.mockRejectedValue(new Error('down'))
     const { result } = renderHook(() => useSolChat('p1'))
     await waitFor(() => expect(result.current.status).toBe('offline'))
+  })
+
+  // SOLUSDEV-330: a 401/403 left "SOL HISTORY UNAVAILABLE — OFFLINE" up after signing in again.
+  it.each([
+    ['signing in', { status: 'unauthenticated', user: null, accessToken: null }],
+    ['a new session for the same person', { status: 'authenticated', user, accessToken: 't1' }]
+  ] as const)('loads the history again after %s', async (_name, before) => {
+    useAuthStore.setState(before)
+    useSolSessionStore.getState().setConversation('p1', 'c1')
+    listSolTurns.mockRejectedValueOnce(new ApiError(401, 'unauthorized', 'expired'))
+    listSolTurns.mockResolvedValue([turn('t1', 'assistant', 'Answer')])
+    const { result } = renderHook(() => useSolChat('p1'))
+    await waitFor(() => expect(result.current.status).toBe('offline'))
+    act(() => useAuthStore.setState({ status: 'authenticated', user, accessToken: 't2' }))
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+    expect(result.current.items.map((m) => m.content)).toEqual(['Answer'])
   })
 })
 

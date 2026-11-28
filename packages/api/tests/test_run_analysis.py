@@ -1,7 +1,8 @@
 """Synthetic recordings prove evidence sufficiency, alignment and bounded parsing."""
 
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -145,6 +146,79 @@ def test_compare_different_robots_and_unknown_units_are_honest() -> None:
     result = compare(before, after)
     assert result["divergences"] == []
     assert result["insufficient"]
+
+
+def _ra_run_of(subject: dict[str, Any], part: UUID | None = None) -> RunManifest:
+    """The fixture run restated as a run of `subject` (SOLUSDEV-330 P1), its part `part`."""
+    data = manifest().model_dump(mode="json", exclude={"robot_id", "subject"})
+    if part is not None:
+        data["parts"][0]["entity_id"] = str(part)
+    return RunManifest.model_validate({**data, "subject": subject})
+
+
+def test_compare_accepts_two_runs_of_the_same_lone_part() -> None:
+    from solus_api.livebench.runs.analysis import compare
+
+    part = uuid4()
+    subject = {"kind": "part", "root_id": str(part), "part_ids": [str(part)]}
+    before, after = _ra_run_of(subject, part), _ra_run_of(subject, part)
+    assert before.robot_id is None and after.robot_id is None
+    for packet in after.packets:
+        packet.values["position"] = 45
+    result = compare(before, after)
+    assert result["divergences"][0]["aligned_samples"] == 3
+    assert result["config_changes"] == []
+
+
+def test_compare_accepts_two_parts_runs_that_share_a_part_or_a_root() -> None:
+    from solus_api.livebench.runs.analysis import compare
+
+    shared, robot = uuid4(), uuid4()
+
+    def parts(*others: UUID, root: UUID | None = None) -> RunManifest:
+        ids = [str(shared), *(str(other) for other in others)]
+        root_id = str(root) if root else None
+        return _ra_run_of({"kind": "parts", "root_id": root_id, "part_ids": ids}, shared)
+
+    # no root on either: the shared part is what makes them comparable
+    assert compare(parts(uuid4()), parts(uuid4()))["insufficient"] == []
+    # one root, no part in common
+    first = _ra_run_of({"kind": "parts", "root_id": str(robot), "part_ids": [str(uuid4())]})
+    second = _ra_run_of({"kind": "parts", "root_id": str(robot), "part_ids": [str(uuid4())]})
+    assert "divergences" in compare(first, second)
+    # a robot's run against a run of some of its parts
+    whole = _ra_run_of({"kind": "robot", "root_id": str(robot), "part_ids": [str(shared)]}, shared)
+    assert "divergences" in compare(whole, parts(root=robot))
+    assert "divergences" in compare(whole, parts(uuid4()))
+
+
+def test_compare_refuses_runs_that_share_neither_root_nor_part() -> None:
+    from solus_api.livebench.runs.analysis import compare
+
+    def lone() -> RunManifest:
+        part = uuid4()
+        return _ra_run_of({"kind": "part", "root_id": str(part), "part_ids": [str(part)]}, part)
+
+    def rootless() -> RunManifest:
+        return _ra_run_of({"kind": "parts", "part_ids": [str(uuid4()), str(uuid4())]})
+
+    for baseline, candidate in ((lone(), lone()), (rootless(), rootless()), (manifest(), lone())):
+        with pytest.raises(ValueError):
+            compare(baseline, candidate)
+
+
+def test_the_twin_of_a_lone_parts_run_is_of_that_part() -> None:
+    from solus_api.livebench.runs.analysis import compare, twin_run
+
+    part = uuid4()
+    real = _ra_run_of({"kind": "part", "root_id": str(part), "part_ids": [str(part)]}, part)
+
+    # a simulation that recorded nothing: the twin still states what the real run is of
+    twin = twin_run({}, real, lambda _: None, sim_result_id=uuid4())
+
+    assert twin.subject == real.subject
+    assert twin.model_dump(include={"robot_id"}) == {"robot_id": None}
+    assert compare(twin, real)["expected_source"] == "sim"
 
 
 def test_parse_deep_json_fails_as_invalid_not_server_crash() -> None:

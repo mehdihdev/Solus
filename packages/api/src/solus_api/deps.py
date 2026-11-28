@@ -574,7 +574,9 @@ async def get_sol_registry(
     from solus_api.hardware.companion_deployment import get_companion_deployment_service
     from solus_api.hardware.device_watch import watcher_wanted
     from solus_api.hardware.presence import PresenceService
+    from solus_api.livebench.bench_subjects import bench_deps_of
     from solus_api.routers.sol import create_scene_enqueue
+    from solus_api.services.node_sync.node_sync_enqueue import create_node_sync
     from solus_api.simulation.sim_ladder import jobs_queued
     from solus_api.widgets.guard import load_bundle_capabilities
 
@@ -634,8 +636,13 @@ async def get_sol_registry(
         # SOLUSDEV-326 P2-T4: the hardware reads only where this machine's devices are watched —
         # a local runner, and never a production API (the device watcher's own condition).
         hardware_local=local if watcher_wanted(settings.app_env, local) else None,
+        # SOLUSDEV-330 P1-18: the bench's services, so the `bench.*` tools are offered (and the
+        # registry rebuilt on the approval path carries the same ones).
+        bench=bench_deps_of(request.app.state),
         hardware_bus_writes=settings.hardware_bus_writes,
         routine_host=getattr(request.app.state, "routine_host", None),
+        # SOLUSDEV-330 P8-31: `workspace.sync_node` reaches the Sync service as this member.
+        node_sync=create_node_sync(request, background_tasks, settings, ctx),
     )
 
 

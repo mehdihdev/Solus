@@ -6,9 +6,11 @@ rows, the confirmations flow and the conversation are real.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from guided_rig import NAMES, bus_uncertain
@@ -16,6 +18,7 @@ from hardware_host_rig import _hc_logged, hc_identity, hc_room
 from solus_api.agent.confirmations import decide_confirmation
 from solus_api.agent.tools.hardware_guided_step import (
     GuidedStepTool,
+    StepParking,
     expire_orphaned_steps,
     step_rows,
 )
@@ -187,7 +190,7 @@ async def test_a_press_writes_the_stored_step_and_parks_the_next(
     assert glocal.handle.writes() == [("write", 1, "id", 6)]  # the press's own responder (L1)
     assert OPERATIONS._ops[op_id].current == 1  # noqa: SLF001
     events = await _hc_logged(hc_room.db, "hardware.guided_step")
-    assert events == [{"step": 0, "ok": True, "wrote": True}]
+    assert events == [{"step": 0, "ok": True, "wrote": True, "routed": False}]
 
 
 async def test_an_out_of_order_step_is_refused_and_ends_the_operation(
@@ -201,7 +204,7 @@ async def test_an_out_of_order_step_is_refused_and_ends_the_operation(
     assert glocal.handle.writes() == [] and glocal.handle.closes == 1
     assert op_id not in OPERATIONS._ops  # noqa: SLF001
     ended = await _hc_logged(hc_room.db, "hardware.guided_ended")
-    assert ended == [{"reason": "mismatch", "steps_done": 0}]
+    assert ended == [{"reason": "mismatch", "steps_done": 0, "routed": False}]
     # the card that was waiting can no longer run anything
     assert not (await press(engine, tools, hc_room)).ok
     assert glocal.handle.writes() == []
@@ -217,10 +220,10 @@ async def test_a_failed_check_on_a_write_step_ends_with_nothing_written(
     assert glocal.handle.writes() == [] and glocal.handle.closes == 1
     assert op_id not in OPERATIONS._ops and await rows_of(engine, ConfirmationStatus.PENDING) == []  # noqa: SLF001
     assert await _hc_logged(hc_room.db, "hardware.guided_step") == [
-        {"step": 0, "ok": False, "wrote": False}
+        {"step": 0, "ok": False, "wrote": False, "routed": False}
     ]
     assert await _hc_logged(hc_room.db, "hardware.guided_ended") == [
-        {"reason": "check_failed", "steps_done": 0}
+        {"reason": "check_failed", "steps_done": 0, "routed": False}
     ]
 
 
@@ -250,7 +253,7 @@ async def test_the_last_step_ends_done_and_frees_the_adapter(
     assert op_id not in OPERATIONS._ops and glocal.handle.closes == 1  # noqa: SLF001
     assert await rows_of(engine, ConfirmationStatus.PENDING) == []
     assert await _hc_logged(hc_room.db, "hardware.guided_ended") == [
-        {"reason": "done", "steps_done": 1}
+        {"reason": "done", "steps_done": 1, "routed": False}
     ]
 
 
@@ -281,10 +284,10 @@ async def test_a_write_that_may_have_landed_ends_in_the_runtimes_words(
     glocal.handle.write_error = bus_uncertain()
     assert message_of(await press(engine, tools, hc_room)) == "ID 6 may have landed."
     assert await _hc_logged(hc_room.db, "hardware.guided_step") == [
-        {"step": 0, "ok": False, "wrote": True}
+        {"step": 0, "ok": False, "wrote": True, "routed": False}
     ]
     assert await _hc_logged(hc_room.db, "hardware.guided_ended") == [
-        {"reason": "uncertain", "steps_done": 0}
+        {"reason": "uncertain", "steps_done": 0, "routed": False}
     ]
 
 
@@ -312,7 +315,7 @@ async def test_declining_a_step_ends_once_and_closes_once(
     assert op_id not in OPERATIONS._ops and glocal.handle.closes == 1  # noqa: SLF001
     assert glocal.handle.writes() == []
     assert await _hc_logged(hc_room.db, "hardware.guided_ended") == [
-        {"reason": "stopped", "steps_done": 0}
+        {"reason": "stopped", "steps_done": 0, "routed": False}
     ]
 
 
@@ -323,7 +326,7 @@ async def test_declining_a_step_with_an_alternative_ends_as_the_alternative(
     tool = GuidedStepTool(_factory(engine), hc_room.project.id, hc_room.owner.id)
     await tool.on_declined((await the_pending(engine)).args)
     assert await _hc_logged(hc_room.db, "hardware.guided_ended") == [
-        {"reason": "alternative", "steps_done": 0}
+        {"reason": "alternative", "steps_done": 0, "routed": False}
     ]
 
 
@@ -477,3 +480,123 @@ async def test_the_same_user_in_another_project_cannot_reach_the_operation(
     assert str(caught.value) == OVER_WORDS
     await elsewhere.on_declined({"operation_id": op_id, "step": 0})
     assert OPERATIONS._ops[op_id].current == 0 and glocal.handle.closes == 0  # noqa: SLF001
+
+
+# --- a step that writes through a robot computer measures the delay first (ADR-043) ------------
+
+R4_101 = (
+    "The robot computer answers too slowly for a write right now (slowest 101 ms of 8 tries; at "
+    "most 100 ms). Nothing was written."
+)
+
+
+class _TgsRelay:
+    """The open handle's robot computer: its 8-ping clock read, counted."""
+
+    def __init__(self, slowest: float) -> None:
+        self.slowest, self.pings = slowest, 0
+        self.first: float | None = None  # the first series only, when set
+
+    def mono_clock(self) -> dict[str, float]:
+        self.pings += 1
+        first, self.first = self.first, None
+        return {"slowest_ms": self.slowest if first is None else first, "best_ms": 1.0}
+
+
+def _tgs_relay(glocal: GLocal, slowest: float, *, routed: bool = True) -> _TgsRelay:
+    """The fake bus as an open handle behind a robot computer (`routed`) or one here."""
+    relay, handle = _TgsRelay(slowest), cast(Any, glocal.handle)
+    handle.routed = routed
+    handle.relay_delay = lambda: {"slowest_ms": round(relay.mono_clock()["slowest_ms"])}
+    return relay
+
+
+async def test_a_routed_write_step_slower_than_100_ms_writes_nothing_and_can_be_pressed_again(
+    engine: Any, hc_room: World, glocal: GLocal
+) -> None:
+    tools, op_id, _ = await started(engine, hc_room, glocal, id_steps())
+    relay = _tgs_relay(glocal, 101.0)
+    assert message_of(await press(engine, tools, hc_room)) == R4_101
+    assert glocal.handle.writes() == [] and relay.pings == 2 and glocal.handle.closes == 0
+    assert OPERATIONS._ops[op_id].current == 0  # noqa: SLF001 - the step is not consumed
+    assert (await the_pending(engine)).args == {"operation_id": op_id, "step": 0}
+    relay.slowest = 99.0
+    assert value_of(await press(engine, tools, hc_room))["line"] == "Wrote unlock, ID → 6, lock."
+    assert glocal.handle.writes() == [("write", 1, "id", 6)] and relay.pings == 3
+
+
+async def test_one_slow_series_is_measured_again_once_before_the_step_writes(
+    engine: Any, hc_room: World, glocal: GLocal
+) -> None:
+    tools, _, _ = await started(engine, hc_room, glocal, id_steps())
+    relay = _tgs_relay(glocal, 40.0)
+    relay.first = 300.0  # e.g. the step's own status read shared the link
+    value_of(await press(engine, tools, hc_room))
+    assert relay.pings == 2 and glocal.handle.writes() == [("write", 1, "id", 6)]
+
+
+async def test_a_routed_step_with_no_write_measures_nothing(
+    engine: Any, hc_room: World, glocal: GLocal
+) -> None:
+    tools, _, _ = await started(engine, hc_room, glocal, plain_steps())
+    relay = _tgs_relay(glocal, 500.0)
+    assert value_of(await press(engine, tools, hc_room))["ended"] is True
+    assert relay.pings == 0
+
+
+async def test_a_write_step_on_an_adapter_here_measures_nothing(
+    engine: Any, hc_room: World, glocal: GLocal
+) -> None:
+    tools, _, _ = await started(engine, hc_room, glocal, id_steps())
+    relay = _tgs_relay(glocal, 500.0, routed=False)
+    value_of(await press(engine, tools, hc_room))
+    assert relay.pings == 0 and glocal.handle.writes() == [("write", 1, "id", 6)]
+
+
+async def test_a_measurement_that_fails_after_the_operation_ended_parks_no_new_step(
+    engine: Any, hc_room: World, glocal: GLocal
+) -> None:
+    """K10 (c): the status poll ends the operation while the step's delay is measured; the
+    slow answer then parks no live-looking card for the ended operation."""
+    tools, op_id, _ = await started(engine, hc_room, glocal, id_steps())
+    entered, release, handle = threading.Event(), threading.Event(), cast(Any, glocal.handle)
+
+    def relay_delay() -> dict[str, int]:
+        entered.set()
+        assert release.wait(5)
+        return {"slowest_ms": 101}
+
+    handle.routed, handle.relay_delay = True, relay_delay
+    pressing = asyncio.create_task(press(engine, tools, hc_room))
+    assert await asyncio.to_thread(entered.wait, 5)
+    await OPERATIONS.end(op_id, "mismatch", "The adapter went away.")  # as the poll ends it
+    release.set()
+    assert message_of(await asyncio.wait_for(pressing, 5)) == OVER_WORDS
+    assert await rows_of(engine, ConfirmationStatus.PENDING) == []
+    assert len(await rows_of(engine)) == 1 and glocal.handle.writes() == []
+
+
+async def test_a_poll_failing_while_a_refused_step_parks_again_leaves_no_orphan_card(
+    engine: Any, hc_room: World, glocal: GLocal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """K10 (c): the step is parked again under the operation's lock, so a status poll that loses
+    the adapter meanwhile leaves the end to its next read, which expires the parked card."""
+    tools, op_id, _ = await started(engine, hc_room, glocal, id_steps())
+    op = OPERATIONS._ops[op_id]  # noqa: SLF001
+    cast(Any, op.poll_task).cancel()  # this test drives the poll
+    _tgs_relay(glocal, 101.0)
+    real = StepParking._conversation  # noqa: SLF001
+    polled: list[bool] = []
+
+    async def conversation(parking: Any, session: Any, which: Any) -> Any:
+        if not polled:  # once, while the refused step's row is being parked
+            polled.append(True)
+            glocal.handle.check_error = OSError("gone")
+            await OPERATIONS.poll_once(which)
+        return await real(parking, session, which)
+
+    monkeypatch.setattr(StepParking, "_conversation", conversation)
+    assert message_of(await press(engine, tools, hc_room)) == R4_101
+    await OPERATIONS.poll_once(op)  # the next status read ends it
+    assert op.ended == "mismatch" and polled == [True]
+    assert await rows_of(engine, ConfirmationStatus.PENDING) == []

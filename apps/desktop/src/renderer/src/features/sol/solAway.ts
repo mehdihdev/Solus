@@ -1,5 +1,7 @@
 // SOLUSDEV-233: a reply that finishes while nobody is looking raises the shell toast. Split from
 // solChatStore.ts (which owns the turn) so "who is watching" is one small rule.
+import type { SolNotice } from '@solus/shared-types'
+import { ApiError } from '../../lib/api/envelope.types'
 import { useWorkspaceStore } from '../../store/workspaceStore'
 import { useShellStore } from '../workspace/shellStore'
 import { selectSidebarOpen, useSolSidebarStore } from './sidebar/solSidebarStore'
@@ -11,6 +13,17 @@ export function userIsWatching(projectId: string): boolean {
   const currentProject = useWorkspaceStore.getState().project?.id ?? null
   const looking = screen === 'sol' || selectSidebarOpen(useSolSidebarStore.getState(), screen)
   return looking && currentProject === projectId
+}
+
+/** A bench notice the server declined on purpose (409, 422, 503) is silent (live-bench.md Appendix
+ *  D): no line and no toast either, since there is nothing to read. A device notice keeps its
+ *  toast: the Hardware page's behaviour stays as it is. */
+export function declinedBenchNotice(
+  notice: Pick<SolNotice, 'kind'> | undefined,
+  error: unknown
+): boolean {
+  if (notice?.kind !== 'bench' || !(error instanceof ApiError)) return false
+  return error.status === 409 || error.status === 422 || error.status === 503
 }
 
 /** A backgrounded reply finished (or failed): raise the shell toast. The View

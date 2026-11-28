@@ -153,6 +153,17 @@ def test_every_write_tool_is_gated_with_a_solus_consent_sentence_and_a_preview(
         assert callable(getattr(_tool(registry, descriptor.name), "preview", None))
 
 
+def test_delete_consent_says_an_upload_loses_its_bytes_and_an_owned_file_stays(
+    app: FastAPI, engine: AsyncEngine
+) -> None:
+    registry = _registry(app, engine, str(uuid.uuid4()), str(uuid.uuid4()))
+    descriptor = _tool(registry, "delete_solus_entry").descriptor
+    assert descriptor.consent_summary == (
+        "Remove an entry from this project's .solus (an uploaded file's stored bytes go too; "
+        "a run's or a presence plan's own file stays stored)"
+    )
+
+
 # ------------------------------------------------------------------ edit / delete
 
 

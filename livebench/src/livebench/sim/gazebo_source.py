@@ -26,6 +26,7 @@ import json
 import logging
 import math
 import re
+import time
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +48,14 @@ _US_PER_S = 1_000_000
 _JOINT_STATE_TOPIC = re.compile(r"^/world/([^/]+)/model/([^/]+)/joint_state$")
 _JOINT_UNITS = {"position": "rad", "velocity": "rad/s"}
 _READ_CHUNK = 16 * 1024
+#: Devices with a packet the session has not taken yet; past it the oldest is dropped.
+MAX_PENDING_DEVICES = 256
+#: Dropped packets are logged at most once per this many seconds (and once at close).
+DROP_LOG_INTERVAL_S = 10.0
+
+
+def _now() -> float:
+    return time.monotonic()
 
 
 def utc_now() -> datetime:
@@ -99,7 +108,9 @@ def _model_joint_packets(
             (joint.get("name"), joint.get("axis1")) if isinstance(joint, dict) else (None, None)
         )
         if isinstance(name, str) and isinstance(axis, dict):
-            packet = joint_packet(world, model, name, stamp, axis)
+            # proto3 JSON omits a zero value: an axis without the key reads 0.0 (P9 defect 1).
+            readings = {key: axis.get(key, 0.0) for key in _JOINT_UNITS}
+            packet = joint_packet(world, model, name, stamp, readings)
             if packet is not None:
                 out.append(packet)
     return out
@@ -167,6 +178,63 @@ async def stdout_lines(proc: asyncio.subprocess.Process) -> AsyncIterator[bytes]
         yield bytes(pending)
 
 
+class LatestPerDevice:
+    """Packets the session has not taken yet: the newest per device id, at most
+    MAX_PENDING_DEVICES devices (the oldest device's packet goes first past it). A publisher
+    faster than the session drains (P9 defect 2: 1 kHz against ~100 Hz) replaces what has not
+    gone yet instead of queueing behind it, so the source stays real-time and its memory bounded.
+    Drops are counted and logged at most once per DROP_LOG_INTERVAL_S, and once by `flush`."""
+
+    def __init__(self, family: str) -> None:
+        self._family = family
+        self._pending: dict[str, TelemetryPacket] = {}
+        self._ready = asyncio.Event()
+        self._ended = 0
+        self.dropped = 0
+        self._unlogged = 0
+        self._logged_at = _now()
+
+    def put(self, packet: TelemetryPacket | None) -> None:
+        """A packet, or None for a pump that ended."""
+        if packet is None:
+            self._ended += 1
+        else:
+            stale = packet.device_id in self._pending
+            if not stale and len(self._pending) >= MAX_PENDING_DEVICES:
+                del self._pending[next(iter(self._pending))]
+                stale = True
+            self._pending[packet.device_id] = packet
+            if stale:
+                self._count_drop()
+        self._ready.set()
+
+    def _count_drop(self) -> None:
+        self.dropped += 1
+        self._unlogged += 1
+        if _now() - self._logged_at >= DROP_LOG_INTERVAL_S:
+            self.flush()
+
+    def flush(self) -> None:
+        if self._unlogged:
+            logger.warning(
+                "%s source dropped stale packets: n=%s total=%s",
+                self._family,
+                self._unlogged,
+                self.dropped,
+            )
+        self._unlogged, self._logged_at = 0, _now()
+
+    async def next(self, *, pumps: int) -> TelemetryPacket | None:
+        """The longest-waiting device's newest packet; None once all `pumps` ended and none is
+        left."""
+        while not self._pending:
+            if self._ended >= pumps:
+                return None
+            self._ready.clear()
+            await self._ready.wait()
+        return self._pending.pop(next(iter(self._pending)))
+
+
 class GazeboTopicSource:
     """Live source: one pinned `<exe> topic -e -t <topic> --json-output` subprocess per topic.
     The new family (`gz`); `IgnitionTopicSource` runs the same shape under `ign` and
@@ -196,17 +264,16 @@ class GazeboTopicSource:
         return [self._exe, "topic", "-e", "-t", topic, "--json-output"]
 
     async def __aiter__(self) -> AsyncIterator[TelemetryPacket]:
-        queue: asyncio.Queue[TelemetryPacket | None] = asyncio.Queue()
+        queue = LatestPerDevice(self.family)
         pumps = self._pumps(queue)
-        pending = len(pumps)
         try:
-            while pending and not self._closed:
-                packet = await queue.get()
+            while not self._closed:
+                packet = await queue.next(pumps=len(pumps))
                 if packet is None:
-                    pending -= 1
-                    continue
+                    break
                 yield packet
         finally:
+            queue.flush()
             for task in pumps:
                 task.cancel()
             # Join the cancelled pumps so no "Task was destroyed but pending" leaks
@@ -214,7 +281,7 @@ class GazeboTopicSource:
             await asyncio.gather(*pumps, return_exceptions=True)
             await self.aclose()
 
-    def _pumps(self, queue: asyncio.Queue[TelemetryPacket | None]) -> list[asyncio.Task[None]]:
+    def _pumps(self, queue: LatestPerDevice) -> list[asyncio.Task[None]]:
         return [
             asyncio.create_task(self._pump(self._topic_packets(topic), queue, topic))
             for topic in self._topics
@@ -223,18 +290,20 @@ class GazeboTopicSource:
     async def _pump(
         self,
         packets: AsyncIterator[TelemetryPacket],
-        queue: asyncio.Queue[TelemetryPacket | None],
+        queue: LatestPerDevice,
         label: str,
     ) -> None:
         try:
             async for packet in packets:
-                await queue.put(packet)
+                queue.put(packet)
+                # A waiting session takes it now; only a busy one sees it replaced.
+                await asyncio.sleep(0)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("%s pump for %s died", self.family, label)
         finally:
-            await queue.put(None)
+            queue.put(None)
 
     async def _spawn(self, argv: list[str]) -> asyncio.subprocess.Process:
         proc = await asyncio.create_subprocess_exec(

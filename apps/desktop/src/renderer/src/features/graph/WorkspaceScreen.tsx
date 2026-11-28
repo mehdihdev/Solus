@@ -12,11 +12,15 @@ import type { Entity, Relation, Source } from '../../lib/api/resources'
 import type { Point } from '../../lib/api/workspace'
 import { ScreenEmptyState } from '../workspace/ScreenEmptyState'
 import { useFocusStore } from '../workspace/focusStore'
+import { useShellStore } from '../workspace/shellStore'
 import { useGraphJump } from './useGraphJump'
 import { useOfflineReason, type OfflineReason } from '../workspace/workspaceOnline'
 import { NodeSidebar, type EdgeSelection } from './sidebar/NodeSidebar'
+import { useCadNodeSidebar } from './cadnode/useCadNodeSidebar'
 import { useFindings, type FindingsBySubject } from './useFindings'
 import { baseSourceId, isAccountAnchor, withAccountAnchors } from './accountAnchors'
+import { withSimulationAnchor } from './simulationAnchor'
+import { simulationPanel, useSimulationAnchor } from './useSimulationAnchor'
 import { askSolAbout } from '../sol/pinnedContextStore'
 import { sectionOf, subsectionOf, useSolusNodes } from './useSolusNodes'
 import { findSolusEntry, targetLabel } from './solusActions'
@@ -307,6 +311,8 @@ export interface WorkspaceScreenProps {
   /** The design's Ask SOL: the node is pinned to the active chat and the SOL page opens. */
   onOpenSol?: () => void
   onOpenWidget?: (slug: string) => void
+  /** SOLUSDEV-330 P2: the Live Bench card's Open widgets (the shell's widgets view). */
+  onOpenWidgets?: () => void
 }
 
 export function WorkspaceScreen(props: WorkspaceScreenProps = {}): React.JSX.Element {
@@ -364,9 +370,11 @@ function useWorkspaceSnapshot() {
       summary.entities ?? [],
       summary.relations
     )
-    return withAccountAnchors(registered.entities, registered.relations, summary.sources)
+    const anchored = withAccountAnchors(registered.entities, registered.relations, summary.sources)
+    return withSimulationAnchor(anchored, projectId)
   }, [summary.entities, summary.relations, summary.sources, projectId])
   const [selectedAnchorId, setSelectedAnchorId] = useState<string | null>(null)
+  useSimulationAnchor(projectId, setSelectedAnchorId)
   // Local like the anchor: a drawn edge the user clicked (synthetic ids never arrive here).
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
   const onSelectEdge = useCallback((relation: Relation) => setSelectedEdgeId(relation.id), [])
@@ -484,10 +492,16 @@ function useProjectWorkspace(callbacks: WorkspaceScreenProps) {
   )
   // A ⌘K node pick (SOLUSDEV-317) rides the same reveal once this graph is loaded.
   useGraphJump(projectId, summary.entities, onReveal)
-  // The panel's robot is already the shared focus the bench reads (BenchScreen), so showing it
-  // there is only going there. The Live Bench branch replaces this one handler.
+  // The panel's robot joins the bench's add queue first, then the bench opens: the bench drains
+  // the queue (useBenchHandoffs) and adds the robot under its own rules.
   const { onOpenBench } = callbacks
-  const onShowOnBench = useCallback(() => onOpenBench?.(), [onOpenBench])
+  const onShowOnBench = useCallback(
+    (robot: Entity) => {
+      useShellStore.getState().requestBenchAdd([{ id: robot.id, kind: 'robot' }])
+      onOpenBench?.()
+    },
+    [onOpenBench]
+  )
   const robots = usePhysicalRobots(
     projectId,
     onGraphChanged,
@@ -572,6 +586,7 @@ function ProjectWorkspace(callbacks: WorkspaceScreenProps): React.JSX.Element {
     onOpenAdd,
     onGraphChanged
   } = useProjectWorkspace(callbacks)
+  const cad = useCadNodeSidebar(projectId, findings, onReveal, callbacks.onOpenBench)
   const selectedEntity =
     selectedAnchor ?? summary.entities?.find((entity) => entity.id === focusedId) ?? null
   const hasSelection = Boolean(selectedEntity || selectedEdge)
@@ -629,6 +644,8 @@ function ProjectWorkspace(callbacks: WorkspaceScreenProps): React.JSX.Element {
           robots={robots}
           nodes={nodes}
           account={{ entities: merged.entities, relations: merged.relations, onReveal, onOpenAdd }}
+          simulation={simulationPanel(projectId, nodes, merged, summary, callbacks)}
+          cad={cad}
           edge={selectedEdge}
           onEdgeDecided={onEdgeDecided}
           onEdgeClose={clearEdge}
@@ -691,7 +708,7 @@ function useWorkspaceContent(
   projectId: string | null,
   onServiceSelected: ReturnType<typeof useWorkspaceReveal>['onServiceSelected'],
   addRequest: AddRequest | undefined,
-  { onOpenBench, onOpenWidget, onOpenHardware }: WorkspaceScreenProps
+  { onOpenBench, onOpenWidget, onOpenWidgets, onOpenHardware }: WorkspaceScreenProps
 ) {
   const mode = useSettingsStore((state) => state.solMode)
   const robotContent = robots.renderContent
@@ -706,6 +723,7 @@ function useWorkspaceContent(
           mode={mode}
           onOpenBench={onOpenBench}
           onOpenWidget={onOpenWidget}
+          onOpenWidgets={onOpenWidgets}
         />
       ) : entity.type === 'integration_account' ? null : entity.type === 'physical_robot' ||
         entity.type === 'robot_category' /* a legacy row only (SOLUSDEV-326) */ ? (
@@ -713,7 +731,7 @@ function useWorkspaceContent(
       ) : (
         solusContent(entity)
       ),
-    [merged, robotContent, solusContent, projectId, mode, onOpenBench, onOpenWidget]
+    [merged, robotContent, solusContent, projectId, mode, onOpenBench, onOpenWidget, onOpenWidgets]
   )
   const solusUpload = useSolusUpload(nodes, merged.entities)
   const toolbar = useMemo(

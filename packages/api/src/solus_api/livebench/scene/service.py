@@ -15,7 +15,7 @@ from solus_api.models import Domain, GraphEdge, GraphEntity, Project, SolusSecti
 from solus_api.services.artifacts import fetch_artifact_bytes
 from solus_api.services.solus_config import add_artifact_entry
 from solus_api.storage import ArtifactStore
-from sqlalchemy import select
+from sqlalchemy import String, cast, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .meshes import MAX_BYTES
@@ -50,6 +50,11 @@ class SceneService:
             entity.origin != "manual" or entity.source_id is not None
         ):
             raise APIError(404, "not_found", "Scene resource not found")
+        if kind == KIND:  # SOLUSDEV-330 P8-09: a scene model is read through its robot
+            try:
+                await self.entity(uuid.UUID(str(entity.attrs["robot_id"])), "physical_robot")
+            except (KeyError, ValueError):
+                raise APIError(404, "not_found", "Scene resource not found") from None
         return entity
 
     async def lock(self) -> None:
@@ -57,7 +62,16 @@ class SceneService:
             select(Project).where(Project.id == self.project_id).with_for_update()
         )
 
-    async def all(self) -> list[GraphEntity]:
+    async def all(self, *, visible_only: bool = True) -> list[GraphEntity]:
+        """The project's scene models; `visible_only` keeps those whose robot the viewer may
+        read (P8-09). The 32-model cap counts every model (`visible_only=False`)."""
+        scope = await resolve_scope(self.session, self.project_id, self.user_id)
+        robots = select(cast(GraphEntity.id, String)).where(
+            scope.entity_predicate(),
+            GraphEntity.kind == "physical_robot",
+            GraphEntity.deleted_at.is_(None),
+        )
+        robot_ok = GraphEntity.attrs["robot_id"].as_string().in_(robots.correlate(None))
         return list(
             await self.session.scalars(
                 select(GraphEntity)
@@ -65,6 +79,7 @@ class SceneService:
                     GraphEntity.project_id == self.project_id,
                     GraphEntity.kind == KIND,
                     GraphEntity.deleted_at.is_(None),
+                    robot_ok if visible_only else true(),
                 )
                 .order_by(GraphEntity.id)
                 .limit(32)
@@ -143,7 +158,7 @@ class SceneService:
         existing = await self.entity(identity, KIND) if identity else None
         if existing and existing.version != expected_version:
             raise APIError(409, "version_conflict", "Model changed; reload before replacing it.")
-        if existing is None and len(await self.all()) >= 32:
+        if existing is None and len(await self.all(visible_only=False)) >= 32:
             raise APIError(409, "scene_full", "The scene supports at most 32 models.")
         entry = await add_artifact_entry(
             self.session,

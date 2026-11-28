@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Final, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from solus_api.agent.confirmations import _complete_preview
@@ -48,6 +48,7 @@ from solus_api.graph import kinds
 from solus_api.graph.read_scope import current_scope
 from solus_api.hardware.config import EntityHardwareConfig
 from solus_api.hardware.store import PART_KINDS, config_of, configuration_entries, robot_root
+from solus_api.livebench.focus_scope import focus_entity_ids
 from solus_api.models import Domain, GraphEntity, Project, User
 from solus_api.services.events import emit_event
 from solus_api.services.solus_graph import lock_project
@@ -365,9 +366,17 @@ class SimMappingTool:
         if robot_id is not None:
             try:
                 await robot_root(session, self.project_id, uuid.UUID(robot_id))
+                # The robot's parts as the bench reads them: by its topology edges, in the viewer's
+                # scope (P9 defect 9); a part stamped with the robot's id stays one.
+                on_robot = await focus_entity_ids(session, self.project_id, uuid.UUID(robot_id))
             except APIError as exc:
                 raise _mapping_refusal(exc.message, ToolErrorCode.NOT_FOUND) from None
-            stmt = stmt.where(GraphEntity.attrs["robot_id"].astext == robot_id)
+            stmt = stmt.where(
+                or_(
+                    GraphEntity.id.in_(on_robot),
+                    GraphEntity.attrs["robot_id"].astext == robot_id,
+                )
+            )
         return list(await session.scalars(stmt.order_by(GraphEntity.name, GraphEntity.id)))
 
     async def _telemetry_prefixes(

@@ -89,7 +89,7 @@ from solus_api.agent.tools.untrusted import call_display_paths, redact_text, red
 from solus_api.agent.turn_context import with_conversation
 from solus_api.agent.turn_limits import turn_limits
 from solus_api.bridge.registry import BridgeSessionRegistry
-from solus_api.contracts.action_gate import DeviceNotice, QuestionAnswer
+from solus_api.contracts.action_gate import BenchNotice, DeviceNotice, QuestionAnswer
 from solus_api.core.errors import APIError
 from solus_api.core.pagination import cursor_filter, page_meta
 from solus_api.core.responses import envelope
@@ -130,6 +130,8 @@ from solus_api.orchestration.gates import (
     check_frequency_cap,
 )
 from solus_api.orchestration.providers import ProviderRefusalError, ProviderTransientError
+from solus_api.routers.sol_bench_notice import BenchTurn, bench_turn
+from solus_api.routers.sol_bench_scene import record_scene, scene_prompt
 from solus_api.routers.sol_cards import answer_prompt, close_question
 from solus_api.routers.sol_confirmations import sync_enqueuer
 from solus_api.routers.sol_notice import notice_prompt, record_notice
@@ -316,9 +318,14 @@ class ScreenshotIn(StrictModel):
 #: nothing else at all, an answer no words but its own (SOLUSDEV-326, action-gate §Cards 4–5).
 _EXCLUSIVE = (
     (
+        "scene",
+        ("content", "screenshot", "resume_confirmation_id", "process_prompt", "notice", "answer"),
+        "a scene pick carries no content, screenshot, resume, wake, notice or answer",
+    ),
+    (
         "process_prompt",
-        ("content", "screenshot", "resume_confirmation_id"),
-        "a wake carries no content, screenshot or resume",
+        ("content", "screenshot", "resume_confirmation_id", "surface"),
+        "a wake carries no content, screenshot, resume or surface",
     ),
     (
         "resume_confirmation_id",
@@ -327,8 +334,8 @@ _EXCLUSIVE = (
     ),
     (
         "notice",
-        ("content", "screenshot", "resume_confirmation_id", "process_prompt", "answer"),
-        "a notice carries no content, screenshot, resume, wake or answer",
+        ("content", "screenshot", "resume_confirmation_id", "process_prompt", "answer", "surface"),
+        "a notice carries no content, screenshot, resume, wake, answer or surface",
     ),
     (
         "answer",
@@ -350,7 +357,14 @@ class MessageCreate(StrictModel):
     process_prompt: ProcessPrompt | None = None
     #: SOLUSDEV-326 (action-gate contract §Cards 4): something was plugged into the person's own
     #: machine. The server checks the device is there now and writes the turn's words itself.
-    notice: DeviceNotice | None = None
+    #: SOLUSDEV-330 P2: or something happened on the Live Bench (`routers/sol_bench_notice.py`).
+    notice: Annotated[DeviceNotice | BenchNotice, Field(discriminator="kind")] | None = None
+    #: SOLUSDEV-330 P2: the screen's SOL the turn came from. It grants nothing: it only selects
+    #: the bench data block. Refused (422) with a notice (its kind selects the block) or a wake.
+    surface: Literal["bench"] | None = None
+    #: SOLUSDEV-330 P9 (decision 40): the id of a scene node of THIS project picked in the
+    #: Simulation panel, never a path or a name; bench only; `sol_bench_scene` writes its words.
+    scene: uuid.UUID | None = None
     #: SOLUSDEV-326 (§Cards 5): the person's answer to an open `ask_user` card of theirs, or
     #: their edit of an open card that shows a field. The server closes it and writes the turn's
     #: words from the chosen button and their text.
@@ -432,6 +446,8 @@ class MessageCreate(StrictModel):
                 getattr(self, other) is not None for other in others
             ):
                 raise ValueError(reason)
+        if self.scene is not None and self.surface != "bench":
+            raise ValueError("a scene is picked on the bench surface only")
         if self.content is None and not self.solus_written():
             # Reported as the field's own `missing` error (the API.md shape a
             # required `content` always had); the error handler redacts `input`.
@@ -1107,10 +1123,12 @@ async def _turn_prompt(
     body: MessageCreate,
     bridge: BridgeSessionRegistry,
     call_cap_bytes: int,
+    bench: BenchTurn | None = None,
 ) -> tuple[str, ResumeTicket | None, WakeTicket | None]:
     """The turn's prompt: the person's words, or the Solus-authored instruction
     of a resume (§5.5) or a wake (§11.2), or the words Solus writes for a device
-    notice or an answer (SOLUSDEV-326), each admitted by its own checks."""
+    notice or an answer (SOLUSDEV-326) or a bench notice (SOLUSDEV-330), each admitted by
+    its own checks."""
     continuing = body.solus_written()
     content = "" if continuing else (body.content or "").strip()
     if not continuing and not content:
@@ -1129,10 +1147,15 @@ async def _turn_prompt(
             call_cap_bytes=call_cap_bytes,
         )
         return wake_prompt(wake), None, wake
+    if isinstance(body.notice, BenchNotice):
+        assert bench is not None  # `bench_turn` builds one for every bench notice
+        return await bench.prompt(session, ctx, body.notice), None, None
     if body.notice is not None:
         return await notice_prompt(session, ctx, body.notice), None, None
     if body.answer is not None:
         return await answer_prompt(session, ctx, conversation_id, body.answer), None, None
+    if body.scene is not None:
+        return await scene_prompt(session, ctx, body.scene), None, None
     return content, None, None
 
 
@@ -1164,12 +1187,21 @@ async def _admit_message(
     body: MessageCreate,
     attribution: Any,
     screenshot: ScreenshotBlock | None,
+    bench: BenchTurn | None = None,
 ) -> None:
     """The person's turn (SOLUSDEV-326): a device notice is Solus-authored and logs no message;
     an answer closes its card (a question, or an edited card) in the same transaction as the
-    turn that answers it, after the budget gates, so a refused turn never spends the card."""
+    turn that answers it, after the budget gates, so a refused turn never spends the card.
+    SOLUSDEV-330: a bench notice is Solus-authored too, and claims its limits here."""
+    if isinstance(body.notice, BenchNotice):
+        assert bench is not None  # `bench_turn` builds one for every bench notice
+        await bench.record(session, ctx, conversation_id, content, body.notice)
+        return
     if body.notice is not None:
         await record_notice(session, ctx, conversation_id, content, body.notice)
+        return
+    if body.scene is not None:
+        await record_scene(session, ctx, conversation_id, content, body.scene)
         return
     answered = None
     if body.answer is not None:
@@ -1263,18 +1295,21 @@ async def post_message(
     turn is persisted (and the interaction logged) BEFORE streaming; the assistant/tool
     turns are persisted as the stream completes."""
     require_role(ctx, Role.MEMBER)
+    # SOLUSDEV-330 P2: None unless the turn says `surface: "bench"` or carries a bench notice.
+    bench = bench_turn(request.app.state, body)
+    noticed = bench if isinstance(body.notice, BenchNotice) else None
     content, ticket, wake = await _turn_prompt(
-        session, ctx, conversation_id, body, bridge, settings.bridge_tool_call_max_bytes
+        session, ctx, conversation_id, body, bridge, settings.bridge_tool_call_max_bytes, bench
     )
-    # SOLUSDEV-326: the server forces confirmation on exactly two turns the person did not type.
-    # A device notice is started by a plug-in and carries a device-chosen serial, and a card
-    # resume continues one; neither may auto-run an owned routine because a client left
-    # `force_confirmation` off. Every other turn — an answer to a question included — keeps the
-    # flag its surface sent. The Hardware surface always sends it; since SOLUSDEV-327 no control
-    # lets the person turn it on or off.
+    # SOLUSDEV-326: the server forces confirmation on the turns the person did not type. A device
+    # notice is started by a plug-in and carries a device-chosen serial, a card resume continues
+    # one, and a scene pick (SOLUSDEV-330 P9) is written here from a stored node; none may
+    # auto-run an owned routine because a client left `force_confirmation` off. Every other turn —
+    # an answer to a question included — keeps the flag its surface sent. The Hardware surface
+    # always sends it; since SOLUSDEV-327 no control lets the person turn it on or off.
     force_confirmation = (
         body.force_confirmation or body.notice is not None or (ticket is not None and ticket.card)
-    )
+    ) or body.scene is not None
     # S3: decode + sniff BEFORE admission — a bad attachment is a 422, not a spent turn.
     screenshot = body.screenshot.decode() if body.screenshot is not None else None
 
@@ -1325,7 +1360,9 @@ async def post_message(
     if ticket is not None:
         await _admit_resume(session, ctx, conversation_id, ticket)
     elif wake is None:
-        await _admit_message(session, ctx, conversation_id, content, body, attribution, screenshot)
+        await _admit_message(
+            session, ctx, conversation_id, content, body, attribution, screenshot, bench
+        )
     await session.commit()
     # sol-drive.md §2.2: `drive.step` offers `front` only for this turn's drivable,
     # window-bound front app, rebuilt on the caller's own companion scope.
@@ -1525,6 +1562,15 @@ async def post_message(
         front_app=body.front_app,
         # SOLUSDEV-326: each `tool_call` frame's line, from the tools of THIS turn's registry.
         working=partial(working_line, registry),
+        # SOLUSDEV-330 P2: a bench turn's block; a bench notice counts each of its model calls.
+        bench=await bench.context(session, ctx) if bench is not None else None,
+        on_model_call=noticed.note if noticed is not None else None,
+        # SOLUSDEV-330 P4-18: a stopped notice answered from the session's write-up, no model call.
+        preset=(
+            await noticed.preset(session, ctx, body.notice)
+            if noticed is not None and isinstance(body.notice, BenchNotice)
+            else None
+        ),
     )
     stream = _run_and_persist(
         runner=runner,
@@ -1540,6 +1586,12 @@ async def post_message(
         action_mode=body.action_mode.value,
         assistant_attrs=continuation_attrs(ticket, wake),
     )
+    # SOLUSDEV-330 P2: a bench notice's stream settles its model-call tally when it ends.
+    stream = noticed.around(stream, sessionmaker) if noticed is not None else stream
+    from solus_api.livebench.looks.look_scheduler import hold_looks  # P7: a bench turn holds looks
+
+    looks = getattr(request.app.state, "bench_looks", None)
+    stream = hold_looks(looks, ctx.project.id, ctx.user.id, stream) if bench is not None else stream
     from solus_api.graph.read_scope import current_scope, scoped_stream
 
     return StreamingResponse(

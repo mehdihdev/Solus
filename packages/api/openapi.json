@@ -3196,6 +3196,415 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/entities/{entity_id}/sync": {
+      "get": {
+        "summary": "Read Node Sync",
+        "description": "The node's Sync section; zero connector calls.",
+        "operationId": "read_node_sync_api_v1_projects__project_id__entities__entity_id__sync_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entity_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Entity Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncSectionEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Sync Node",
+        "description": "Queue the node's unit (`unit`) or its whole source (`source`) through the one enqueue:\n403 `not_connection_owner` for another person's connection, 409 `not_connected`,\n`sync_in_progress` or `quota_exhausted`.",
+        "operationId": "sync_node_api_v1_projects__project_id__entities__entity_id__sync_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entity_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Entity Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeSyncIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSyncEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/sources/sync-marks": {
+      "get": {
+        "summary": "Read Sync Marks",
+        "description": "The project's marked units (never a `nothing` one) and the live entities in them the\ncaller may see: the canvas badges. Zero connector calls.",
+        "operationId": "read_sync_marks_api_v1_projects__project_id__sources_sync_marks_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncMarksEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/sources/{source_id}/sync-units/{unit}/policy": {
+      "put": {
+        "summary": "Set Unit Policy",
+        "description": "Set one unit's policy: `tell_me` and `nothing` spend nothing (any MEMBER); `automatic`\non a metered source only for a person `may_spend` allows. A revision view sets nothing.",
+        "operationId": "set_unit_policy_api_v1_projects__project_id__sources__source_id__sync_units__unit__policy_put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "unit",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Unit"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncPolicyIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncPolicyEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/entities/{entity_id}/sync/review": {
+      "post": {
+        "summary": "Review Node Sync",
+        "description": "Start a staged sync of the node's unit, in this process (it spends the calls once):\n403 `not_connection_owner`; 409 `not_connected`, `review_in_flight`, `sync_in_progress`,\n`quota_exhausted`; 429 `review_queue_full`. Kept staged results are purged first.",
+        "operationId": "review_node_sync_api_v1_projects__project_id__entities__entity_id__sync_review_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entity_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Entity Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewStartEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/sync-reviews/{review_id}": {
+      "get": {
+        "summary": "Read Node Review",
+        "description": "The caller's own review; 404 for another person's and an unknown id alike.",
+        "operationId": "read_node_review_api_v1_projects__project_id__sync_reviews__review_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "review_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Review Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/sync-reviews/{review_id}/apply": {
+      "post": {
+        "summary": "Apply Node Review",
+        "description": "Apply the caller's ready review as a job of kind sync, with no connector call: 409\n`review_stale`, `review_expired`, `review_not_ready`, `sync_in_progress`.",
+        "operationId": "apply_node_review_api_v1_projects__project_id__sync_reviews__review_id__apply_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "review_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Review Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewApplyEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects/{project_id}/sources": {
       "get": {
         "summary": "List Sources",
@@ -11426,6 +11835,7 @@
     "/api/v1/projects/{project_id}/bench/sessions": {
       "post": {
         "summary": "Start Session",
+        "description": "201 for a new session, 200 when the start attached to one of the caller's own\n(docs/api/bench-sessions.md \u00a72 and \u00a74). A board that would restart is refused with\n`409 restart_required` unless the body sends `allow_restart` (\u00a75).",
         "operationId": "start_session_api_v1_projects__project_id__bench_sessions_post",
         "security": [
           {
@@ -11466,6 +11876,12 @@
                 }
               }
             }
+          },
+          "200": {
+            "description": "Attached to a session the caller already has; nothing opened"
+          },
+          "409": {
+            "description": "Refused: `restart_required` (send `allow_restart`) or a busy source"
           },
           "422": {
             "description": "Validation Error",
@@ -11770,6 +12186,131 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/bench/sessions/{session_id}/checks": {
+      "get": {
+        "summary": "Read Session Checks",
+        "description": "`{data: SessionChecks}`: the stored checks without the parts hidden from the caller;\nempty `parts` before the session's first assessment.",
+        "operationId": "read_session_checks_api_v1_projects__project_id__bench_sessions__session_id__checks_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Read Session Checks Api V1 Projects  Project Id  Bench Sessions  Session Id  Checks Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/part-views": {
+      "get": {
+        "summary": "Read Part Views",
+        "description": "Every hardware part the caller can see; with `root_id` (repeatable, at most 16; more is\n422), the rows whose `entity_id` or `root_id` is one of them.",
+        "operationId": "read_part_views_api_v1_projects__project_id__bench_part_views_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "root_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "maxItems": 16
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Root Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartViewsEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/projects/{project_id}/bench/runs": {
       "post": {
         "summary": "Start Run",
@@ -11828,6 +12369,7 @@
       },
       "get": {
         "summary": "List Runs",
+        "description": "One page of the runs the caller may see, newest first. `subject` (SOLUSDEV-330 P1) keeps\nthe runs whose root or recorded parts include that id.",
         "operationId": "list_runs_api_v1_projects__project_id__bench_runs_get",
         "security": [
           {
@@ -11872,6 +12414,23 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "name": "subject",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subject"
             }
           }
         ],
@@ -12132,7 +12691,7 @@
     "/api/v1/projects/{project_id}/bench/runs/{run_id}/baseline": {
       "post": {
         "summary": "Mark Baseline",
-        "description": "Make the run the baseline its robot's learned envelope bounds are read from. One per\nrobot: the robot's previous baseline is unmarked in the same commit. A run still running is\nrefused, since its next checkpoint rewrites the whole record and the mark with it.",
+        "description": "Make the run the baseline of its subject (SOLUSDEV-330 P1): its measured bands are\nwritten onto its parts and it is marked, the previous baseline of the same subject unmarked\nin the same commit. A run a capture still holds is refused, since its next checkpoint\nrewrites the whole record and the mark with it; a lost run is closed first (`_close_lost`).",
         "operationId": "mark_baseline_api_v1_projects__project_id__bench_runs__run_id__baseline_post",
         "security": [
           {
@@ -12190,7 +12749,7 @@
     "/api/v1/projects/{project_id}/bench/runs/{run_id}/pin": {
       "post": {
         "summary": "Pin Run",
-        "description": "Keep the run (SOLUSDEV-322 P5-T4): `attrs.pinned` is what sim-run retention reads to\nleave a run alone. Idempotent; a run still running is refused as for `baseline`, since its\nnext checkpoint rewrites the whole record and the mark with it.",
+        "description": "Keep the run (SOLUSDEV-322 P5-T4): `attrs.pinned` is what sim-run retention reads to\nleave a run alone. Idempotent; a run a capture still holds is refused, since its next\ncheckpoint rewrites the whole record and the mark with it. A lost run (no capture holds it,\n`interrupted` in the detail) is closed first (`_close_lost`), then pinned.",
         "operationId": "pin_run_api_v1_projects__project_id__bench_runs__run_id__pin_post",
         "security": [
           {
@@ -12305,7 +12864,7 @@
     "/api/v1/projects/{project_id}/bench/runs/{run_id}/narrate": {
       "post": {
         "summary": "Narrate Run",
-        "description": "Optional cheap-tier prose uses the authenticated user's metered gateway.",
+        "description": "Write the session up again as the caller (P4 spec 1.10, \"Regenerate\"), metered on them:\nthe recorder's write-up replaces the stored one, a teammate's is answered and never stored.\nA failed call answers the fixed lines and stores nothing. A lost run (its record `running`,\nno capture holding it, `interrupted` in the detail) is closed first as a Stop closes it, then\nwritten up as a stopped session. 409 `not_a_session` for a run that is not a recorded live\nsession, 409 `run_active` for a run a capture holds, 409 `write_up_busy` while the caller\nalready has one in flight for the run.",
         "operationId": "narrate_run_api_v1_projects__project_id__bench_runs__run_id__narrate_post",
         "security": [
           {
@@ -12344,6 +12903,883 @@
                   "additionalProperties": true,
                   "title": "Response Narrate Run Api V1 Projects  Project Id  Bench Runs  Run Id  Narrate Post"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/recordings": {
+      "post": {
+        "summary": "Upload Recording",
+        "description": "1.5: one recording file, the raw body, checked in order; 202 with the queued job.",
+        "operationId": "upload_recording_api_v1_projects__project_id__bench_recordings_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "robot_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Robot Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/recordings/{import_id}": {
+      "get": {
+        "summary": "Read Import Job",
+        "description": "1.5: the job, for its uploader in its project only; 404 alike for anyone else.",
+        "operationId": "read_import_job_api_v1_projects__project_id__bench_recordings__import_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "import_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Import Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Read Import Job Api V1 Projects  Project Id  Bench Recordings  Import Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/topics": {
+      "get": {
+        "summary": "Run Recording Topics",
+        "description": "A converted recording's channels as the caller may read them.",
+        "operationId": "run_recording_topics_api_v1_projects__project_id__bench_runs__run_id__topics_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Run Recording Topics Api V1 Projects  Project Id  Bench Runs  Run Id  Topics Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/sessions/{session_id}/looks": {
+      "put": {
+        "summary": "Set Session Looks",
+        "description": "`{data: SessionLooksOut}`: the session's looks with the cadence set.",
+        "operationId": "set_session_looks_api_v1_projects__project_id__bench_sessions__session_id__looks_put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookSettingsIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Session Looks Api V1 Projects  Project Id  Bench Sessions  Session Id  Looks Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/looks/{finding_id}": {
+      "get": {
+        "summary": "Get Look Note",
+        "description": "`{data: LookNoteOut}`: what the look saw, under the caller's view.",
+        "operationId": "get_look_note_api_v1_projects__project_id__bench_looks__finding_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Finding Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Look Note Api V1 Projects  Project Id  Bench Looks  Finding Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/looks/{finding_id}/stills/{artifact_id}": {
+      "get": {
+        "summary": "Get Look Still",
+        "description": "One still the look kept: the stored JPEG bytes, never cached, never sniffed.",
+        "operationId": "get_look_still_api_v1_projects__project_id__bench_looks__finding_id__stills__artifact_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "finding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Finding Id"
+            }
+          },
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Artifact Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/window": {
+      "get": {
+        "summary": "Run Window",
+        "description": "A window of the asked parts' signals, read where the run keeps them (the overview, the\nfull-rate segments or the sample); a part the visible manifest lacks has no series.",
+        "operationId": "run_window_api_v1_projects__project_id__bench_runs__run_id__window_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "part_ids",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "minItems": 1,
+              "maxItems": 16,
+              "title": "Part Ids"
+            }
+          },
+          {
+            "name": "signals",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "maxItems": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Signals"
+            }
+          },
+          {
+            "name": "from_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10000000000000,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From Ms"
+            }
+          },
+          {
+            "name": "to_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10000000000000,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To Ms"
+            }
+          },
+          {
+            "name": "points",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2000,
+              "minimum": 16,
+              "default": 600,
+              "title": "Points"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Run Window Api V1 Projects  Project Id  Bench Runs  Run Id  Window Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/recording": {
+      "get": {
+        "summary": "Export Recording",
+        "description": "The run's full-rate recording for the caller: one MCAP of the visible devices' messages\nof every visible segment, written into a temporary file, then streamed.",
+        "operationId": "export_recording_api_v1_projects__project_id__bench_runs__run_id__recording_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/manifest": {
+      "get": {
+        "summary": "Download Manifest",
+        "description": "The run's session file as the caller may read it: the visible manifest's bytes.",
+        "operationId": "download_manifest_api_v1_projects__project_id__bench_runs__run_id__manifest_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/sensors/{artifact_id}": {
+      "get": {
+        "summary": "Run Sensor File",
+        "description": "One sensor file of the run when the visible manifest lists it, read in the system view\n(the generic routes refuse a run's sensor files). Never a segment: no row with a `segment`\nis served whole, camera or lidar (P6 spec 1.15); a camera's is read through the frames route\nonly, a lidar's through the scans route only.",
+        "operationId": "run_sensor_file_api_v1_projects__project_id__bench_runs__run_id__sensors__artifact_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Artifact Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/sensors/{artifact_id}/frames": {
+      "get": {
+        "summary": "Run Sensor Frames",
+        "description": "One camera segment's units for the caller: one key unit, or a span of at most 120 s.",
+        "operationId": "run_sensor_frames_api_v1_projects__project_id__bench_runs__run_id__sensors__artifact_id__frames_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Artifact Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "from_ms",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 10000000000000,
+              "minimum": 0,
+              "title": "From Ms"
+            }
+          },
+          {
+            "name": "to_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10000000000000,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To Ms"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/sensors/{artifact_id}/scans": {
+      "get": {
+        "summary": "Run Sensor Scans",
+        "description": "One lidar segment's scans for the caller: one scan, or a span of at most 30 s.",
+        "operationId": "run_sensor_scans_api_v1_projects__project_id__bench_runs__run_id__sensors__artifact_id__scans_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Artifact Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "from_ms",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 10000000000000,
+              "minimum": 0,
+              "title": "From Ms"
+            }
+          },
+          {
+            "name": "to_ms",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10000000000000,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To Ms"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -12817,6 +14253,685 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Cad Import Status Api V1 Projects  Project Id  Bench Scene Cad Imports  Import Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/sessions/{session_id}/robot-recordings": {
+      "get": {
+        "summary": "List Robot Recordings",
+        "description": "R1: the recordings the session's robot computers still hold, the caller's named.",
+        "operationId": "list_robot_recordings_api_v1_projects__project_id__bench_sessions__session_id__robot_recordings_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Robot Recordings Api V1 Projects  Project Id  Bench Sessions  Session Id  Robot Recordings Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/robot-recording/pull": {
+      "post": {
+        "summary": "Pull Robot Recording",
+        "description": "R2: pull the run's robot copy now (the gate, one pull a person, the rate: `pull_now`).",
+        "operationId": "pull_robot_recording_api_v1_projects__project_id__bench_runs__run_id__robot_recording_pull_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Pull Robot Recording Api V1 Projects  Project Id  Bench Runs  Run Id  Robot Recording Pull Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/robot-recording/cancel": {
+      "post": {
+        "summary": "Cancel Robot Pull",
+        "description": "R3: stop the run's pull; the robot keeps the rest, the laptop its parts for a Pull.",
+        "operationId": "cancel_robot_pull_api_v1_projects__project_id__bench_runs__run_id__robot_recording_cancel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Cancel Robot Pull Api V1 Projects  Project Id  Bench Runs  Run Id  Robot Recording Cancel Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/robot-recording": {
+      "delete": {
+        "summary": "Delete Robot Recording",
+        "description": "R4: delete the run's copy on its robot computer, on the person's request only.",
+        "operationId": "delete_robot_recording_api_v1_projects__project_id__bench_runs__run_id__robot_recording_delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Robot Recording Api V1 Projects  Project Id  Bench Runs  Run Id  Robot Recording Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/simulation": {
+      "get": {
+        "summary": "Read Bench Simulation",
+        "operationId": "read_bench_simulation_api_v1_projects__project_id__bench_simulation_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BenchSimulationEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/twin": {
+      "get": {
+        "summary": "Read Twin",
+        "description": "The twin of the `root` ids (CAD nodes, robots) and the bench's `part` ids.",
+        "operationId": "read_twin_api_v1_projects__project_id__bench_twin_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "root",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "maxItems": 8
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Root"
+            }
+          },
+          {
+            "name": "part",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "maxItems": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Part"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwinEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/twin/meshes": {
+      "post": {
+        "summary": "Ask Twin Meshes",
+        "description": "Rows for the visible leaves named (queued, ready or refused), dispatched after the\ncommit; 429 past the team's queued cap or when this process's runner is full.",
+        "operationId": "ask_twin_meshes_api_v1_projects__project_id__bench_twin_meshes_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeshRequestIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeshRequestEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/twin/meshes/{mesh_id}": {
+      "get": {
+        "summary": "Read Twin Mesh",
+        "description": "The mesh JSON bytes for `node`: on the live twin (its revision), or with `run` on that\nrun's pinned twin (the mesh its pin names for a body the caller keeps).",
+        "operationId": "read_twin_mesh_api_v1_projects__project_id__bench_twin_meshes__mesh_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "mesh_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Mesh Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Node"
+            }
+          },
+          {
+            "name": "run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/cad-nodes": {
+      "get": {
+        "summary": "Read Cad Nodes",
+        "description": "The add menu's CAD rows whose name contains `q`.",
+        "operationId": "read_cad_nodes_api_v1_projects__project_id__bench_cad_nodes_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "default": "",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CadNodesEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/bench/runs/{run_id}/twin": {
+      "put": {
+        "summary": "Pin Run Twin",
+        "description": "Pin the twin of these roots and parts to the caller's own running run (spec 1.14).",
+        "operationId": "pin_run_twin_api_v1_projects__project_id__bench_runs__run_id__twin_put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TwinPinIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwinEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Read Run Twin",
+        "description": "The run's pinned twin as the caller may read it (spec 1.14).",
+        "operationId": "read_run_twin_api_v1_projects__project_id__bench_runs__run_id__twin_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwinEnvelope"
                 }
               }
             }
@@ -16504,6 +18619,30 @@
         "title": "AttachmentIn",
         "description": "A measurable attachment fact for classify/completion requests (MO-04):\nwhat kind of artifact and how many tokens it contributes."
       },
+      "BenchNotice": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "bench",
+            "title": "Kind"
+          },
+          "event": {
+            "type": "string",
+            "enum": ["added", "finding", "stopped", "opened"],
+            "title": "Event"
+          },
+          "ref": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["kind", "event", "ref"],
+        "title": "BenchNotice",
+        "description": "`MessageCreate.notice`, the Live Bench's kind: something was put on the bench, a finding\nwas raised there, a recording stopped, or a recorded session was opened. `ref` is the id of\nthe part, robot, CAD node, finding or run it is about. The server checks the caller can see\nit and writes the turn text itself (authored by Solus)."
+      },
       "BenchSessionIn": {
         "properties": {
           "mode": {
@@ -16533,6 +18672,12 @@
               },
               {
                 "$ref": "#/components/schemas/ReplayRealConfig"
+              },
+              {
+                "$ref": "#/components/schemas/PartsRealConfig"
+              },
+              {
+                "$ref": "#/components/schemas/LocalMediaRealConfig"
               }
             ],
             "title": "Config",
@@ -16541,19 +18686,125 @@
               "mapping": {
                 "gazebo": "#/components/schemas/GazeboSimConfig",
                 "hardware": "#/components/schemas/HardwareRealConfig",
+                "local_media": "#/components/schemas/LocalMediaRealConfig",
                 "mcap-replay": "#/components/schemas/McapSimConfig",
                 "mujoco": "#/components/schemas/MujocoSimConfig",
+                "parts": "#/components/schemas/PartsRealConfig",
                 "replay": "#/components/schemas/ReplayRealConfig",
                 "robot": "#/components/schemas/RobotRealConfig",
                 "serial": "#/components/schemas/SerialRealConfig"
               }
             }
+          },
+          "allow_restart": {
+            "type": "boolean",
+            "title": "Allow Restart",
+            "default": false
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": ["mode", "config"],
         "title": "BenchSessionIn"
+      },
+      "BenchSimulationEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/BenchSimulationOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "BenchSimulationEnvelope"
+      },
+      "BenchSimulationOut": {
+        "properties": {
+          "runner": {
+            "type": "boolean",
+            "title": "Runner"
+          },
+          "companion": {
+            "type": "string",
+            "enum": ["connected", "not_connected", "timed_out"],
+            "title": "Companion"
+          },
+          "simulators": {
+            "items": {
+              "$ref": "#/components/schemas/SimulatorRow"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Simulators"
+          },
+          "scenes": {
+            "items": {
+              "$ref": "#/components/schemas/SceneRow"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Scenes"
+          },
+          "scenes_more": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Scenes More"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/SceneFileRow"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Files"
+          },
+          "files_more": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Files More"
+          },
+          "files_dropped": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Files Dropped"
+          },
+          "roots": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roots"
+          },
+          "owned_world": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OwnedWorld"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "runner",
+          "companion",
+          "simulators",
+          "scenes",
+          "scenes_more",
+          "files",
+          "files_more",
+          "files_dropped",
+          "roots",
+          "owned_world"
+        ],
+        "title": "BenchSimulationOut"
       },
       "BoardHead": {
         "properties": {
@@ -16894,6 +19145,111 @@
         "type": "object",
         "required": ["robot_id", "source_entity_id", "expected_revision"],
         "title": "CadImport"
+      },
+      "CadLinkOut": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": ["live", "broken"],
+            "title": "State"
+          },
+          "cad_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Cad Node Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Name"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["removed_from_cad", "link_retracted"]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "broken_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broken At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["state", "cad_node_id", "name"],
+        "title": "CadLinkOut"
+      },
+      "CadNodeRow": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["assembly", "part"],
+            "title": "Kind"
+          },
+          "source_name": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Source Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["id", "name", "kind", "source_name"],
+        "title": "CadNodeRow"
+      },
+      "CadNodesEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/CadNodesOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "CadNodesEnvelope"
+      },
+      "CadNodesOut": {
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/CadNodeRow"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Nodes"
+          },
+          "more": {
+            "type": "boolean",
+            "title": "More",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CadNodesOut"
       },
       "CalibrationMode": {
         "type": "string",
@@ -19583,6 +21939,43 @@
         "title": "LocalFolderOpen",
         "description": "Open one detected project in a tool on the source's machine (SOLUSDEV-249)."
       },
+      "LocalMediaRealConfig": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "const": "local_media",
+            "title": "Provider"
+          },
+          "part_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Part Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["provider", "part_ids"],
+        "title": "LocalMediaRealConfig",
+        "description": "Real-mode config of the `local_media` provider (P5): the camera parts whose video and\nmeasures this computer streams, one to `MAX_SESSION_STREAMS`, no duplicates."
+      },
+      "LookSettingsIn": {
+        "properties": {
+          "cadence_s": {
+            "type": "integer",
+            "title": "Cadence S"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["cadence_s"],
+        "title": "LookSettingsIn",
+        "description": "`PUT .../bench/sessions/{session_id}/looks`: how often SOL looks while a test runs, in\nseconds; 0 is off."
+      },
       "MachineIn": {
         "properties": {
           "hostname": {
@@ -19733,6 +22126,57 @@
         "required": ["reference", "artifact_id"],
         "title": "MeshArtifact"
       },
+      "MeshRequestEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MeshRequestOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "MeshRequestEnvelope"
+      },
+      "MeshRequestIn": {
+        "properties": {
+          "cad_node_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 128,
+            "minItems": 1,
+            "title": "Cad Node Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["cad_node_ids"],
+        "title": "MeshRequestIn"
+      },
+      "MeshRequestOut": {
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Queued"
+          },
+          "ready": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Ready"
+          },
+          "refused": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Refused"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["queued", "ready", "refused"],
+        "title": "MeshRequestOut"
+      },
       "MessageCreate": {
         "properties": {
           "content": {
@@ -19773,12 +22217,51 @@
           "notice": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/DeviceNotice"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/DeviceNotice"
+                  },
+                  {
+                    "$ref": "#/components/schemas/BenchNotice"
+                  }
+                ],
+                "discriminator": {
+                  "propertyName": "kind",
+                  "mapping": {
+                    "bench": "#/components/schemas/BenchNotice",
+                    "device": "#/components/schemas/DeviceNotice"
+                  }
+                }
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Notice"
+          },
+          "surface": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "bench"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Surface"
+          },
+          "scene": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene"
           },
           "answer": {
             "anyOf": [
@@ -19971,6 +22454,209 @@
         "type": "object",
         "required": ["kind"],
         "title": "NewRobotTarget"
+      },
+      "NodeSyncEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/NodeSyncOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "NodeSyncEnvelope"
+      },
+      "NodeSyncIn": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": ["unit", "source"],
+            "title": "Scope"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["scope"],
+        "title": "NodeSyncIn"
+      },
+      "NodeSyncOut": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "unit_key": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9]{0,64}$",
+            "title": "Unit Key"
+          },
+          "status": {
+            "type": "string",
+            "const": "queued",
+            "title": "Status",
+            "default": "queued"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["job_id", "unit_key"],
+        "title": "NodeSyncOut"
+      },
+      "NodeSyncSectionOut": {
+        "properties": {
+          "entity_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entity Id"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Id"
+          },
+          "source_name": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Source Name"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/SyncUnitOut"
+          },
+          "synced_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Synced At"
+          },
+          "checked": {
+            "type": "boolean",
+            "title": "Checked"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 12
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "source_changed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceChangedOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sync_policy": {
+            "type": "string",
+            "enum": ["tell_me", "automatic", "nothing"],
+            "title": "Sync Policy"
+          },
+          "policy_default": {
+            "type": "boolean",
+            "title": "Policy Default"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SyncCostOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "can_spend": {
+            "type": "boolean",
+            "title": "Can Spend"
+          },
+          "owner_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Name"
+          },
+          "used_by": {
+            "$ref": "#/components/schemas/UsedByOut"
+          },
+          "review_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Id"
+          },
+          "spend_refusal": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "role",
+                  "not_connected",
+                  "not_owner",
+                  "older_connection",
+                  "revision"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spend Refusal"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entity_id",
+          "source_id",
+          "source_name",
+          "unit",
+          "checked",
+          "sync_policy",
+          "policy_default",
+          "can_spend",
+          "used_by"
+        ],
+        "title": "NodeSyncSectionOut",
+        "description": "`SyncSectionOut` (1.22) and A12's `spend_refusal`: why `can_spend` is false."
       },
       "NoteBody": {
         "properties": {
@@ -20320,6 +23006,24 @@
         ],
         "title": "OutcomeOut"
       },
+      "OwnedWorld": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "title": "Provider"
+          },
+          "yours": {
+            "type": "boolean",
+            "title": "Yours"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["provider", "yours"],
+        "title": "OwnedWorld",
+        "description": "A live world SOL owns in this project; `yours` when the caller started it."
+      },
       "PageMeta": {
         "properties": {
           "limit": {
@@ -20604,6 +23308,450 @@
         "additionalProperties": false,
         "type": "object",
         "title": "PartLimits"
+      },
+      "PartViewBound": {
+        "properties": {
+          "slot": {
+            "type": "string",
+            "enum": ["nominal", "warn", "limit", "rate"],
+            "title": "Slot"
+          },
+          "quantity": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantity"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "lo": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lo"
+          },
+          "hi": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hi"
+          },
+          "hz": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hz"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["slot", "source"],
+        "title": "PartViewBound",
+        "description": "One bound of a part: a limit or warn (`limits`), a nominal band or a rate (`bands`)."
+      },
+      "PartViewChannel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "display": {
+            "type": "string",
+            "enum": [
+              "plot",
+              "angle",
+              "orientation",
+              "video",
+              "scan",
+              "points",
+              "state",
+              "text"
+            ],
+            "title": "Display",
+            "default": "plot"
+          },
+          "range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChannelRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["primary", "diagnostic"]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "declared": {
+            "type": "boolean",
+            "title": "Declared",
+            "default": true
+          },
+          "live": {
+            "type": "boolean",
+            "title": "Live",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["name"],
+        "title": "PartViewChannel",
+        "description": "One channel of a part: declared in its config, or seen live on a session."
+      },
+      "PartViewGroup": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["id", "name"],
+        "title": "PartViewGroup",
+        "description": "The sub-assembly a part sits in (the nearest assembly below the top one)."
+      },
+      "PartViewRow": {
+        "properties": {
+          "entity_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entity Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "root_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Root Id"
+          },
+          "robot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Robot Id"
+          },
+          "robot_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Robot Name"
+          },
+          "robot_in_graph": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Robot In Graph"
+          },
+          "in_graph": {
+            "type": "boolean",
+            "title": "In Graph",
+            "default": true
+          },
+          "plain": {
+            "type": "boolean",
+            "title": "Plain",
+            "default": false
+          },
+          "device_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Device Keys"
+          },
+          "channels": {
+            "items": {
+              "$ref": "#/components/schemas/PartViewChannel"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Channels"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/PartViewBound"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Limits"
+          },
+          "bands": {
+            "items": {
+              "$ref": "#/components/schemas/PartViewBound"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Bands"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PartViewStatus"
+          },
+          "subassembly": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PartViewGroup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cad_node_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cad Node Id"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          },
+          "cad_link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CadLinkOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["entity_id", "name", "root_id", "status"],
+        "title": "PartViewRow",
+        "description": "One hardware part the caller can see, or (`plain`) a Physical Robot holding no part."
+      },
+      "PartViewStatus": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "connected",
+              "not_connected",
+              "identifying",
+              "last_seen",
+              "streaming"
+            ],
+            "title": "Kind"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["kind"],
+        "title": "PartViewStatus",
+        "description": "The part's one status, by the Hardware page's rule, as this caller may read it."
+      },
+      "PartViewsEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PartViewsOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "PartViewsEnvelope",
+        "description": "`{data: PartViewsOut}`: the success envelope, so the schema names the row shape."
+      },
+      "PartViewsOut": {
+        "properties": {
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/PartViewRow"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Parts"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PartViewsOut",
+        "description": "What `GET /bench/part-views` answers in `data`."
+      },
+      "PartsRealConfig": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "const": "parts",
+            "title": "Provider"
+          },
+          "part_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Part Ids"
+          },
+          "window_seconds": {
+            "type": "number",
+            "maximum": 60.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Window Seconds",
+            "default": 1.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["provider", "part_ids"],
+        "title": "PartsRealConfig",
+        "description": "Real-mode config of the `parts` provider: the picked parts, no duplicates."
       },
       "PhysicalRobotCreate": {
         "properties": {
@@ -21709,6 +24857,257 @@
         ],
         "title": "ResolveOut"
       },
+      "ReviewApplyEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ReviewApplyOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "ReviewApplyEnvelope"
+      },
+      "ReviewApplyJobOut": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": ["queued", "running", "succeeded", "failed"],
+            "title": "State"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["job_id", "state"],
+        "title": "ReviewApplyJobOut",
+        "description": "The newest Apply of a review: its job, how it stands (a cancelled job reads `failed`) and,\nonce failed, the job's code (`review_stale`, `sync_error`, `timeout`, `sync_cancelled`,\n`interrupted`)."
+      },
+      "ReviewApplyOut": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["job_id"],
+        "title": "ReviewApplyOut"
+      },
+      "ReviewChangesOut": {
+        "properties": {
+          "used_by": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewUsedByOut"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Used By"
+          },
+          "created": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created"
+          },
+          "updated": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Updated"
+          },
+          "deleted": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Deleted"
+          },
+          "relations_changed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Relations Changed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["created", "updated", "deleted", "relations_changed"],
+        "title": "ReviewChangesOut"
+      },
+      "ReviewEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ReviewOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "ReviewEnvelope"
+      },
+      "ReviewOut": {
+        "properties": {
+          "review_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Review Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "ready",
+              "failed",
+              "expired",
+              "applied"
+            ],
+            "title": "State"
+          },
+          "entity_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entity Id"
+          },
+          "unit_key": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9]{0,64}$",
+            "title": "Unit Key"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "calls": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calls"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewChangesOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "apply": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewApplyJobOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["review_id", "state", "entity_id", "unit_key"],
+        "title": "ReviewOut"
+      },
+      "ReviewStartEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ReviewStartOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "ReviewStartEnvelope"
+      },
+      "ReviewStartOut": {
+        "properties": {
+          "review_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Review Id"
+          },
+          "state": {
+            "type": "string",
+            "const": "queued",
+            "title": "State",
+            "default": "queued"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["review_id"],
+        "title": "ReviewStartOut"
+      },
+      "ReviewUsedByOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Name"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "added",
+              "renamed",
+              "moved",
+              "geometry",
+              "removed",
+              "unchanged"
+            ],
+            "title": "Change"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["id", "name", "change"],
+        "title": "ReviewUsedByOut"
+      },
       "RevisionsEnvelope": {
         "properties": {
           "data": {
@@ -21836,6 +25235,91 @@
         "enum": ["code", "visual_log", "long_context", "general"],
         "title": "RouteType",
         "description": "Query kind, routed to the frontier model whose strength matches it. A REAL\nv1 input (not a no-op): e.g. Gemini-class models are strong for VISUAL_LOG /\nLONG_CONTEXT, Claude-class for CODE. `GENERAL` is the fallback when `type` is\nNone. Truly-specialist future models (e.g. spatial reasoning) get new members\nhere without touching routing code."
+      },
+      "SceneFileRow": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "title": "Provider"
+          },
+          "ref": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Ref"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["provider", "ref"],
+        "title": "SceneFileRow",
+        "description": "A world file in the caller's sim folders, by its root-relative path; it has no `Run`."
+      },
+      "SceneRow": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Name"
+          },
+          "robot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Robot Id"
+          },
+          "robot_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Robot Name"
+          },
+          "parts": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Parts"
+          },
+          "joints": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Joints"
+          },
+          "compiled": {
+            "type": "boolean",
+            "title": "Compiled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "robot_id",
+          "robot_name",
+          "parts",
+          "joints",
+          "compiled"
+        ],
+        "title": "SceneRow",
+        "description": "A stored scene node (a `simulation_model`) the caller may see; names are data."
       },
       "ScreenshotIn": {
         "properties": {
@@ -22258,6 +25742,87 @@
         "required": ["name", "model"],
         "title": "SimulationModelCreate"
       },
+      "SimulatorRow": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "title": "Provider"
+          },
+          "on_server": {
+            "type": "boolean",
+            "title": "On Server"
+          },
+          "installed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Installed"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          },
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          },
+          "runnable": {
+            "type": "boolean",
+            "title": "Runnable"
+          },
+          "owned_running": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Owned Running"
+          },
+          "attached_running": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Attached Running"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "on_server",
+          "installed",
+          "version",
+          "connected",
+          "runnable",
+          "owned_running",
+          "attached_running",
+          "reason"
+        ],
+        "title": "SimulatorRow",
+        "description": "One `sim.available` row that can run a scene, its `capabilities` dropped. `on_server` is\nTrue for a provider this deployment runs itself, False for one read off the person's machine;\nthe panel words a row from it, never from the provider's name."
+      },
       "SolusConfigEntryIn": {
         "properties": {
           "kind": {
@@ -22449,6 +26014,33 @@
           "why"
         ],
         "title": "SolusHit"
+      },
+      "SourceChangedOut": {
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "via": {
+            "type": "string",
+            "enum": ["webhook", "push", "companion", "sweep"],
+            "title": "Via"
+          },
+          "verified": {
+            "type": "boolean",
+            "title": "Verified"
+          },
+          "parts": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Parts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["at", "via", "verified", "parts"],
+        "title": "SourceChangedOut"
       },
       "SourceCreate": {
         "properties": {
@@ -22694,14 +26286,33 @@
       },
       "StartIn": {
         "properties": {
-          "robot_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Robot Id"
+          "session_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 4,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Ids"
           },
           "session_id": {
-            "type": "string",
-            "format": "uuid",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Session Id"
           },
           "name": {
@@ -22709,12 +26320,25 @@
             "maxLength": 120,
             "minLength": 1,
             "title": "Name"
+          },
+          "robot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Robot Id"
           }
         },
         "additionalProperties": false,
         "type": "object",
-        "required": ["robot_id", "session_id", "name"],
-        "title": "StartIn"
+        "required": ["name"],
+        "title": "StartIn",
+        "description": "One capture over the named active sessions (SOLUSDEV-330 P1): `session_ids`, or the one\n`session_id` of an older client, never both. `robot_id` is optional: the sessions say what\nthe run is of, and a `robot_id` that is not their root is refused."
       },
       "SubjectOut": {
         "properties": {
@@ -22747,6 +26371,205 @@
         "required": ["plan"],
         "title": "SubscriptionUpdate",
         "description": "Trial plan pick: self-serve plans only (enterprise is contact-sales)."
+      },
+      "SyncCostOut": {
+        "properties": {
+          "estimate": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Estimate"
+          },
+          "used": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used"
+          },
+          "allowance": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowance"
+          },
+          "band": {
+            "type": "string",
+            "enum": ["ok", "degraded", "exhausted"],
+            "title": "Band"
+          },
+          "notices_free": {
+            "type": "boolean",
+            "title": "Notices Free"
+          },
+          "counted": {
+            "type": "boolean",
+            "title": "Counted"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["estimate", "band", "notices_free", "counted"],
+        "title": "SyncCostOut"
+      },
+      "SyncMarkOut": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Id"
+          },
+          "unit_key": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9]{0,64}$",
+            "title": "Unit Key"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "via": {
+            "type": "string",
+            "enum": ["webhook", "push", "companion", "sweep"],
+            "title": "Via"
+          },
+          "policy": {
+            "type": "string",
+            "enum": ["tell_me", "automatic", "nothing"],
+            "title": "Policy"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["source_id", "unit_key", "at", "via", "policy"],
+        "title": "SyncMarkOut"
+      },
+      "SyncMarksEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SyncMarksOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "SyncMarksEnvelope"
+      },
+      "SyncMarksOut": {
+        "properties": {
+          "units": {
+            "items": {
+              "$ref": "#/components/schemas/SyncMarkOut"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Units"
+          },
+          "entity_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 4096,
+            "title": "Entity Ids"
+          },
+          "more": {
+            "type": "boolean",
+            "title": "More",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SyncMarksOut"
+      },
+      "SyncPolicyEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SyncPolicyOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "SyncPolicyEnvelope"
+      },
+      "SyncPolicyIn": {
+        "properties": {
+          "policy": {
+            "type": "string",
+            "enum": ["tell_me", "automatic", "nothing"],
+            "title": "Policy"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["policy"],
+        "title": "SyncPolicyIn"
+      },
+      "SyncPolicyOut": {
+        "properties": {
+          "policy": {
+            "type": "string",
+            "enum": ["tell_me", "automatic", "nothing"],
+            "title": "Policy"
+          },
+          "policy_default": {
+            "type": "boolean",
+            "const": false,
+            "title": "Policy Default",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["policy"],
+        "title": "SyncPolicyOut"
+      },
+      "SyncSectionEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/NodeSyncSectionOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "SyncSectionEnvelope"
+      },
+      "SyncUnitOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9]{0,64}$",
+            "title": "Key"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["document", "source"],
+            "title": "Scope"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["key", "scope", "label"],
+        "title": "SyncUnitOut"
       },
       "TeamCreate": {
         "properties": {
@@ -23399,6 +27222,531 @@
         ],
         "title": "TransportKind"
       },
+      "TwinBinding": {
+        "properties": {
+          "part_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Part Id"
+          },
+          "cad_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Cad Node Id"
+          },
+          "joint_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Joint Id"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "zero": {
+            "type": "number",
+            "title": "Zero",
+            "default": 0.0
+          },
+          "direction": {
+            "type": "integer",
+            "enum": [1, -1],
+            "title": "Direction",
+            "default": 1
+          },
+          "zero_state": {
+            "type": "string",
+            "enum": ["not_confirmed", "set", "out_of_range"],
+            "title": "Zero State",
+            "default": "not_confirmed"
+          },
+          "lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lower"
+          },
+          "upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["bound", "not_moved"],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "no_joint_frame",
+                  "two_joints",
+                  "no_position_channel",
+                  "two_position_channels",
+                  "shared_joint",
+                  "two_cad_links",
+                  "zero_out_of_range"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["part_id", "cad_node_id", "status"],
+        "title": "TwinBinding"
+      },
+      "TwinBody": {
+        "properties": {
+          "cad_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Cad Node Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Name"
+          },
+          "root_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Root Id"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id"
+          },
+          "parent_body": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Body"
+          },
+          "joint_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Joint Id"
+          },
+          "matrix": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 16,
+            "title": "Matrix"
+          },
+          "bbox_min_m": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bbox Min M"
+          },
+          "bbox_max_m": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bbox Max M"
+          },
+          "mesh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TwinMeshRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "no_stored_geometry",
+                  "too_large",
+                  "too_detailed",
+                  "unreadable",
+                  "preparing",
+                  "connection_revoked",
+                  "no_geometry_here",
+                  "over_twin_cap",
+                  "not_in_workspace",
+                  "no_size"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "linked_part_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Linked Part Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["cad_node_id", "name", "root_id", "matrix"],
+        "title": "TwinBody"
+      },
+      "TwinEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TwinOut"
+          }
+        },
+        "type": "object",
+        "required": ["data"],
+        "title": "TwinEnvelope",
+        "description": "`{data: TwinOut}`: the success envelope, so the schema names the twin's shape."
+      },
+      "TwinGroup": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["id", "name"],
+        "title": "TwinGroup"
+      },
+      "TwinJoint": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["revolute", "prismatic"],
+            "title": "Kind"
+          },
+          "parent_body": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Parent Body"
+          },
+          "child_body": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Child Body"
+          },
+          "axis": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Axis"
+          },
+          "origin_m": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Origin M"
+          },
+          "from_mate_order": {
+            "type": "boolean",
+            "title": "From Mate Order"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "parent_body",
+          "child_body",
+          "axis",
+          "origin_m",
+          "from_mate_order"
+        ],
+        "title": "TwinJoint"
+      },
+      "TwinMeshRef": {
+        "properties": {
+          "mesh_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Mesh Id"
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Key"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["queued", "ready", "refused"],
+            "title": "Status"
+          },
+          "triangles": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 50000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triangles"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["mesh_id", "key", "status"],
+        "title": "TwinMeshRef"
+      },
+      "TwinOut": {
+        "properties": {
+          "roots": {
+            "items": {
+              "$ref": "#/components/schemas/TwinRootOut"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Roots"
+          },
+          "bodies": {
+            "items": {
+              "$ref": "#/components/schemas/TwinBody"
+            },
+            "type": "array",
+            "maxItems": 128,
+            "title": "Bodies"
+          },
+          "joints": {
+            "items": {
+              "$ref": "#/components/schemas/TwinJoint"
+            },
+            "type": "array",
+            "maxItems": 128,
+            "title": "Joints"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/TwinGroup"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Groups"
+          },
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/TwinBinding"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Bindings"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/CadLinkOut"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Links"
+          },
+          "synced_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Synced At"
+          },
+          "cut": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cut",
+            "default": 0
+          },
+          "pinned": {
+            "type": "boolean",
+            "title": "Pinned",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TwinOut"
+      },
+      "TwinPinIn": {
+        "properties": {
+          "roots": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Roots"
+          },
+          "parts": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Parts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TwinPinIn"
+      },
+      "TwinRootOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["cad", "auto", "scene_model"],
+            "title": "Kind"
+          },
+          "robot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Robot Id"
+          },
+          "scene_model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Model Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["id", "name", "kind"],
+        "title": "TwinRootOut"
+      },
       "UiSurface": {
         "type": "string",
         "enum": [
@@ -23515,6 +27863,54 @@
           "tokens_out"
         ],
         "title": "UsageTurnOut"
+      },
+      "UsedByOut": {
+        "properties": {
+          "twin": {
+            "type": "boolean",
+            "title": "Twin"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/UsedByPartOut"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Parts"
+          },
+          "more": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "More"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["twin", "more"],
+        "title": "UsedByOut"
+      },
+      "UsedByPartOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Name"
+          },
+          "link": {
+            "type": "string",
+            "enum": ["live", "broken"],
+            "title": "Link"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["id", "name", "link"],
+        "title": "UsedByPartOut"
       },
       "UserUpdate": {
         "properties": {

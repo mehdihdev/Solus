@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Entity } from '../../../lib/api/resources'
+import { SIMULATION_ANCHOR_TYPE } from '../simulationAnchor'
 import { NodePanelFooter, NodePanelHeader, panelLabel } from './PanelChrome'
 
 const board: Entity = {
@@ -25,6 +26,11 @@ describe('panelLabel', () => {
     expect(panelLabel(board, 'kicad')).toBe('KICAD · PCB BOARD')
     expect(panelLabel(board, null)).toBe('ELECTRICAL · PCB BOARD')
     expect(panelLabel({ ...board, type: 'solus_config' }, null)).toBe('ELECTRICAL · ROOT + PROJECT')
+  })
+
+  it('names the Simulation anchor SIMULATION', () => {
+    const sim = { ...anchor, type: SIMULATION_ANCHOR_TYPE, properties: undefined }
+    expect(panelLabel(sim, null)).toBe('SIMULATION')
   })
 })
 

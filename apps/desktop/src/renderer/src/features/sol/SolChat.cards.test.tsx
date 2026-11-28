@@ -12,7 +12,7 @@ import * as resources from '../../lib/api/resources'
 import type { PendingConfirmation } from '../../lib/api/solStream'
 import * as solApi from './solApi'
 import { SolChat } from './SolChat'
-import { cardDecided, resetSolChatSessions, syncSession } from './solChatStore'
+import { cardDecided, resetSolChatSessions, sendMessage, syncSession } from './solChatStore'
 import { useSolSessionStore } from './solSessionStore'
 import { useSolWindowStore } from './solWindowStore'
 
@@ -253,6 +253,34 @@ describe('cardsInSlot', () => {
     render(<SolChat projectId="p1" cardsInSlot />)
     expect(await screen.findByLabelText('Action needs your approval')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: /Found: 3 servos/ })).toBeNull()
+  })
+})
+
+// SOLUSDEV-330: `ask_user` streams no card frame; the reply that asked lists the open rows once more.
+describe('a question SOL asks in a live turn', () => {
+  const QUESTION = row('q1', 'ask_user', card({ title: 'How many servos?' }))
+  async function ask(cardsInSlot: boolean): Promise<void> {
+    useSolSessionStore.setState({ streaming: false, conversationByProject: { p1: 'c1' } })
+    render(<SolChat projectId="p1" layout="sidebar" cardsInSlot={cardsInSlot} />)
+    await waitFor(() => expect(listSolConfirmations).toHaveBeenCalledTimes(1))
+    listSolConfirmations.mockResolvedValue([QUESTION])
+    streamSolMessage.mockImplementation(async ({ onEvent }) => {
+      onEvent({ type: 'tool_call', callId: 'k1', tool: 'ask_user' })
+      onEvent({ type: 'tool_result', callId: 'k1', ok: true, errorCode: null })
+    })
+    await act(async () => void (await sendMessage('p1', 'what is on the bench?', 'do')))
+    await waitFor(() => expect(listSolConfirmations).toHaveBeenCalledTimes(2))
+  }
+
+  it('is drawn in the bench thread without a reload', async () => {
+    await ask(false)
+    expect(await screen.findByRole('region', { name: 'How many servos?' })).toBeInTheDocument()
+  })
+
+  it('stays out of a thread whose page has a card slot (the Hardware page)', async () => {
+    await ask(true)
+    await act(async () => undefined)
+    expect(screen.queryByRole('region', { name: 'How many servos?' })).toBeNull()
   })
 })
 

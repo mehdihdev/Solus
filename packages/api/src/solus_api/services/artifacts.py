@@ -10,7 +10,7 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +38,17 @@ MAX_SOURCE_TOOL_LEN = 64
 MAX_CALL_ID_LEN = 64  # matches artifacts.tool_call_id (String(64))
 _READ_CHUNK_BYTES = 65_536
 _MEDIA_TYPE_RE = re.compile(r"^[A-Za-z0-9][\w.+-]*/[A-Za-z0-9][\w.+-]*$")
+#: The `source_tool` of a run's full-rate segment (SOLUSDEV-330 P4): an MCAP file the recorder
+#: uploads. Reserved on upload; never served by the generic routes outside the system view.
+RECORDING_TOOL: Final = "bench.recording"
+#: The `source_tool` a run's save gives each sensor file its manifest lists (SOLUSDEV-330 P4-20):
+#: the durable mark the generic routes refuse it by. Reserved on upload like `RECORDING_TOOL`.
+RUN_SENSOR_TOOL: Final = "bench.run_sensor"
+#: A look's still and note (SOLUSDEV-330 P7, 1.10): owned, read through the look's routes only.
+LOOK_STILL_TOOL: Final = "bench.look_still"
+LOOK_NOTE_TOOL: Final = "bench.look_note"
+#: A Live Bench twin mesh (SOLUSDEV-330 P8, spec 1.7): owned, read through the twin's routes only.
+TWIN_MESH_TOOL: Final = "bench.twin_mesh"
 
 
 def _validation_error(message: str) -> APIError:
@@ -51,10 +62,15 @@ def validate_media_type(value: str | None) -> str:
 
 
 def validate_source_tool(value: str | None) -> str | None:
+    """An upload's `source_tool`. The owned kinds (`OWNED_TOOLS`: a run's manifest, full-rate
+    segment and sensor file, a presence plan's source and binary) are reserved: the upload
+    route is this check's only caller, so no member files bytes as any of them."""
     if value is None:
         return None
     if len(value) > MAX_SOURCE_TOOL_LEN:
         raise _validation_error(f"source_tool must be at most {MAX_SOURCE_TOOL_LEN} characters")
+    if value in OWNED_TOOLS:
+        raise _validation_error("source_tool is reserved")
     return value
 
 
@@ -98,15 +114,50 @@ async def create_artifact(
     the write succeeds — a mid-write failure never leaves a DB row pointing at
     bytes that don't exist (a leftover blob with no row is harmless and inert;
     it never leaks, since no artifact_id reaches a client on that path)."""
+    artifact_id = await store_artifact_bytes(store, data)
+    return await add_artifact_row(
+        session,
+        store,
+        artifact_id,
+        project_id=project_id,
+        created_by=created_by,
+        size_bytes=len(data),
+        media_type=media_type,
+        source_tool=source_tool,
+        tool_call_id=tool_call_id,
+    )
+
+
+async def store_artifact_bytes(store: ArtifactStore, data: bytes) -> uuid.UUID:
+    """`create_artifact`'s store step: the bytes under a new artifact id, and no row yet. A
+    caller that takes the row step later (a run's segment, under its capture's lock) deletes
+    the bytes itself when that step never comes."""
     artifact_id = uuid7()
     await store.put(str(artifact_id), data)
+    return artifact_id
+
+
+async def add_artifact_row(
+    session: AsyncSession,
+    store: ArtifactStore,
+    artifact_id: uuid.UUID,
+    *,
+    project_id: uuid.UUID,
+    created_by: uuid.UUID,
+    size_bytes: int,
+    media_type: str,
+    source_tool: str | None,
+    tool_call_id: str | None,
+) -> Artifact:
+    """`create_artifact`'s row step: the row of bytes `store_artifact_bytes` stored, added and
+    flushed (its foreign key locks the project row until the transaction ends)."""
     artifact = Artifact(
         id=artifact_id,
         project_id=project_id,
         scope=ArtifactScope.PROJECT,
         uri=f"/api/v1/projects/{project_id}/artifacts/{artifact_id}/content",
         media_type=media_type,
-        size_bytes=len(data),
+        size_bytes=size_bytes,
         storage_location=store.backend,
         created_by=created_by,
         source_tool=source_tool,
@@ -152,6 +203,13 @@ CAPTURE_TOOL = "bench.capture"
 #: The `source_tool` of a presence plan's source and binary (`hardware/presence.py` prepare).
 PRESENCE_TOOL = "hardware.presence.prepare"
 
+#: The kinds an owner writes (a run's manifest, segment and sensor file, a presence plan's source
+#: and binary): an upload never names one, and an import never claims one as its sensor.
+OWNED_TOOLS: Final = frozenset(
+    {CAPTURE_TOOL, RECORDING_TOOL, RUN_SENSOR_TOOL, PRESENCE_TOOL, LOOK_STILL_TOOL, LOOK_NOTE_TOOL}
+    | {TWIN_MESH_TOOL}
+)
+
 
 async def owner_attrs(
     session: AsyncSession, project_id: uuid.UUID, artifact: Artifact
@@ -184,16 +242,73 @@ async def owner_attrs(
     return list(owners)
 
 
+async def _runs_saved_as(
+    session: AsyncSession, project_id: uuid.UUID, artifact_id: uuid.UUID
+) -> list[GraphEntity]:
+    """The bench run records of the project whose saved manifest is this artifact: their
+    checkpoint, or the final manifest a finished run names (`summary.artifact_id`)."""
+    key = str(artifact_id)
+    runs = await session.scalars(
+        select(GraphEntity).where(
+            GraphEntity.project_id == project_id,
+            GraphEntity.kind == kinds.BENCH_RUN,
+            or_(
+                GraphEntity.attrs["checkpoint_id"].astext == key,
+                GraphEntity.attrs["summary"]["artifact_id"].astext == key,
+            ),
+        )
+    )
+    return list(runs)
+
+
 async def hidden_with_owner(
     session: AsyncSession, project_id: uuid.UUID, artifact: Artifact
 ) -> bool:
-    """SOLUSDEV-326 (docs/api/hardware.md §1a): a bench run's saved manifest and a presence
-    plan's source and binary are seen by whoever sees the run or plan, which carries its robot's
-    keys; the same 404 as an unknown artifact. The system view sees all."""
+    """SOLUSDEV-326, SOLUSDEV-330 P1 (docs/api/hardware.md §1a): the same 404 as an unknown
+    artifact, for a document whose owner withholds it from the viewer. A presence plan's source
+    and binary are seen by whoever sees the plan, which carries its robot's keys. A bench run's
+    saved manifest is served as it is stored, so nothing can be left out of it: it is withheld
+    from a viewer the run routes would refuse, or would answer with anything left out (hardware
+    hidden from them, packets only the run's recorder may read), and wherever the run's record
+    cannot tell. The run's own rule decides that, never this module
+    (`run_visibility.raw_manifest_withheld`). The system view sees all."""
     scope = current_scope(project_id)
     if scope.viewer_id is None:
         return False
+    if artifact.source_tool == CAPTURE_TOOL:
+        # imported here: the run store imports this module
+        from solus_api.livebench.runs.run_visibility import raw_manifest_withheld
+
+        for run in await _runs_saved_as(session, project_id, artifact.id):
+            if await raw_manifest_withheld(session, run):
+                return True
+        return False
     return any(scope.hides(attrs) for attrs in await owner_attrs(session, project_id, artifact))
+
+
+def _run_file(project_id: uuid.UUID, artifact: Artifact) -> bool:
+    """SOLUSDEV-330 P4 (P4 spec 1.8, P4-20): a run's own file — a full-rate segment, or a sensor
+    file a run's save marked (`RUN_SENSOR_TOOL`) — is read through the run's routes only, which
+    decide what a viewer may decode. Outside the system view it is the 404 of an unknown
+    artifact for everyone, its recorder included. The artifact itself answers, so the refusal
+    holds whatever its run's attrs say later and after the run is deleted. A sensor file a run
+    saved before P4 listed carries no mark and reads as it did. A look's still and note (P7) are
+    read through the look's routes only, likewise, and a twin mesh (P8) through the twin's."""
+    if current_scope(project_id).viewer_id is None:
+        return False
+    looks = (LOOK_STILL_TOOL, LOOK_NOTE_TOOL)
+    return artifact.source_tool in (RECORDING_TOOL, RUN_SENSOR_TOOL, *looks, TWIN_MESH_TOOL)
+
+
+async def withheld_from_viewer(
+    session: AsyncSession, project_id: uuid.UUID, artifact: Artifact
+) -> bool:
+    """The one question every generic path asks of an artifact (the artifact routes, filing by
+    id, one `.solus` entry by id): its owner withholds it from the viewer (`hidden_with_owner`),
+    or it is a run's own file (`_run_file`). The system view sees all."""
+    if _run_file(project_id, artifact):
+        return True
+    return await hidden_with_owner(session, project_id, artifact)
 
 
 async def get_artifact_metadata(
@@ -208,7 +323,7 @@ async def get_artifact_metadata(
     artifact = await session.get(Artifact, artifact_id)
     if artifact is not None and artifact.project_id != project_id:
         artifact = None
-    if artifact is not None and await hidden_with_owner(session, project_id, artifact):
+    if artifact is not None and await withheld_from_viewer(session, project_id, artifact):
         artifact = None
     return _ensure_live_and_accessible(
         artifact,

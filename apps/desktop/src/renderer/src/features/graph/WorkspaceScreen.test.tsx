@@ -9,6 +9,7 @@ import { WorkspaceScreen } from './WorkspaceScreen'
 import { useAuthStore } from '../../store/authStore'
 import { useWorkspaceStore } from '../../store/workspaceStore'
 import { useFocusStore } from '../workspace/focusStore'
+import { useShellStore } from '../workspace/shellStore'
 import { usePaletteStore } from '../palette/paletteStore'
 import { ApiError } from '../../lib/api/envelope.types'
 import * as resources from '../../lib/api/resources'
@@ -21,6 +22,9 @@ import { streamProjectEvents, type ProjectEvent } from '../../lib/api/projectEve
 import { reconcileWidgetGraph } from '../../lib/api/widgetGraph'
 import * as edgesApi from '../../lib/api/edges'
 import * as findingsApi from '../../lib/api/findings'
+import { requestSimulationNode } from './simulationAnchor'
+import { decodeBenchSimulation, getBenchSimulation } from './sidebar/simulationApi'
+import { SIMULATION_COPY } from './sidebar/simulationCopy.constants'
 
 vi.mock('../../lib/api/widgetGraph', () => ({ reconcileWidgetGraph: vi.fn() }))
 
@@ -33,6 +37,11 @@ vi.mock('../../lib/api/edges', () => ({
 }))
 
 vi.mock('../../lib/api/findings', () => ({ listFindings: vi.fn() }))
+
+vi.mock('./sidebar/simulationApi', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./sidebar/simulationApi')>()),
+  getBenchSimulation: vi.fn()
+}))
 
 // SOLUSDEV-326 P4: the canvas asks what streams while a robot is on it; never in a test.
 vi.mock('../bench/useExternalBenchDevices', () => ({ useExternalBenchDevices: vi.fn(() => []) }))
@@ -159,7 +168,7 @@ describe('WorkspaceScreen — deliberate empty states', () => {
     ).toBeInTheDocument()
   })
 
-  it('shows one real centered .solus root and zooms to seven real section nodes', async () => {
+  it('shows one real centered .solus root and zooms to eight real section nodes', async () => {
     linkProject()
     const sections = Object.entries(SECTION_LABELS)
     vi.mocked(resources.getProject).mockResolvedValue(detailWith(6, 5))
@@ -184,7 +193,10 @@ describe('WorkspaceScreen — deliberate empty states', () => {
     )
     render(<WorkspaceScreen />)
     expect(await screen.findByRole('button', { name: 'Select .solus' })).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: /^Select / })).toHaveLength(1)
+    // Beside it only the client-only Simulation node (SOLUSDEV-330 P9), drawn in every project.
+    expect(
+      screen.getAllByRole('button', { name: /^Select / }).map((b) => b.getAttribute('aria-label'))
+    ).toEqual(['Select .solus', 'Select Simulation'])
     expect(screen.getByTestId('graph-node-solus-1')).toHaveAttribute('data-x', '0')
     expect(screen.getByTestId('graph-node-solus-1')).toHaveAttribute('data-y', '0')
     expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument()
@@ -194,12 +206,12 @@ describe('WorkspaceScreen — deliberate empty states', () => {
     for (const [, name] of sections)
       expect(await screen.findByRole('button', { name: `Select ${name}` })).toBeInTheDocument()
     const navigator = within(screen.getByRole('region', { name: 'Project graph navigator' }))
-    // Six: the history node is a view over activities and never says EMPTY (SOLUSDEV-320).
-    expect(navigator.getAllByText('EMPTY')).toHaveLength(6)
-    // Entering .solus selects it, so its sidebar lists the same seven sections — honest counts twice.
+    // Seven: the history node is a view over activities and never says EMPTY (SOLUSDEV-320).
+    expect(navigator.getAllByText('EMPTY')).toHaveLength(7)
+    // Entering .solus selects it, so its sidebar lists the same eight sections — honest counts twice.
     expect(
       within(screen.getByRole('complementary', { name: 'Sidebar' })).getAllByText('EMPTY')
-    ).toHaveLength(7)
+    ).toHaveLength(8)
     const details = screen.getByRole('button', { name: 'Select Goals' })
     fireEvent.contextMenu(details)
     expect(screen.getByRole('menu')).toBeInTheDocument()
@@ -311,6 +323,79 @@ describe('WorkspaceScreen — account anchors (SOLUSDEV-250 Phase 5)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Zoom into octocat' }))
     expect(await screen.findByRole('button', { name: 'Select rover' })).toBeInTheDocument()
     expect(screen.getByRole('navigation', { name: 'Graph trail' })).toHaveTextContent('octocat')
+  })
+})
+
+describe('WorkspaceScreen — the Simulation node (SOLUSDEV-330 P9)', () => {
+  function linkWithPart(): void {
+    linkProject()
+    vi.mocked(resources.getProject).mockResolvedValue(detailWith(1, 0, [{ id: 's1' }]))
+    vi.mocked(resources.listAllEntities).mockResolvedValue([entity('e1', 'elbow motor')])
+    vi.mocked(getBenchSimulation).mockResolvedValue(
+      decodeBenchSimulation({
+        runner: true,
+        companion: 'not_connected',
+        simulators: [],
+        scenes: [],
+        scenes_more: 0,
+        files: [],
+        files_more: 0,
+        files_dropped: 0,
+        roots: null,
+        owned_world: null
+      })
+    )
+  }
+
+  it('draws the anchor; selecting it opens its panel, focuses nothing and saves nothing', async () => {
+    linkWithPart()
+    vi.mocked(workspaceApi.saveWorkspaceLayout).mockImplementation(async (_p, layout) => layout)
+    render(<WorkspaceScreen />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Select Simulation' }))
+    const sidebar = within(screen.getByRole('complementary', { name: 'Sidebar' }))
+    expect(sidebar.getByRole('heading', { level: 2, name: SIMULATION_COPY.title })).toBeVisible()
+    expect(await sidebar.findByText(SIMULATION_COPY.simulators.noCompanion)).toBeInTheDocument()
+    expect(sidebar.getByText(SIMULATION_COPY.tests.empty)).toBeInTheDocument()
+    expect(sidebar.queryByRole('button', { name: /Ask SOL/ })).toBeNull()
+    expect(getBenchSimulation).toHaveBeenCalledWith('p1')
+    expect(useFocusStore.getState().focusedEntityId).toBeNull()
+    // The real card's default placement may persist; the anchor's id never reaches the PUT.
+    screen.getByRole('button', { name: 'Move Simulation' }).focus()
+    await userEvent.keyboard('{ArrowRight}')
+    await act(async () => {})
+    const saved = vi.mocked(workspaceApi.saveWorkspaceLayout).mock.calls
+    expect(saved.flatMap(([, layout]) => Object.keys(layout.positions))).not.toContain(
+      'account:simulation:p1'
+    )
+  })
+
+  it('selects the anchor on mount when the bench asked for it', async () => {
+    linkWithPart()
+    requestSimulationNode()
+    render(<WorkspaceScreen />)
+    const sidebar = within(await screen.findByRole('complementary', { name: 'Sidebar' }))
+    expect(sidebar.getByRole('heading', { level: 2, name: SIMULATION_COPY.title })).toBeVisible()
+    expect(await sidebar.findByText(SIMULATION_COPY.tests.empty)).toBeInTheDocument()
+  })
+
+  it('says the tests are loading, never "no test", while .solus is still being read', async () => {
+    linkWithPart()
+    vi.mocked(resources.getSolus).mockImplementation(() => new Promise(() => undefined))
+    requestSimulationNode()
+    render(<WorkspaceScreen />)
+    const sidebar = within(await screen.findByRole('complementary', { name: 'Sidebar' }))
+    expect(await sidebar.findByText(SIMULATION_COPY.tests.loading)).toBeInTheDocument()
+    expect(sidebar.queryByText(SIMULATION_COPY.tests.empty)).toBeNull()
+  })
+
+  it('says the tests could not be read, never "no test", when .solus failed', async () => {
+    linkWithPart()
+    vi.mocked(resources.getSolus).mockRejectedValue(new TypeError('Failed to fetch'))
+    requestSimulationNode()
+    render(<WorkspaceScreen />)
+    const sidebar = within(await screen.findByRole('complementary', { name: 'Sidebar' }))
+    expect(await sidebar.findByText(SIMULATION_COPY.tests.offline)).toBeInTheDocument()
+    expect(sidebar.queryByText(SIMULATION_COPY.tests.empty)).toBeNull()
   })
 })
 
@@ -486,7 +571,7 @@ function registerRobotDeletionTests(): void {
 }
 
 function registerRobotBenchTests(): void {
-  it("opens Live Bench from a robot's panel with that robot as the focus", async () => {
+  it("queues a robot's panel's robot onto the bench, then opens Live Bench", async () => {
     useAuthStore.setState({
       status: 'authenticated',
       user: { email: 'robot-qa@example.invalid' },
@@ -509,13 +594,15 @@ function registerRobotBenchTests(): void {
       edges: [],
       truncated: false
     })
-    const openBench = vi.fn()
+    useShellStore.getState().reset()
+    // What the bench's add queue holds when the bench is opened: the robot is queued first.
+    const openBench = vi.fn(() => useShellStore.getState().takeBenchAdd())
     render(<WorkspaceScreen onOpenBench={openBench} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Select Leader' }))
     const sidebar = within(await screen.findByRole('complementary', { name: 'Sidebar' }))
     await userEvent.click(await sidebar.findByRole('button', { name: 'Show on Live Bench' }))
     expect(openBench).toHaveBeenCalledOnce()
-    expect(useFocusStore.getState().focusedEntityId).toBe('robot')
+    expect(openBench).toHaveReturnedWith([{ id: 'robot', kind: 'robot' }])
   })
 }
 
@@ -616,6 +703,26 @@ it('renders registered Live Bench and widgets at overview and opens existing des
   fireEvent.click(screen.getByRole('button', { name: 'Open Parts list' }))
   expect(openBench).toHaveBeenCalledOnce()
   expect(openWidget).toHaveBeenCalledWith('parts-list')
+})
+
+it('threads Open widgets to the Live Bench card (SOLUSDEV-330 P2)', async () => {
+  linkProject()
+  const bench: resources.Entity = {
+    id: 'bench-root',
+    type: 'solus:live_bench',
+    name: 'Live Bench',
+    domain: 'workspace',
+    origin: 'system',
+    project_id: 'p1',
+    source_key: null
+  }
+  vi.mocked(resources.getProject).mockResolvedValue(detailWith(1, 0))
+  vi.mocked(resources.listAllEntities).mockResolvedValue([bench])
+  const openWidgets = vi.fn()
+  render(<WorkspaceScreen onOpenBench={vi.fn()} onOpenWidgets={openWidgets} />)
+  expect(await screen.findByTestId('graph-node-bench-root')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Open widgets' }))
+  expect(openWidgets).toHaveBeenCalledOnce()
 })
 
 it("the Add modal's Hardware row opens the Hardware page through the shell", async () => {

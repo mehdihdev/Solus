@@ -38,7 +38,7 @@ from solus_api.models import (
     utcnow,
 )
 from solus_api.services.activity import record_activity
-from solus_api.services.artifacts import owner_attrs
+from solus_api.services.artifacts import OWNED_TOOLS, owner_attrs, withheld_from_viewer
 from solus_api.services.solus_graph import (
     DOCUMENT_KIND,
     ORIGIN,
@@ -229,13 +229,14 @@ async def add_artifact_entry(
     )
     if artifact is None:
         raise APIError(404, "not_found", "Artifact not found")
-    # A document its run or plan hides from the viewer is not theirs to file, and a copy anyone
-    # files is as visible as that run or plan (hardware.md §1a): the owner's keys go on the node
-    # over the caller's, one kept out of the graph first. Add/Remove re-stamps it with the robot.
-    owners = await owner_attrs(session, project_id, artifact)
-    scope = current_scope(project_id)
-    if any(scope.hides(owner) for owner in owners):
+    # A document its run or plan withholds from the viewer is not theirs to file, nor is a run's
+    # own file (the artifact routes' own rule: a run's manifest with anything left out for them,
+    # a segment, a sensor or video file), and a copy anyone files is as visible as that run or
+    # plan (hardware.md §1a): the owner's keys go on the node over the caller's, one kept out of
+    # the graph first. Add/Remove re-stamps it with the robot.
+    if await withheld_from_viewer(session, project_id, artifact):
         raise APIError(404, "not_found", "Artifact not found")
+    owners = await owner_attrs(session, project_id, artifact)
     owners.sort(key=lambda owner: owner.get(IN_GRAPH) is not False)
     attrs = {**(attrs or {}), **(flags_of(owners[0]) if owners else {})}
     await _section_full(session, project_id, section)
@@ -289,9 +290,20 @@ async def get_entry(
             current_scope(project_id).entry_predicate(),  # SOLUSDEV-326: not the reader's: 404
         )
     )
-    if entry is None:
+    # A copy of an artifact withheld from the caller is read and deleted by nobody it is withheld
+    # from (hardware.md §1a); its delete keeps an artifact that has an owner (`delete_entry`).
+    if entry is None or await _withheld_copy(session, entry):
         raise APIError(404, "not_found", "Entry not found")
     return entry
+
+
+async def _withheld_copy(session: AsyncSession, entry: SolusEntry) -> bool:
+    if entry.kind != SolusEntryKind.ARTIFACT or entry.artifact_id is None:
+        return False
+    artifact = await session.get(Artifact, entry.artifact_id)
+    if artifact is None or artifact.project_id != entry.project_id:
+        return False
+    return await withheld_from_viewer(session, entry.project_id, artifact)
 
 
 def _editable(entry: SolusEntry) -> None:
@@ -302,6 +314,10 @@ def _editable(entry: SolusEntry) -> None:
 
 
 async def update_text(session: AsyncSession, entry: SolusEntry, text: str) -> SolusEntry:
+    if entry.section is SolusSection.TESTS:  # a test's name rule (SOLUSDEV-330 P9, solus.md §4)
+        from solus_api.livebench.sim_tests.sim_test_edit import check_test_name
+
+        check_test_name(text.strip())
     _editable(entry)
     entry.text = clean_text(text)
     graph = await SolusGraph.ensure(session, entry.project_id)
@@ -328,6 +344,12 @@ async def set_payload(
     validated = validate_entry_payload(
         entry.section.value, entry.subsection, entry.kind.value, payload
     )
+    if entry.section is SolusSection.TESTS:  # the five steps of solus.md §3.2 (SOLUSDEV-330 P9)
+        from solus_api.livebench.sim_tests.sim_test_edit import BenchTestSpec, edited_test_payload
+
+        assert isinstance(validated, BenchTestSpec)  # PAYLOAD_MODELS[("tests", None)]
+        entry.payload = await edited_test_payload(session, entry, validated)
+        return entry
     previous = dict(entry.payload or {})
     entry.payload = validated.model_dump(mode="json")
     if isinstance(validated, GoalMeta):
@@ -547,7 +569,9 @@ async def delete_entry(
                 Artifact.project_id == entry.project_id,
             )
         )
-        if artifact is not None and artifact.deleted_at is None:
+        # one with an owner (a run's manifest or file, a presence plan's source or binary) stays
+        owned = artifact is not None and artifact.source_tool in OWNED_TOOLS
+        if artifact is not None and artifact.deleted_at is None and not owned:
             await store.delete(str(artifact.id))
             artifact.deleted_at = now
     await session.flush()

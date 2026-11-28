@@ -90,6 +90,16 @@ regexes = [
   '''\{"k": "-----BEGIN RSA PRIVATE KEY-----\\\\n''',
   '''_PEM = "-----BEGIN PRIVATE KEY-----\\\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\\\\n-----END PRIVATE KEY-----"''',
   '''token=abcdef0123456789xyz''',
+  # SOLUSDEV-330: the made-up keys in the bench redaction tests
+  # (packages/api/tests/test_bench_save_card_shown.py and test_look_live.py),
+  # each the input the redactor is proven to mask. Never credentials. Value
+  # rules, because every merge of main re-attributes them to the merge commit.
+  '''api_key=sk-live-abc123 for the sim''',
+  '''api_key=sk-live-Zq81mX0pL4vR7tY2wB9nC3dF6gH5jK''',
+  # SOLUSDEV-330: the public host-key fingerprint of a throwaway local sshd in
+  # the recorded P10 acceptance output (docs/qa/acceptance/SOLUSDEV-330-P10.md).
+  # A fingerprint of a public key, shown on the trust card; never a credential.
+  '''SHA256:LMTVC9bDEcwE1RPlTnEyj6vyO6EaZSqMapXrnAuPD9A''',
 ]
 
 # You can also pin the exact findings by fingerprint (most surgical):

@@ -1,0 +1,29 @@
+{
+  "id": "00000000-0000-4000-8000-000000000021",
+  "robot_id": null,
+  "subject": {
+    "kind": "part",
+    "root_id": "00000000-0000-4000-8000-000000000013",
+    "part_ids": [
+      "00000000-0000-4000-8000-000000000013"
+    ],
+    "source": "live"
+  },
+  "session_ids": [
+    "00000000-0000-4000-8000-000000000031",
+    "00000000-0000-4000-8000-000000000032"
+  ],
+  "session_id": "00000000-0000-4000-8000-000000000031",
+  "name": "Sweep 2",
+  "origin": "live",
+  "status": "completed",
+  "started_at": "2026-11-04T09:00:00Z",
+  "ended_at": "2026-11-04T09:00:30Z",
+  "packet_count": 2,
+  "drop_count": 0,
+  "recorded_count": null,
+  "artifact_id": "00000000-0000-4000-8000-000000000041",
+  "baseline": false,
+  "pinned": true,
+  "recording_mode": null
+}

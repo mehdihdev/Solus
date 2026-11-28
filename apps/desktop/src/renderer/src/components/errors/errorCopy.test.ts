@@ -102,7 +102,8 @@ describe('surfaces', () => {
     [{ name: 'hardware' }, 'hardware'],
     [{ name: 'settings' }, 'settings'],
     [{ name: 'alert', alertId: 'a' }, 'alert'],
-    [{ name: 'ext-page', slug: 'bom' }, 'extension']
+    [{ name: 'ext-page', slug: 'bom' }, 'extension'],
+    [{ name: 'widgets' }, 'workspace']
   ] as const)('route %o → %s', (route, surface) => {
     expect(surfaceForRoute(route)).toBe(surface)
   })

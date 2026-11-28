@@ -48,6 +48,7 @@ class SimSessionRecord(BaseModel):
     scene_name: str | None = None
     started_at: datetime
     ended_at: datetime | None
+    created_by: UUID | None = None  # SOLUSDEV-330 P9-06: who started or attached it
 
     @classmethod
     def of(cls, row: SimSession) -> Self:
@@ -62,6 +63,7 @@ class SimSessionRecord(BaseModel):
                 "scene_name": row.scene_name,
                 "started_at": row.started_at,
                 "ended_at": row.ended_at,
+                "created_by": row.created_by,
             }
         )
 

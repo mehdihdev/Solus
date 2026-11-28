@@ -9,6 +9,7 @@ import { useSettingsStore } from '../../../store/settingsStore'
 import { cardBadge, isBoardPart } from '../navigation/cardBadge'
 import { GraphNavigator, type GraphNavigatorProps } from '../navigation/GraphNavigator'
 import { inGraph } from '../navigation/graphIndex'
+import { useSyncMarks } from '../sync/useSyncMarks'
 import { RobotWiredView } from './RobotWiredView'
 import { topologyProjection } from './topologyProjection'
 import { useRobotFacts, type RobotFacts } from './useRobotFacts'
@@ -91,14 +92,16 @@ function TopologyGraph(props: GraphNavigatorProps): React.JSX.Element {
     },
     [nodes, edges, renderOther]
   )
-  // B5: one badge per card; the Live Bench branch adds sourceChanged here.
+  // B5: one badge per card; `source changed` from the sync marks (P8-34) outranks brain and live.
+  const marked = useSyncMarks(props.projectId)
   const badgeFor = useCallback(
     (entity: Entity) =>
       cardBadge({
+        sourceChanged: marked.has(entity.id),
         brain: entity.type === 'hardware_brain' || isBoardPart(entity),
         live: facts.live.has(entity.id)
       }),
-    [facts.live]
+    [facts.live, marked]
   )
   const metaFor = useCallback((entity: Entity) => facts.lines.get(entity.id), [facts.lines])
   const renderLevel = useWiredLevel(props, topologies, facts)

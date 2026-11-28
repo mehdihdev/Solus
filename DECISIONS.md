@@ -406,6 +406,7 @@ and `docs/contracts/focus.md` mirror it in the same commit. No connector emits `
 - Adopt the **newest Google Gemini (3.x class, e.g. `gemini-3.1`)** as the frontier multimodal model for the `VISUAL_LOG` and `LONG_CONTEXT` route types (logs, telemetry, images, large datasheets). It fills the corresponding catalog roles in `models.yaml` (ADR-026 — names/versions are config; verify availability before use).
 - **Evaluate a Google robotics embodied-reasoning VLM (Gemini Robotics / Gemini Robotics-ER class)** as a **specialist** for Live Bench scene/telemetry interpretation — understanding physical "what's going on" from runtime state. This activates ADR-026's **reserved specialist slot**.
 - **Open design point (Live Bench ticket):** whether embodied understanding gets its own `RouteType` (e.g. `EMBODIED` / `SCENE`) + role, or rides `VISUAL_LOG` with the specialist model behind that role. Either way it is config + a matrix cell — no routing-code change (ADR-026).
+  **Settled 2026-11-22 (SOLUSDEV-330 P7):** Live Bench looks ride `VISUAL_LOG` (STANDARD, purpose `look`); a separate route type waits for a specialist model.
 - The VLM is invoked by the SOL Agent as a **tool** (ADR-010); its output is validated before it drives the graph or any action.
 
 **Security (binds this ADR):** Live Bench / telemetry data is **untrusted input to the model layer** (CLAUDE.md §7 — telemetry-untrusted + prompt-injection). Ingested runtime content is framed as data, never instructions; the VLM's output is validated/sanitized before rendering, writing to the graph, or triggering any real-world/destructive action.
@@ -820,6 +821,42 @@ removes before it ends, and ROS's middleware may hold short-lived shared-memory 
 `/dev/shm` while a command runs; a survey that ends normally leaves nothing on the robot
 computer.
 
+**Amended 2026-11-23 (SOLUSDEV-330 P10, decision 41 — approved in-chat per ADR-032 tier 2):**
+The relay agent's rule above is unchanged. On a robot computer the person connected, Solus may
+also write Live Bench's streamer, `~/.solus/stream/<sha256>.pyz` (directory 0700, file 0600,
+content-addressed, Python standard library only), installed only through a
+`bench.install_streamer` card that person approved for that computer and digest. When SOL
+proposes that card, before any approval, Solus runs a probe on `/usr/bin/python3 -I -S -` that
+reads the computer's facts and leaves nothing behind (its encoder checks keep their cache in a
+temporary directory the probe creates and removes), at most four times a minute per person. The
+streamer runs only while that person's Live Bench session from that computer is open, or while
+Solus copies a recorded run back after the session: as the user, over its own SSH channel's
+stdio, started as `/usr/bin/python3 -I -S -B ~/.solus/stream/<sha256>.pyz`, and it ends with
+that channel (end of input, which also follows the laptop app's exit, or 15 s without the
+laptop's heartbeat). During a session it may hold one UDP socket on a port the kernel picks,
+bound to the address the SSH connection arrived at, which accepts datagrams only from the SSH
+client's address and only when they are encrypted and authenticated with that session's keys
+(ADR-044 item 5), and sends only to the laptop port that proved them; when the person named a
+port on the card, one UDP socket on 127.0.0.1 at that port for the Solus telemetry library; and
+a socket on each CAN interface the session reads, used only to receive. It may start, as its own
+children and only from the fixed commands listed in docs/contracts/local-state.md, a ROS 2
+reader that sources `/opt/ros/<distro>/setup.sh` and, only when the person chose it on the card
+among the folders they approved on that computer, one ROS workspace's `install/setup.sh`, with
+discovery limited to that computer (while it runs, its ROS middleware holds its own local
+sockets and shared-memory files under `/dev/shm`); and one video encoder per camera (GStreamer
+or ffmpeg with a listed pipeline), found with GStreamer's inspect tool and ffmpeg's encoder
+list; they end when it ends. While it copies a recording back it holds no socket and starts no
+child. It loads the computer's own `cryptography` package only from a root-owned system
+directory, never a user's; without it, sessions run over SSH only. Its temporary files live
+under `~/.solus/stream/run/<link id>/` and are removed when it ends, or at the next start after
+a crash; ROS middleware files under `/dev/shm` may remain after a crash, as for a survey. A
+recorded run is kept under `~/.solus/recordings/<run id>/` (directory 0700, files 0600), at most
+512 MiB a run and 2 GiB in all, and is never written below 1 GiB of free disk. Solus deletes a
+recording's file only after it copied it and checked its digest, or when the person deletes it;
+a recording a crash left behind is shown to that person at the next start with Pull and Delete
+and is never deleted on its own. No root, no service, no TCP port, nothing sent to any bus,
+nothing running between sessions but that copy, nothing else written.
+
 **Amended 2026-11-19 (SOLUSDEV-329, human-approved in-chat):** `config.json` gains a key (beside `sol`),
 `mcp_runtime` `{schema_version: 1, python: {mode: auto|path|managed, path?}}`, holding this
 machine's base-interpreter choice for MCP fork environments (ADR-031 amendment 2026-11-19).
@@ -915,6 +952,8 @@ review beyond static checks.
    declared kinds in that project (ADR-027 soft delete — reversible), deletes its settings,
    `storage.own` rows and canvas slots; the desktop removes its cache as before. The former
    "graph data it already added stays" copy is retired.
+
+**Amended 2026-11-18 (SOLUSDEV-330, ADR-044 item 8):** the widget canvas is hosted in the Workspace, not on Live Bench.
 
 ---
 
@@ -1247,6 +1286,31 @@ verification), annual allowance 2,500, quiet period 90 s.
    stored durably; replaced objects are deleted. Writes always resolve the
    target workspace live.
 
+## ADR-038 amendment: Live Bench twin meshes outlive a revoked connection (SOLUSDEV-330 P8)
+
+**Status:** Accepted (2026-11-22, SOLUSDEV-330; approved in chat against this text).
+
+1. **The exception.** Meshes the Live Bench twin tessellates from a stored
+   STEP export are Solus artifacts of the project (source tool
+   `bench.twin_mesh`), not CAD store objects. Unlike every other derived copy
+   in §1, they are NOT deleted when the account connection is revoked: derived
+   geometry outlives the connection. STEP exports, part metadata and mass
+   properties are still deleted as §1 and amendment 4 say.
+2. **What they are.** One mesh set per CAD element at one export revision,
+   made once in a bounded child process from an export Solus already stored,
+   never by a new export or a forced sync. No new mesh is made for a source
+   whose connection is revoked.
+3. **Where they are kept.** In the project's artifact store, under
+   server-generated keys. They are not SSE-encrypted per object as §1's
+   derivatives are: they rely on the bucket's default encryption. They are
+   project-scoped: readable only by a project member who may read the CAD
+   node, through the twin's own route; no generic artifact route serves them;
+   a recorded run keeps pointing at the meshes it ran against.
+4. **When they go.** With their source when the source is disconnected or
+   deleted from the project, and with the project: rows in the deleting
+   transaction, bytes right after its commit. Never on revocation, never on a
+   re-sync.
+
 ## ADR-039: Team-owned provider installations — GitHub App linked to a team
 
 **Status:** Accepted (2026-10-17, SOLUSDEV-315 design; approved in-chat against the concrete text below). Implementation: SOLUSDEV-216.
@@ -1452,3 +1516,66 @@ person's own live Live Bench session on that adapter. Solus code, never the mode
 goals at 10 Hz within the caps. Each goal is read back and never retried, and a mismatch ends the
 routine. If the app stops mid-routine, the motors keep torque on and hold the last goal, which is
 at most one 0.1 s step ahead.
+
+**Clarified (2026-11-23, SOLUSDEV-330 P12; approved in chat):** A device behind a robot computer is
+no longer refused outright (clarification (a) of 2026-11-21). The four tools may write to, calibrate
+and move a servo bus whose USB adapter is plugged into a robot computer when the person connected
+that computer themselves (its key pinned, Solus's relay agent installed, not as root), added that
+adapter to a robot they onboarded (a robot with no recorded onboarder is refused here), and no robot
+of another member holds that computer or that adapter. Everything else in this ADR applies
+unchanged. Solus code on the person's own machine makes every check, every write, every read-back
+and the 10 Hz goal loop; the relay agent on the robot computer only carries those bytes over the
+pinned SSH connection, and drops any write that reaches it more than 0.5 s after it was sent, by a
+clock offset Solus measures again at every approval and every routine. Nothing on the robot computer
+writes to a bus on its own. A Live Bench session behind a robot computer sends only its driver's
+read requests, and, while a routine runs, that routine's goal and hold writes to its own motors.
+Each card names the computer, the path and the delay Solus measured to it, asks the person to
+approve only beside the arm, and is approved only on the machine that parked it; Solus cannot check
+where the person is. A write starts only when the measured delay is within its bound; a routine
+starts only when the measured delay keeps its 10 Hz moves on average, and it stops when a move falls
+behind. When the link stalls or drops, Solus sends nothing more and writes no hold: a write already
+on its way reaches the robot computer within 0.5 s of being sent or is dropped there, and the motors
+keep their last goal with torque on, at most one 0.1 s step ahead, as when the app stops. Solus
+cannot turn torque off through a robot computer that does not answer; the cards say to cut the servo
+power. The bus must be quiet when it is opened and when a routine starts, and any byte on it that
+Solus did not ask for ends the write or the routine. The robot computer is untrusted: what it
+reports can be false, so its reports are recorded as coming through that computer, and a routine
+never sends a goal outside the stored calibrated range: the goals it plans stay inside that range
+less its margin, and its prepare and hold keep a joint where it reports itself only when that report
+lies inside the range. Rejected: a Solus program on the robot computer that runs the loop by itself;
+writes through a computer another member connected, or to an adapter or computer another member's
+robot holds.
+
+## ADR-044: Live Bench — SOL runs the bench; streams, recordings, a robot link (SOLUSDEV-330)
+
+**Status:** Accepted 2026-11-25 (SOLUSDEV-330; proposed 2026-11-17, accepted in chat).
+**Decision:**
+
+1. **SOL runs the bench.** `bench.*` reads, starting or stopping a LISTENING session, and recording run with no card. A start that would restart a running board parks the restart approval `hardware.inspect_device` uses. Setting a baseline, mapping a channel to a part, saving a test and syncing a node always card, and the card names the whole action. Anything that moves hardware is `hardware.run_routine` (ADR-043). Hardware-touching tools register only for a person on a local, non-production API. This narrows 'hardware access' in the ADR-016 action-mode amendment to opens that restart a board, and to writes.
+2. **Streams are not packets.** `TelemetryPacket.values` stays scalar. Camera and lidar are streams with a per-session record (part, kind, codec, clock) and their own transport, a second interface behind the ADR-005 telemetry boundary. Numbers derived from a stream travel as ordinary packets and are judged only by `SIGNAL_RULES`.
+
+   **Amended 2026-11-22 (SOLUSDEV-330 P7, decision 38):** SOL looks at a camera only through stills. At a live camera the server asks the app that holds it for at most three small stills over that camera's media socket; the app keeps its last three stills in memory and sends a still only in answer to such a request. Only the person whose app holds a camera may have SOL look at it live; a teammate's look reads recordings they may see. A look sends its stills and the numbers of the same moment, framed as data, down the `VISUAL_LOG` route at the STANDARD tier, and may raise one warning; it keeps at most three stills a finding and 8 MiB a session as evidence, read under the camera's and the run's visibility. Looks run outside a turn billed to the camera session's owner, are capped per session, per person and per team, and never trigger a look on their own. A recording's H.264 video is read by Solus's own decode-only build of ffmpeg (LGPL-2.1-or-later, no network code compiled in), run in a child process that the kernel forbids to open a socket or start another process, under time and memory limits, and that decodes only the requested frames.
+
+3. **One time axis.** A per-source clock offset is estimated at session start and applied at ingest; the producer's own timestamp is kept in the recording.
+4. **A recorded session keeps full-rate data:** an MCAP artifact beside a bounded manifest. Real sessions are kept until a person deletes them; sim sessions follow ADR-014's retention. Without Record the bench keeps only rolling windows. A recording never creates a part.
+5. **Robot computers stream directly.** Control stays on SSH. Numbers and media travel over UDP, encrypted and authenticated with an AEAD cipher (ChaCha20-Poly1305) under keys derived from a one-time session key issued over SSH: a new key every session, one nonce a packet built from its sequence number, replays and forgeries rejected, so that no frame and no value is readable on the network. UDP is the default; a person may choose SSH only for a computer, and SSH is the fallback when UDP does not arrive, on the streamer's own channel, never the relay's. Topology says which carrier each link uses and which encoder a video stream uses. Video is encoded once on the robot (H.264 on a hardware encoder where the board has one, else software H.264 (x264), else VP8) and decoded in the app. The robot keeps the full-rate recording of a recorded run, and Solus pulls it afterwards as a ranged, resumable, digest-checked read over that SSH channel, then fills the run's gaps. The listener runs only in the local API. The robot-side footprint is ADR-034's (as amended for P10). (Amended 2026-11-22, SOLUSDEV-330 P10, decision 41.)
+
+   **Clarified 2026-11-23 (SOLUSDEV-330 P10, decision 41 — approved in-chat per ADR-032 tier 2):**
+   A serial device behind a robot computer that Live Bench listens to is read by its driver on the
+   laptop through onboarding's relay agent, as `hardware.inspect_device` reads one, so its numbers
+   travel inside that computer's SSH connection to the relay, not over UDP or the streamer's
+   channel. The port is opened listen-only: Live Bench writes nothing to it on its own. On a
+   servo bus, which answers only when asked, the driver sends its own read requests (read and
+   ping instructions), and while a routine of ADR-043 (as clarified 2026-11-23) runs on that
+   bus, that routine's goal and hold writes to its own motors; any other frame is refused on the
+   laptop before it leaves. Every other write reaches such a bus only through ADR-043's tools.
+   Topology shows such a device under its computer with the carrier SSH. Numbers and media the
+   streamer reads still follow item 5.
+
+6. **The twin is drawn from the synced copy;** Live Bench makes no connector call. Sync is a per-node control in the Workspace; a node syncs as its unit (one CAD document, or the whole source where the connector has no smaller unit). A change notice marks the unit. A source whose connector counts calls then waits unless that unit's policy says sync; a source with no call cost syncs that unit on its own unless its policy says wait or do nothing (refines ADR-038 §2). Call cost is counted inside the connector, per account connection. Only the owner of the account connection may spend it: every sync a person starts on a metered source (Sync now, a node sync, adding or removing a document, a scene CAD bind or import, SOL's import, a sync card), a review, and an automatic policy. A metered source with no account connection (a legacy per-source grant) is spent by no one until it is reconnected from an account. The one exception is the reconcile that follows an approved CAD write, which syncs through the same connection the write used. (Amended 2026-11-22, SOLUSDEV-330 P8, decision 39.)
+7. **No simulator screen.** A Simulation node panel lists simulators, scenes and tests and runs one on Live Bench (amends the 2026-11-10 ADR-014 note). A test is a saved routine whose pass rule reads findings; it is not an experiment-tracking product.
+8. **The bench screen.** What is on the bench is a window model kept per person and project on that person's machine; a window's kind is derived from its part's channels (display first, then the quantity name) and is never stored as a category. Findings have no pane: a chip, and a display tag (F1, F2) in time order. SOL beside the bench is the shell's sidebar on a `bench` surface that always asks before acting, and it speaks first only through the bench notice (one metered turn per event, six per session and person by default). The widget canvas is hosted in the Workspace.
+
+**Rejected:** frames inside telemetry packets; a second rule detector for streams; syncing a metered source on every change notice; a simulator screen; a card for every listening session.
+
+**Amended 2026-11-22 (SOLUSDEV-330 P9, decision 40):** a test lives in the project's `.solus`, section `tests`. SOL saves one only through its card (`bench.save_test`), whose approval replays the stored arguments. A member may rename, edit or delete a test through the `.solus` routes with no card, as any `.solus` entry. A test names parts by id only.

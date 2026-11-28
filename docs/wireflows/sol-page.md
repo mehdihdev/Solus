@@ -45,8 +45,9 @@ protocol unchanged.
   in a pill, a domain dot only when the connector maps to one of the four domains,
   and a chip that opens the surface it names (SOLUSDEV-321 P7): an `[entity:id]` chip
   focuses that node in the Workspace, a `[finding:id]` chip opens the Live Bench with that
-  finding opened and expanded in its Findings pane (the shell carries the id and the Bench takes
-  it on arrival, so it opens even with no robot connected), and a `[solus:section:id]` chip opens
+  finding opened and expanded in the bench's `Findings` dialog (the shell carries the id and the
+  Bench takes it on arrival, so it opens on an empty bench and when the finding's part is not on
+  the bench; live-bench.md §10), and a `[solus:section:id]` chip opens
   that `.solus` entry — its node in the Workspace, whose sidebar shows the entry (an entry the
   project's `.solus` no longer holds opens the Workspace and focuses nothing). Chips come only
   from the message's server-verified `citations`, never from prose; an `[entity:id]` is served
@@ -105,7 +106,7 @@ protocol unchanged.
   the page, the pill or the sidebar. SOL builds, routes and asks for confirmation as needed:
   every send goes in Build (`action_mode: "do"`), auto-routed (no `think_harder`, no
   pre-flight `POST …/classify` call from the composer) and without `force_confirmation` (the
-  Hardware screen's sidebar is the exception, below) — the
+  SOL sidebar on the Hardware screen and on Live Bench are the exceptions, below) — the
   server still cards destructive, remote, install, hardware and unclassified actions (ADR
   action-mode amendment, SOLUSDEV-261). The plan card's "Show me how instead" is the one
   Guide send, for that message only. Every send carries
@@ -160,11 +161,13 @@ protocol unchanged.
     JSON text. Live turns only — a reloaded tool turn is the persisted `tool → outcome` line.
 
 SOLUSDEV-262's **Confirm every change** composer switch is retired (SOLUSDEV-327): the chat
-surfaces never send `force_confirmation`, with one exception — the Hardware surface
-(SOLUSDEV-326). On the Hardware screen the page's card slot and the SOL sidebar send every turn
-with `force_confirmation: true`, so every gated call parks a card (`hardware-onboarding.md`,
-`sol-sidebar.md` §3); no control turns it on or off. The flag stays in the API for callers that
-need every change carded.
+surfaces never send `force_confirmation`, with two exceptions, the forcing surfaces. The
+Hardware surface (SOLUSDEV-326): on the Hardware screen the page's card slot and the SOL sidebar
+send every turn with `force_confirmation: true`, so every gated call parks a card
+(`hardware-onboarding.md`, `sol-sidebar.md` §3). The bench surface (SOLUSDEV-330 P2): on Live
+Bench the SOL sidebar (`useSolChat(projectId, 'bench')`) sends every turn the same way, and its
+cards stay in the thread (`live-bench.md`, `sol-sidebar.md` §3). No control turns it on or off.
+The flag stays in the API for callers that need every change carded.
 
 SOLUSDEV-261 approval-card polish preserves the CTR-03 flow: a clear review heading,
 always-visible action summary, responsive labeled Before/After values with exact
@@ -175,7 +178,8 @@ remain `guide`/`do` for compatibility.
 
 SOLUSDEV-261 restoration: reopening a chat reads its persisted active approval
 cards alongside history and shows their original identifiers and full previews
-in an "Awaiting your approval" transcript entry. This is current server state;
+in an "Awaiting your approval" transcript entry (headed "Waiting for your answer" when every
+restored row is an `ask_user` question). This is current server state;
 historical waiting prose is not approval status. Expired or decided actions are
 not restored as actionable cards. The local cache never supplies approvals.
 After a successful decision, the entry reports that decision and no longer says
@@ -282,7 +286,8 @@ JS timers in orb-adjacent files).
 ## Failure / edge paths
 
 - No project open: full-surface prompt to open one; composer not rendered.
-- History fetch fails: `SOL HISTORY UNAVAILABLE — OFFLINE`, composer stays.
+- History fetch fails: `SOL HISTORY UNAVAILABLE — OFFLINE`, composer stays; a new sign-in or
+  session (a new access token) retries the load.
 - Usage fetch fails / offline: "Usage unavailable offline."; no fabricated
   numbers anywhere on the page.
 - Signed out (dev bypass): panels degrade to their offline states.
@@ -406,7 +411,8 @@ text: <the new value>}` as a turn in that conversation, exactly as the Hardware 
 {question_id, choice, text?}` (0 is the primary; `text` only when the person changed the field)
   as a turn in that conversation and never calls the decide route, which knows no question. The
   question leaves the thread with the press — and, when it was the last row of a restored
-  "Awaiting your approval" item, that item goes with it. The answer shows as a quiet
+  "Awaiting your approval" (or, for questions only, "Waiting for your answer") item, that item
+  goes with it. The answer shows as a quiet
   right-aligned receipt line, never the person's bubble: `Answered: <label>`, then
   ` — <their text>` when they typed some ("Not now" stands in for a missing secondary). It is
   one rendering, live and after a reload: the turn is known by its stored `attrs.answer`
@@ -436,6 +442,13 @@ cards in its own slot, on the project's current chat with the Hardware surface
 answer, a decision's resume — goes as `action_mode: "do"` with `force_confirmation: true`. That
 override is one function (`surfaceSettings`); there is no second send path. On that screen the
 SOL sidebar uses the same surface (`sol-sidebar.md` §3). It is the same session this page shows.
+
+Live Bench is the second forcing surface (SOLUSDEV-330 P2): `useSolChat(projectId, 'bench')`,
+whose `surfaceSettings('bench', …)` forces the same pair and adds `surface: "bench"` to typed
+turns, answers and resumes. It has no slot, so its cards stay in the thread; there is no process
+strip. `MessageCreate.notice` has a second kind there: the bench notice
+(`sendBenchNotice(event, ref)`, `{kind: "bench", event, ref}`), sent beside the device notice's `sendNotice`, which is
+unchanged. Its thread lines are in `sol-sidebar.md` §3 ("On Live Bench").
 
 - **Cards stay in the page.** With `cardsInSlot` (the sidebar on Hardware) a row that carries a
   card is not drawn in the thread: the slot shows it. A row with no card (a command, a CAD edit)

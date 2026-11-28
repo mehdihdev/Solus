@@ -7,7 +7,7 @@ from typing import ClassVar
 
 import pytest
 from livebench.hardware.channel import Channel, Frame
-from livebench.hardware.driver import DriverRegistry, ProtocolDriver
+from livebench.hardware.driver import DriverRegistry, DriverStamps, ProtocolDriver
 from pydantic import BaseModel, ConfigDict, Field
 from solus_api.graph.packet import TelemetryPacket
 from solus_api.hardware.config import (
@@ -43,6 +43,8 @@ class _Driver:
     transports: ClassVar[frozenset[TransportKind]] = frozenset({TransportKind.USB_SERIAL})
     params_model: ClassVar[type[BaseModel]] = _Params
     display_name: ClassVar[str] = "Demo request-response bus"
+    requires_packages: ClassVar[tuple[str, ...]] = ()
+    stamps: ClassVar[DriverStamps] = "device"
 
     def open(self, channel: Channel, params: BaseModel, config: HardwareConfig) -> _Source:
         assert isinstance(params, _Params)
@@ -172,9 +174,122 @@ def test_plugins_declare_the_packages_their_driver_needs() -> None:
             return _Source("bare")
 
     registry = DriverRegistry()
-    registry.register(_Undeclared)
+    registry.register(_Undeclared)  # type: ignore[arg-type]  # deliberately undeclared
     registry.register(FeetechStsDriver)
     assert {row["driver_id"]: row["requires_packages"] for row in registry.catalog()} == {
         "bare": [],
         "feetech-sts": ["pyserial"],
     }
+
+
+def test_the_registered_drivers_declare_who_stamps_their_data() -> None:
+    """SOLUSDEV-330 P3 (decision 17): a driver states whose clock its packets carry: the host's
+    (it stamps on read), the device's, or per packet (a line with `ts_us` is the device's)."""
+    from livebench.hardware.registries import default_registries
+
+    drivers = default_registries().drivers
+    ids = [row["driver_id"] for row in drivers.catalog()]
+    assert {driver_id: drivers.stamps(driver_id) for driver_id in ids} == {
+        "raw-lines": "host",
+        "feetech-sts": "host",
+        "dynamixel-2": "host",
+        "odrive-can": "host",
+        "mavlink": "host",
+        "lb06": "per_packet",
+        "json-lines": "per_packet",
+    }
+
+
+def test_an_undeclared_or_unknown_stamps_value_reads_unknown() -> None:
+    class _Bare:
+        driver_id: ClassVar[str] = "bare-bus"
+        display_name: ClassVar[str] = "Bare"
+        transports: ClassVar[frozenset[TransportKind]] = frozenset({TransportKind.USB_SERIAL})
+        params_model: ClassVar[type[BaseModel]] = _Params
+
+        def open(self, channel: Channel, params: BaseModel, config: HardwareConfig) -> _Source:
+            return _Source("bare")
+
+    class _Sometimes(_Bare):
+        driver_id: ClassVar[str] = "sometimes-bus"
+        stamps: ClassVar[str] = "sometimes"
+
+    registry = DriverRegistry()
+    registry.register(_Bare)  # type: ignore[arg-type]  # deliberately undeclared
+    registry.register(_Sometimes)  # type: ignore[arg-type]  # deliberately off the Literal
+    registry.register(_Driver)
+    assert registry.stamps("bare-bus") == "unknown"
+    assert registry.stamps("sometimes-bus") == "unknown"
+    assert registry.stamps("demo-bus") == "device"
+    with pytest.raises(KeyError):
+        registry.stamps("nope")
+    assert [sorted(row) for row in registry.catalog()] == [
+        ["display_name", "driver_id", "params_schema", "requires_packages", "transports"]
+    ] * 3
+
+
+class _FramesDriver(_Driver):
+    """A driver that declares both frame checks of SOLUSDEV-330 P12."""
+
+    driver_id: ClassVar[str] = "frames-bus"
+
+    @staticmethod
+    def listen_frames(frame: bytes) -> bool:
+        return frame == b"\x01"
+
+    @staticmethod
+    def motion_frames(frame: bytes, motor_ids: frozenset[int]) -> bool:
+        return frame[:1] == b"\x03" and 7 in motor_ids
+
+
+def test_a_driver_that_declares_no_frame_check_answers_none_for_both() -> None:
+    """SOLUSDEV-330 P12 (the driver seam; approved 2026-11-23): the two frame checks are optional
+    plugin metadata read with `getattr`; an undeclared driver may send nothing behind a robot
+    computer, so its checks read None."""
+    registry = DriverRegistry()
+    registry.register(_Driver)
+    assert registry.listen_frames("demo-bus") is None
+    assert registry.motion_frames("demo-bus") is None
+    # not members of the protocol: a member would be required of every plugin by the type checker
+    assert not hasattr(ProtocolDriver, "listen_frames")
+    assert not hasattr(ProtocolDriver, "motion_frames")
+
+
+def test_a_declared_frame_check_is_answered_as_the_driver_declared_it() -> None:
+    registry = DriverRegistry()
+    registry.register(_FramesDriver)
+    listen = registry.listen_frames("frames-bus")
+    motion = registry.motion_frames("frames-bus")
+    assert listen is not None and motion is not None
+    assert (listen(b"\x01"), listen(b"\x02")) == (True, False)
+    assert motion(b"\x03\x00", frozenset({7})) is True
+    assert motion(b"\x03\x00", frozenset({8})) is False
+    assert motion(b"\x02\x00", frozenset({7})) is False
+
+
+def test_a_frame_check_that_is_not_callable_reads_none() -> None:
+    class _Wrong(_Driver):
+        driver_id: ClassVar[str] = "wrong-bus"
+        listen_frames: ClassVar[object] = "every frame"
+        motion_frames: ClassVar[object] = 1
+
+    registry = DriverRegistry()
+    registry.register(_Wrong)  # deliberately not callables
+    assert registry.listen_frames("wrong-bus") is None
+    assert registry.motion_frames("wrong-bus") is None
+
+
+def test_the_frame_checks_of_an_unknown_driver_raise_as_every_getter_does() -> None:
+    registry = DriverRegistry()
+    with pytest.raises(KeyError):
+        registry.listen_frames("nope")
+    with pytest.raises(KeyError):
+        registry.motion_frames("nope")
+
+
+def test_the_frame_checks_add_nothing_to_the_catalog() -> None:
+    registry = DriverRegistry()
+    registry.register(_FramesDriver)
+    assert [sorted(row) for row in registry.catalog()] == [
+        ["display_name", "driver_id", "params_schema", "requires_packages", "transports"]
+    ]

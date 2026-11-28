@@ -20,6 +20,7 @@ import logging
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -58,13 +59,31 @@ DEFAULT_UNRESOLVED_SAMPLES_CAP = 256
 
 
 class IngestResult(BaseModel):
-    """Outcome of ingesting one packet. `entity_id` is None when the device didn't resolve."""
+    """Outcome of ingesting one packet. `entity_id` is None when the device didn't resolve;
+    `packet` is the packet as stored (on its session's time axis, SOLUSDEV-330 P3)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     entity_id: UUID | None
     accepted: int  # number of signal values buffered
     signals: list[str]
+    packet: TelemetryPacket
+    refused: bool = False  # resolved to a part `refuse`/`only` keep it off: nothing of it is kept
+
+
+@dataclass(frozen=True, slots=True)
+class IngestedPacket:
+    """What the capture sink is handed for one ingested packet, after its device resolved
+    (SOLUSDEV-330 P3). `packet` is on the session's time axis (as sent when it was not placed);
+    `producer_at` is the producer's own timestamp when the packet was placed, else None;
+    `source` is a sim session's provider tag, else None."""
+
+    project_id: UUID
+    session_id: UUID | None
+    packet: TelemetryPacket
+    producer_at: datetime | None
+    entity_id: UUID | None
+    source: str | None
 
 
 def _signal_stats(samples: list[RecentSample]) -> dict[str, float]:
@@ -95,7 +114,7 @@ class TelemetryPlumbing:
     ) -> None:
         if summary_buckets <= 0:
             raise ValueError("summary_buckets must be positive")
-        self.capture_sink: Callable[[UUID, UUID | None, TelemetryPacket], None] | None = None
+        self.capture_sink: Callable[[IngestedPacket], None] | None = None
         self._observed_entities: dict[tuple[UUID, str], UUID | None] = {}
         self._next_observed_sweep = 0.0
         self._clock = clock
@@ -131,9 +150,12 @@ class TelemetryPlumbing:
             if self._observed_entities.get((project_id, device)) not in exclude
         )
 
-    async def resolve(self, project_id: UUID, device_id: str) -> UUID | None:
-        """The entity a real session's packets from `device_id` land on (never per viewer)."""
-        return await self._resolver.resolve(project_id, device_id)
+    async def resolve(
+        self, project_id: UUID, device_id: str, *, source: str | None = None
+    ) -> UUID | None:
+        """The entity a session's packets from `device_id` land on (never per viewer); `source`
+        as `ingest`'s."""
+        return await self._resolver.resolve(project_id, device_id, source=source)
 
     def _observe_device(self, project_id: UUID, device_id: str) -> None:
         now = self._clock()
@@ -155,23 +177,62 @@ class TelemetryPlumbing:
         *,
         session_id: UUID | None = None,
         source: str | None = None,
+        offset: timedelta | None = None,
+        refuse: frozenset[UUID] = frozenset(),
+        only: frozenset[UUID] | None = None,
     ) -> IngestResult:
         """`source` is the session's provider tag (server-side, never a packet's claim): under it
-        the resolver also reads a part's `sim_aliases`; None resolves by `external_ref` alone."""
-        if self.capture_sink is not None:
-            try:
-                self.capture_sink(project_id, session_id, packet)
-            except Exception as exc:
-                logger.warning(
-                    "run capture sink failed: project=%s error=%s", project_id, type(exc).__name__
-                )
+        the resolver also reads a part's `sim_aliases`; None resolves by `external_ref` alone.
+        `offset` places the packet on its session's time axis (placed time − `timestamp`,
+        SOLUSDEV-330 P3); None stores it as sent. Resolve first, then the capture sink, then the
+        buffers: a resolve that raises records nothing, a buffer that raises after the sink ran
+        leaves it recorded. A device resolving into `refuse`, or (when `only` is not None) to a part
+        not in `only`, is answered as unresolved and nothing of it is kept; `only=None` limits
+        nothing."""
         entity_id = await self._resolver.resolve(project_id, packet.device_id, source=source)
-        self._observe_device(project_id, packet.device_id)
-        if packet.device_id in self._observed_devices.get(project_id, {}):
-            self._observed_entities[(project_id, packet.device_id)] = entity_id
+        placed = (
+            packet
+            if offset is None
+            else packet.model_copy(update={"timestamp": packet.timestamp + offset})
+        )
+        producer_at = packet.timestamp if offset is not None else None
+        if entity_id is not None and (
+            entity_id in refuse or (only is not None and entity_id not in only)
+        ):
+            return IngestResult(entity_id=None, accepted=0, signals=[], packet=placed, refused=True)
+        self._hand_to_capture(
+            IngestedPacket(project_id, session_id, placed, producer_at, entity_id, source)
+        )
+        self._observe_device(project_id, placed.device_id)
+        if placed.device_id in self._observed_devices.get(project_id, {}):
+            self._observed_entities[(project_id, placed.device_id)] = entity_id
         if entity_id is None:
-            self._buffer_unresolved(project_id, packet)
-            return IngestResult(entity_id=None, accepted=0, signals=[])
+            self._buffer_unresolved(project_id, placed)
+            return IngestResult(entity_id=None, accepted=0, signals=[], packet=placed)
+        await self._buffer_resolved(project_id, entity_id, placed)
+        return IngestResult(
+            entity_id=entity_id,
+            accepted=len(placed.values),
+            signals=sorted(placed.values),
+            packet=placed,
+        )
+
+    def _hand_to_capture(self, item: IngestedPacket) -> None:
+        """The capture sink, never raised out of: a broken capture never stops an ingest."""
+        if self.capture_sink is None:
+            return
+        try:
+            self.capture_sink(item)
+        except Exception as exc:
+            logger.warning(
+                "run capture sink failed: project=%s error=%s",
+                item.project_id,
+                type(exc).__name__,
+            )
+
+    async def _buffer_resolved(
+        self, project_id: UUID, entity_id: UUID, packet: TelemetryPacket
+    ) -> None:
         # A device that just resolved (RBT-05 confirmed it) drops its unresolved
         # ring: the entity feed is the home now — stale pre-link samples must not
         # keep serving from the device view.
@@ -187,9 +248,6 @@ class TelemetryPlumbing:
                 value,
                 unit=packet.units.get(signal),
             )
-        return IngestResult(
-            entity_id=entity_id, accepted=len(packet.values), signals=sorted(packet.values)
-        )
 
     def _buffer_unresolved(self, project_id: UUID, packet: TelemetryPacket) -> None:
         devices = self._device_rings.setdefault(project_id, {})

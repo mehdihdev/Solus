@@ -14,6 +14,10 @@ export interface SidebarCopy {
 
 export const MAX_TAG_NAME = 32
 
+/** The line over a conversation's restored open rows: questions only, or anything else. */
+export const RESTORED_QUESTIONS_HEADING = 'Waiting for your answer'
+export const RESTORED_APPROVALS_HEADING = 'Awaiting your approval'
+
 interface ScreenCopy {
   label: string
   greeting: string
@@ -23,11 +27,16 @@ interface ScreenCopy {
 
 const GENERIC_GREETING = 'Ask SOL about this project.'
 const GENERIC_PLACEHOLDER = 'Ask SOL anything'
+/** State 1 of the bench (live-bench.md §12): the one fixed line of SOL's column there. */
+const EMPTY_BENCH_GREETING =
+  'Nothing is on the bench yet. Press the plus to add hardware you have onboarded, ' +
+  'a CAD node, a Simulation scene or a recording.'
 
 const LABELS: Readonly<Record<string, string>> = {
   home: 'HOME',
   workspace: 'WORKSPACE',
-  bench: 'LIVE BENCH',
+  // The bench's tag says what SOL is given there: the bench block (SOLUSDEV-330).
+  bench: 'LIVE BENCH · sees the bench',
   hardware: 'HARDWARE',
   store: 'STORE',
   billing: 'BILLING',
@@ -43,9 +52,9 @@ const SCREENS: Readonly<Record<string, Omit<ScreenCopy, 'label'>>> = {
     placeholder: 'Ask about the workspace'
   },
   bench: {
-    greeting: "I'm watching the bench with you. Ask about a signal or what to test.",
+    greeting: 'Ask SOL about anything on the bench.',
     suggestions: ['What should I test first?', 'What can I put on the bench?'],
-    placeholder: 'Ask about the bench'
+    placeholder: 'Ask SOL about anything on the bench'
   },
   hardware: {
     greeting:
@@ -83,12 +92,24 @@ function tagName(name: string | null): string | null {
   return points.length > MAX_TAG_NAME ? `${points.slice(0, MAX_TAG_NAME - 1).join('')}…` : flat
 }
 
-export function sidebarCopy(screen: string, focusedName: string | null): SidebarCopy {
+/** What the sidebar is told about the Live Bench it sits beside. */
+export interface BenchSidebarState {
+  /** Nothing is on the bench (no item in the window model). */
+  empty: boolean
+}
+
+/** `bench` matters on the Live Bench only: an empty bench is greeted with how to start. */
+export function sidebarCopy(
+  screen: string,
+  focusedName: string | null,
+  bench?: BenchSidebarState
+): SidebarCopy {
   const copy = screenCopy(screen)
   const name = screen === 'workspace' ? tagName(focusedName) : null
+  const emptyBench = screen === 'bench' && bench?.empty === true
   return {
     tag: name ? `${copy.label} · ${name}` : copy.label,
-    greeting: copy.greeting,
+    greeting: emptyBench ? EMPTY_BENCH_GREETING : copy.greeting,
     suggestions: copy.suggestions,
     placeholder: copy.placeholder
   }

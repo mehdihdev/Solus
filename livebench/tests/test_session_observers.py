@@ -51,6 +51,27 @@ def test_duplicate_reordered_packets_do_not_change_baseline() -> None:
     assert fresh.add(packet(10, 999)) == []
 
 
+def test_forget_starts_a_devices_signals_again_and_leaves_the_others() -> None:
+    """SOLUSDEV-330 P3: a device whose producer restarted (its seq back to 0) is forgotten, so
+    its next packet is observed, not dropped as out of order, and its CUSUM learns again. The
+    new baseline (5) differs from the old one (1), so a kept state cannot pass."""
+    observer = SessionObservers()
+    for n in range(50):
+        observer.add(packet(n, seq=n))
+        observer.add(packet(n, device="other", seq=n))
+    assert observer.add(packet(50, 5, seq=3)) == []  # dropped: behind seq 49
+    observer.forget("d")
+    observer.forget("never-seen")  # a no-op
+    for n in range(50):  # a fresh warm-up on 5
+        assert observer.add(packet(60 + n, 5, seq=n)) == []
+    assert observer.add(packet(110, 5, seq=50)) == []  # 5 is the new baseline: no change
+    (event,) = observer.add(packet(111, 1, seq=51))  # observed again: a change point
+    assert (event["kind"], event["detail"]["baseline_mean"]) == ("change_point", 5)
+    assert observer.add(packet(112, 999, seq=3)) == []  # behind seq 51 again: dropped
+    other = observer.add(packet(50, 5, device="other", seq=50))
+    assert len(other) == 1 and other[0]["device_id"] == "other"  # its baseline was kept
+
+
 def test_memory_is_bounded_and_numeric_extremes_do_not_break_ingest() -> None:
     observer = SessionObservers(max_signals=1)
     baseline(observer)

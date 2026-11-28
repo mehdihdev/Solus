@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Final
 
 from livebench.hardware.bus_ops import BusRefused, BusUncertain
 from livebench.hardware.motion import JointPrepareWire, PrepareWire
 from livebench.plugins.feetech.feetech_codec import FeetechBus
+from livebench.recognition.active import MAX_SPEED_FRACTION_PER_S, TICK_S
 
 if TYPE_CHECKING:
     from livebench.plugins.feetech.feetech_driver import _FeetechJoint
@@ -30,6 +32,7 @@ ACCELERATION_FLOOR: Final = 1  # 0 means unlimited on STS: never written
 ACCELERATION_MAX: Final = 254
 SPEED_FLOOR: Final = 1  # 0 means unlimited on STS: never written
 SPEED_MAX: Final = 0xFFFF
+SWEEP_FRESH_S: Final = 0.5  # the hold falls back to a sweep only this young
 
 _PREPARED: Final = ("Goal_Position", "Torque_Limit", "Acceleration", "Goal_Speed", "Torque_Enable")
 _CLOSED: Final = "Live Bench no longer holds that adapter."
@@ -77,6 +80,13 @@ class FeetechMotionOps:
             if not low <= ticks <= high:
                 raise BusRefused("precondition", "That position is outside the joint's range.")
 
+    def _fits(self, sid: int, ticks: int | None, again: bool = False) -> bool:
+        low, high = sorted(j.span or (0, j.resolution)) if (j := self._joints.get(sid)) else (0, 0)
+        now = self._bus.read_register(sid, "Present_Position") if again else ticks  # 2nd read
+        if ticks is None or now is None or (j and j.span and not low <= ticks <= high):
+            return False  # unread, or outside the FULL stored span (no span: anywhere)
+        return abs(now - ticks) <= (high - low) * MAX_SPEED_FRACTION_PER_S * TICK_S  # one step
+
     # -- unit <-> tick --------------------------------------------------------------------
 
     def to_ticks(self, servo_id: int, value: float) -> int:
@@ -107,7 +117,10 @@ class FeetechMotionOps:
         limit = round(torque_limit_fraction * TORQUE_LIMIT_FULL)
         with self._lock:
             self._live()
-            return {"joints": [self._prepare_one(i, limit, acceleration, speed) for i in ids]}
+            joints: list[JointPrepareWire] = []  # stops at the first unverified joint
+            while len(joints) < len(ids) and all(j["verified"] for j in joints[-1:]):
+                joints.append(self._prepare_one(ids[len(joints)], limit, acceleration, speed))
+            return {"joints": joints}
 
     def _prepare_one(self, servo_id: int, limit: int, accel: int, speed: int) -> JointPrepareWire:
         present = self._bus.read_register(servo_id, "Present_Position")
@@ -115,6 +128,7 @@ class FeetechMotionOps:
             raise BusRefused("precondition", "A motor did not answer; nothing was changed.")
         before = {name: self._bus.read_register(servo_id, name) for name in _PREPARED}
         changed: list[str] = []
+        live = before["Torque_Enable"] != 0  # on, or unread: a goal would move the arm at once
         for name, value in (
             ("Goal_Position", present),
             ("Torque_Limit", limit),
@@ -122,9 +136,12 @@ class FeetechMotionOps:
             ("Goal_Speed", speed),
             ("Torque_Enable", 1),
         ):
+            again = name == "Torque_Enable" or (live and name == "Goal_Position")
+            if not self._fits(servo_id, present, again=again):
+                break  # outside the span: nothing written; moved since: no goal (live) or torque
             self._set(servo_id, name, value, changed)
         after = {name: self._bus.read_register(servo_id, name) for name in _PREPARED}
-        return {"id": servo_id, "before": before, "after": after, "verified": True}
+        return {"id": servo_id, "before": before, "after": after, "verified": len(changed) == 5}
 
     def goal(self, servo_id: int, ticks: int) -> bool:
         with self._lock:
@@ -142,14 +159,16 @@ class FeetechMotionOps:
         """Goal := Present read NOW (the latest sweep only if that read fails); torque stays on."""
         with self._lock:
             self._live()
-            _, sweep = self._last_sweep()
+            stamp, sweep = self._last_sweep()
             self.hold_used_sweep = False
             held: dict[int, bool] = {}
             for servo_id in ids:
                 ticks = self._bus.read_register(servo_id, "Present_Position")
-                if ticks is None:
-                    self.hold_used_sweep = True
-                    ticks = sweep.get(servo_id)
+                if ticks is None:  # the sweep's age is judged now, after the failed read
+                    young = time.monotonic() - stamp <= SWEEP_FRESH_S
+                    ticks = sweep.get(servo_id) if young else None
+                    self.hold_used_sweep |= self._fits(servo_id, ticks)
+                ticks = ticks if self._fits(servo_id, ticks) else None  # the span rule
                 if ticks is None:
                     held[servo_id] = False
                     continue

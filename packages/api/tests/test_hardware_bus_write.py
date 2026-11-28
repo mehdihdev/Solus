@@ -250,7 +250,7 @@ async def test_an_adapter_not_on_this_computer_is_refused(
     _inspected_by(hc_room)
     wl.refs = []
     words = await _bw_refusal(_bw_card(engine, hc_room, wl))
-    assert "Plug the adapter into this computer" in words
+    assert "That adapter is not connected to this computer or to a robot computer" in words
 
 
 async def test_an_uninspected_device_asks_for_an_inspection(
@@ -276,7 +276,10 @@ async def test_an_approved_id_write_checks_the_responder_writes_and_closes(
     assert wl.opens[0][3] == {"project_id": hc_room.project.id, "user_id": hc_room.owner.id}
     events = (await hc_room.db.scalars(select(DataEvent))).all()
     assert [(e.event_type, e.payload) for e in events] == [
-        ("hardware.bus_written", {"field": "id", "verified": True, "skipped": False})
+        (
+            "hardware.bus_written",
+            {"field": "id", "verified": True, "skipped": False, "routed": False},
+        )
     ]
 
 

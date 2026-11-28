@@ -169,12 +169,16 @@ def open_robot_connection(
     for name, role in drivers.channel_roles(config).items():
         channel_roles.setdefault(route_key(routes, name, identity.device_ref), {})[name] = role
     display = display_facts(config, routes, identity.device_ref)
+    # Who stamps the device's data (SOLUSDEV-330 P3); an undeclared driver adds nothing, which
+    # the session reads exactly as it would an `unknown` entry.
+    stamps = drivers.stamps(protocol.driver_id)
     return RobotConnection(
         _observed(source, observers, on_event),
         project_id=project_id,
         device_facts={
             "device_ref": identity.device_ref,
             "driver_id": protocol.driver_id,
+            **({"stamps": {identity.device_ref: stamps}} if stamps != "unknown" else {}),
             **({"channel_roles": channel_roles} if channel_roles else {}),
             **({"channel_display": display} if display else {}),
         },

@@ -1,0 +1,101 @@
+{
+  "summary": {
+    "id": "00000000-0000-4000-8000-000000000023",
+    "robot_id": "00000000-0000-4000-8000-000000000010",
+    "subject": {
+      "kind": "robot",
+      "root_id": "00000000-0000-4000-8000-000000000010",
+      "part_ids": [
+        "00000000-0000-4000-8000-000000000011"
+      ],
+      "source": "recording"
+    },
+    "session_ids": [],
+    "session_id": null,
+    "name": "Imported sweep",
+    "origin": "recorded",
+    "status": "completed",
+    "started_at": "2026-11-04T09:00:00Z",
+    "ended_at": "2026-11-04T09:00:30Z",
+    "packet_count": 2,
+    "drop_count": 0,
+    "recorded_count": null,
+    "artifact_id": "00000000-0000-4000-8000-000000000043",
+    "baseline": false,
+    "pinned": false,
+    "recording_mode": null
+  },
+  "manifest": {
+    "schema_version": 1,
+    "robot_id": "00000000-0000-4000-8000-000000000010",
+    "subject": {
+      "kind": "robot",
+      "root_id": "00000000-0000-4000-8000-000000000010",
+      "part_ids": [
+        "00000000-0000-4000-8000-000000000011"
+      ],
+      "source": "recording"
+    },
+    "started_at": "2026-11-04T09:00:00Z",
+    "packets": [
+      {
+        "device_id": "arm/elbow",
+        "timestamp": "2026-11-04T09:00:00Z",
+        "values": {
+          "elbow.position": 10.0,
+          "elbow.temperature": 31.5
+        },
+        "schema_version": 1,
+        "seq": 0,
+        "units": {
+          "elbow.position": "deg",
+          "elbow.temperature": "degC"
+        }
+      },
+      {
+        "device_id": "arm/elbow",
+        "timestamp": "2026-11-04T09:00:00.100000Z",
+        "values": {
+          "elbow.position": 11.0,
+          "elbow.temperature": 31.5
+        },
+        "schema_version": 1,
+        "seq": 1,
+        "units": {
+          "elbow.position": "deg",
+          "elbow.temperature": "degC"
+        }
+      }
+    ],
+    "sensors": [],
+    "parts": [
+      {
+        "entity_id": "00000000-0000-4000-8000-000000000011",
+        "name": "elbow",
+        "device_id": "arm/elbow",
+        "current_signal": null,
+        "position_signal": "elbow.position",
+        "command_signal": null,
+        "stall_current_a": null,
+        "position_min": null,
+        "position_max": null,
+        "position_unit": "deg",
+        "code_site": null,
+        "cad_revision": null
+      }
+    ],
+    "snapshots": [],
+    "findings": [],
+    "sim": null,
+    "clocks": [],
+    "devices": [],
+    "overview_bucket_ms": 0,
+    "overview": [],
+    "sample_cell_ms": 0,
+    "segments": [],
+    "revisions": [],
+    "routine": null
+  },
+  "recording": null,
+  "write_up": null
+}

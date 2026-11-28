@@ -11,7 +11,8 @@ import { useSolSessionStore } from '../solSessionStore'
 import { useFocusStore } from '../../workspace/focusStore'
 import { emptySections } from '../../graph/useSolusConfig'
 import { fakeSolBridge, installSolBridge, uninstallSolBridge } from '../solWindow.fixtures'
-import type { ShellRoute } from '../../workspace/shellStore'
+import { useShellStore, type ShellRoute } from '../../workspace/shellStore'
+import { useBenchFindingFocusStore } from '../../bench/findings/benchFindingFocusStore'
 import { SolSidebarHost } from './SolSidebarHost'
 import { selectSidebarOpen, SIDEBAR_DEFAULT_WIDTH, useSolSidebarStore } from './solSidebarStore'
 import * as events from './sidebarEvents'
@@ -93,7 +94,7 @@ describe('SolSidebarHost — presence', () => {
     open()
     const { rerender } = host({ name: 'workspace' })
     rerender(<SolSidebarHost route={{ name: 'bench' }} navigate={navigate} />)
-    expect(within(panel()).getByText('LIVE BENCH')).toBeInTheDocument()
+    expect(within(panel()).getByText('LIVE BENCH · sees the bench')).toBeInTheDocument()
     expect(panel()).toHaveAttribute('data-phase', 'open')
   })
 
@@ -208,6 +209,41 @@ describe('SolSidebarHost — anchors', () => {
       content: 'Why two buses?',
       focus: expect.objectContaining({ entityId: id })
     })
+  })
+})
+
+// live-bench.md §10: a tag in SOL's finding chip does the bench's tag jump; its token opens the
+// finding. Off the bench there is no window to jump to, so the tag opens the finding too.
+describe('SolSidebarHost — a finding tag in a reply', () => {
+  async function tagIn(route: ShellRoute, placeholder: string): Promise<HTMLElement> {
+    useBenchFindingFocusStore.getState().resetScope()
+    useBenchFindingFocusStore.getState().setFindings([{ id: 'f1', at: 1 }])
+    useShellStore.getState().clearBenchFinding()
+    streamSolMessage.mockImplementation(async ({ onEvent }) => {
+      onEvent({ type: 'message', role: 'assistant', content: 'One.', citations: ['[finding:f1]'] })
+      onEvent({ type: 'done', conversationId: 'c1', turnId: 't1' })
+    })
+    open()
+    host(route)
+    const box = within(panel()).getByPlaceholderText(placeholder)
+    fireEvent.change(box, { target: { value: 'why?' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    const region = await within(panel()).findByTestId('citations-region')
+    return within(region).getByRole('button', { name: 'Finding F1' })
+  }
+
+  it('on the bench, the tag asks the bench to jump and does not reopen the findings list', async () => {
+    fireEvent.click(await tagIn({ name: 'bench' }, 'Ask SOL about anything on the bench'))
+    expect(useBenchFindingFocusStore.getState().jump).toEqual({ id: 'f1', seq: 1 })
+    expect(useShellStore.getState().benchFinding).toBeNull()
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('elsewhere, the tag opens the finding on the bench', async () => {
+    fireEvent.click(await tagIn({ name: 'workspace' }, 'Ask about the workspace'))
+    expect(useBenchFindingFocusStore.getState().jump).toBeNull()
+    expect(useShellStore.getState().benchFinding).toBe('f1')
+    expect(navigate).toHaveBeenCalledWith('bench')
   })
 })
 

@@ -36,6 +36,7 @@ from conftest import create_project, create_team, me
 from fastapi import FastAPI
 from fixtures import fake_arm
 from fixtures.fake_arm import DEVICE_REF, FakeArm, seed_fake_arm
+from fixtures.session_clocks import FrameArrivalClock, fixed_arrival_clock
 from httpx import AsyncClient
 from livebench.hardware import replay as replay_module
 from livebench.hardware.channel import Channel, Frame, Opener
@@ -66,7 +67,8 @@ GENERATOR: Final = FIXTURES / "make_fake_arm_stall.py"
 RECORDING: Final = "serial_fake_arm_stall.json"
 #: What the route tests put in a replay root of their own: a file the double runner never reads.
 CAPTURE: Final = "capture.json"
-#: The recording's event clock, and the wall clock the evaluator is given: long after it.
+#: The recording's event clock, and the wall clock the evaluator is given: long after it. The
+#: session places each packet at `WALL` plus its frame time (its arrival, `_PacedChannel`).
 EPOCH: Final = datetime(2026, 10, 25, tzinfo=UTC)
 WALL: Final = EPOCH + timedelta(days=2)
 #: One line of the recording carries every servo; routing splits it into one packet a part.
@@ -93,11 +95,13 @@ Maker = async_sessionmaker[AsyncSession]
 
 
 class _Gate:
-    """How many of the recording's frames the transport may hand over so far."""
+    """How many of the recording's frames the transport may hand over so far, and the session's
+    arrival clock (SOLUSDEV-330 P3): each frame arrives at `WALL` plus its recorded time."""
 
     def __init__(self) -> None:
         self.allowed = 0
         self.taken = 0
+        self.arrivals = FrameArrivalClock(WALL)
 
     def take(self) -> bool:
         if self.taken >= self.allowed:
@@ -108,16 +112,18 @@ class _Gate:
 
 class _PacedChannel:
     """The real replay channel behind a gate: only the frames a test has released, and a quiet
-    link's silence in between. Pacing, nothing else: every frame is the recording's own."""
+    link's silence in between. Pacing, nothing else: every frame is the recording's own; the
+    arrival clock moves to the recorded time of each frame it hands over."""
 
-    def __init__(self, inner: Channel, gate: _Gate) -> None:
+    def __init__(self, inner: Channel, gate: _Gate, times: list[float]) -> None:
         self.kind, self.identity = inner.kind, inner.identity
-        self._inner, self._gate = inner, gate
+        self._inner, self._gate, self._times = inner, gate, times
 
     def recv(self, max_bytes: int = 4096) -> Frame | None:
         if not self._gate.take():
             time.sleep(0.002)
             return None
+        self._gate.arrivals.move_to(self._times[self._gate.taken - 1])
         return self._inner.recv(max_bytes)
 
     def send(self, frame: Frame) -> None:
@@ -135,8 +141,8 @@ def _gate_the_transport(monkeypatch: pytest.MonkeyPatch, gate: _Gate) -> None:
     real = replay_module.replay_opener
 
     def gated(recording: Recording, *, realtime: bool = False) -> Opener:
-        opener = real(recording, realtime=realtime)
-        return lambda binding, params: _PacedChannel(opener(binding, params), gate)
+        opener, times = real(recording, realtime=realtime), [f.at_s for f in recording.frames]
+        return lambda binding, params: _PacedChannel(opener(binding, params), gate, times)
 
     monkeypatch.setattr(replay_module, "replay_opener", gated)
 
@@ -160,6 +166,7 @@ class _Stopwatch:
     def __init__(self, rule: SignalRule) -> None:
         self._rule = rule
         self.rule_id, self.matrix_cell, self.needs = rule.rule_id, rule.matrix_cell, rule.needs
+        self.judges = rule.judges
         self.spent = 0.0
 
     def severity(self, evidence: Mapping[str, Any]) -> Severity:
@@ -311,10 +318,12 @@ async def replay(
     buffer = InMemoryTelemetryBuffer()  # the server's own: 512 samples a channel
     plumbing = TelemetryPlumbing(buffer, CachingEntityResolver(DbEntityResolver(maker)))
     views: list[SessionView] = []
-    manager = SessionManager(plumbing, evaluator_factory=lambda view: _Parked(views))
+    gate = _Gate()
+    manager = SessionManager(
+        plumbing, evaluator_factory=lambda view: _Parked(views), clock=gate.arrivals.clock
+    )
     app.state.bench_sessions = manager
     app.state.settings.bench_replay_root = FIXTURES
-    gate = _Gate()
     _gate_the_transport(monkeypatch, gate)
 
     started = await client.post(
@@ -384,7 +393,7 @@ async def test_replayed_stall_raises_one_finding_within_2s_with_blame_and_causes
     assert evidence["bounds_source"] == "config"
     # the other rules on servo 3 fold into it, in precedence order: nothing else, nothing missing
     assert evidence["also"] == ["current_over_rating", "time_to_limit"]
-    onset = EPOCH + timedelta(seconds=5)
+    onset = WALL + timedelta(seconds=5)  # placed on the session's axis (SOLUSDEV-330 P3)
     assert datetime.fromisoformat(evidence["window_end"]) - onset <= timedelta(seconds=2)
     assert stall.attrs["subjects"] == [str(arm.parts[2]), str(arm.bus), str(arm.brain)]
     assert evidence["code_site"] == {
@@ -427,7 +436,7 @@ async def test_sixty_seconds_is_one_node_count_rising(replay: _Replay) -> None:
         assert len(rising) > 25  # to the end of the minute
     again = next(f for f in findings if kind[f.id] == ("tracking_error_stall", "servo 2"))
     assert datetime.fromisoformat(again.attrs["evidence"]["items"][0]["window_start"]) >= (
-        EPOCH + timedelta(seconds=40)
+        WALL + timedelta(seconds=40)
     )  # servo 2 stalls after the first five distinct are told: the subject of the final acceptance
     assert _told_late(replay, TOLD_BY) == {}  # each condition, by its deadline in the scenario
     milliseconds = replay.window_ms
@@ -461,7 +470,7 @@ async def test_five_distinct_findings_inside_40s(replay: _Replay) -> None:
         ("sensor_frozen", "servo 5"),
     ]
     ends = [datetime.fromisoformat(f.attrs["evidence"]["window_end"]) for f in findings]
-    assert max(ends) < EPOCH + timedelta(seconds=40)  # nothing was judged past what was released
+    assert max(ends) < WALL + timedelta(seconds=40)  # nothing was judged past what was released
     five = [key for key in TOLD_BY if key != ("tracking_error_stall", "servo 2")]
     # each of the five by its deadline in the scenario, a tick late at most (the shipped budget
     # can skip a rule for a window; the next tick starts with it)
@@ -639,6 +648,7 @@ async def test_a_realtime_replay_is_paced_by_its_recorded_times_and_goes_quiet_a
     maker: Maker = async_sessionmaker(engine, expire_on_commit=False)
     project, arm = await _arm_in_a_project(client, alice_headers, maker)
     app.state.settings.bench_replay_root = tmp_path
+    app.state.bench_sessions.clock = fixed_arrival_clock(EPOCH)  # the capture's own dates
     _capture_file(tmp_path, "short.json", binding=fake_arm.USB_SERIAL, frames=6)
     url = f"/api/v1/projects/{project}/bench/sessions"
     body = _replay_body(arm.robot, "short.json")

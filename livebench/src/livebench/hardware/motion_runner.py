@@ -39,6 +39,11 @@ PREPARE_ACCELERATION: Final = 20
 _SPEED_HEADROOM: Final = 1.5
 #: Reasons after which nothing is written: the port is not ours, or prepare did not verify.
 _NO_WRITE: Final = frozenset({"session_ended", "prepare_failed"})
+#: With `late_checks` (a routine behind a robot computer), a tick or a goal this late: slow_link.
+LATE_TICK_S: Final = 0.25
+STALL_S: Final = 0.5  # no hold after an ops call longer than this, whatever the reason
+NO_HOLD_NOTE: Final = "No hold was written: the link stalled."
+_R20: Final = "{} moved while Solus prepared it, so Solus wrote nothing more to it. Nothing moved."
 
 __all__ = ["GAP_S", "TICK_S", "Clock", "RoutineOutcome", "RoutineRunner"]
 
@@ -71,8 +76,11 @@ class RoutineOutcome:
 class RoutineRunner:
     """One routine on one open `MotionOps`. `start()` runs it on a thread; `run()` blocks."""
 
-    def __init__(self, ops: MotionOps, planned: PlannedRoutine, clock: Clock | None = None) -> None:
+    def __init__(self, ops: MotionOps, planned: PlannedRoutine, clock: Clock | None = None, *,
+                 late_checks: bool = False) -> None:  # fmt: skip
         self._ops, self._planned = ops, planned
+        self._late_checks, self._stalled = late_checks, False  # stalled: the last call > STALL_S
+        self._moved: int | None = None  # D3(i): the first joint prepare could not verify
         self._clock: Clock = clock or _MonotonicClock()
         self._lock = threading.Lock()
         self._stop_reason: str | None = None
@@ -142,13 +150,21 @@ class RoutineRunner:
         except Exception:
             logger.exception("routine loop failed")
             reason = "uncertain"
-        held, note = (
-            self._hold() if reason not in _NO_WRITE and not self._ops.closed else (None, None)
-        )
+        held, note = self._ending(reason)
         with self._lock:
             self._state, self._reason = "ended", reason
             elapsed = self._elapsed
         self.outcome = RoutineOutcome(reason, elapsed, self._torque_verified, held, note)
+
+    def _ending(self, reason: str) -> tuple[bool | None, str | None]:
+        """The hold, or none: after prepare (R20 names the joint that moved), on a closed
+        port, or when the last goal or prepare call took longer than STALL_S."""
+        if self._moved is not None:
+            named = {self._planned.servo_ids[j.part_id]: j.label for j in self._planned.plan.joints}
+            return None, _R20.format(named[self._moved])
+        if reason in _NO_WRITE or self._ops.closed:
+            return None, None
+        return (None, NO_HOLD_NOTE) if self._stalled else self._hold()
 
     # -- the loop ---------------------------------------------------------------------------
 
@@ -159,6 +175,7 @@ class RoutineRunner:
     def _prepare(self) -> bool:
         plan = self._planned
         ids = [self._planned.servo_ids[j.part_id] for j in plan.plan.joints]
+        began = self._clock.now()
         try:
             fastest = max(
                 abs(
@@ -172,9 +189,12 @@ class RoutineRunner:
                 ids, plan.plan.torque_limit_fraction, speed, PREPARE_ACCELERATION
             )
             verified = all(j["verified"] for j in result["joints"])
+            self._moved = next((j["id"] for j in result["joints"] if not j["verified"]), None)
         except Exception:
             logger.exception("routine prepare failed")
             return False
+        finally:
+            self._stalled = self._clock.now() - began > STALL_S
         self._torque_verified = verified
         return verified
 
@@ -192,7 +212,7 @@ class RoutineRunner:
             return None
         return {p: self._planned.to_unit(p, ticks[ids[p]]) for p in ids}
 
-    def _write_goals(self, t: float) -> str | None:
+    def _write_goals(self, t: float, tick_start: float) -> str | None:
         target = setpoints(self._planned.plan, t)
         for j in self._planned.plan.joints:
             if self._requested():
@@ -202,6 +222,7 @@ class RoutineRunner:
             cmd = prev + max(-step, min(step, target[j.part_id] - prev))
             ends = (j.lower, j.upper) if j.start is None else (j.lower, j.upper, j.start)
             cmd = min(max(cmd, min(ends)), max(ends))  # never outside the plan, lead-in included
+            began = self._clock.now()
             try:
                 landed = self._ops.goal(
                     self._planned.servo_ids[j.part_id], self._planned.to_ticks(j.part_id, cmd)
@@ -209,9 +230,13 @@ class RoutineRunner:
             except Exception:
                 logger.warning("routine goal write failed", exc_info=True)
                 return "uncertain"
+            finally:
+                self._stalled = self._clock.now() - began > STALL_S
             if not landed:
                 return "uncertain"
             self._last[j.part_id] = cmd
+            if self._late_checks and self._clock.now() - tick_start > LATE_TICK_S:
+                return "slow_link"
         return None
 
     def _off_track(self, seen: dict[str, float]) -> bool:
@@ -246,11 +271,28 @@ class RoutineRunner:
         self._off_since = None
         return None
 
+    def _swept(self) -> str | None:
+        """K10 (a): prepare held the bus, so wait for a sweep newer than its end (half a tick a
+        pass, a Stop seen each pass); none within GAP_S: stream_gap."""
+        ready = self._clock.now()
+        while (asked := self._requested()) is None:
+            try:
+                if self._ops.present()[0] >= ready:
+                    return None
+            except Exception:
+                logger.warning("routine present read failed", exc_info=True)
+            if self._clock.now() - ready > GAP_S:
+                return "stream_gap"
+            self._clock.sleep(TICK_S / 2)
+        return asked
+
     def _drive(self, began: float) -> str:
         plan = self._planned.plan
         if not self._prepare():
             return "prepare_failed"
-        t0 = self._clock.now()
+        if (reason := self._swept()) is not None:
+            return reason
+        t0 = self._clock.now()  # after the sweep: prepare eats none of the plan's timeline
         with self._lock:
             self._state = "moving"
         tick = 0
@@ -261,7 +303,9 @@ class RoutineRunner:
                 self._elapsed = min(max(t, 0.0), plan.duration_s)
             if (reason := self._guard(now, began, tick == 0)) is not None:
                 return reason
-            if (reason := self._write_goals(t)) is not None:
+            if self._late_checks and tick and now - (t0 + tick * TICK_S) > LATE_TICK_S:
+                return "slow_link"
+            if (reason := self._write_goals(t, now)) is not None:
                 return reason
             if t >= plan.duration_s:
                 return "done"  # the final setpoint was written once, just above

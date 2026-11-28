@@ -124,13 +124,13 @@ beforeEach(() => {
 })
 
 describe('.solus root', () => {
-  it('lists the seven sections with honest counts and no tagline', async () => {
+  it('lists the eight sections with honest counts and no tagline', async () => {
     link()
     render(<Harness entity={ROOT} />)
     expect(await screen.findByText('2')).toBeInTheDocument()
     for (const label of Object.values(SECTION_LABELS))
       expect(screen.getByText(label)).toBeInTheDocument()
-    expect(screen.getAllByText('EMPTY')).toHaveLength(6)
+    expect(screen.getAllByText('EMPTY')).toHaveLength(7)
     expect(screen.queryByText(/Project knowledge/)).toBeNull()
     expect(screen.queryByText(/Zoom into a section/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled()
@@ -269,7 +269,7 @@ describe('an entry', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Delete file…' }))
     expect(
       screen.getByText(
-        'Delete "FSAE Rules 2027.pdf" from .solus? Its graph node and stored bytes go with it.'
+        'Delete "FSAE Rules 2027.pdf" from .solus? Its graph node goes with it, and so do its stored bytes, unless the file belongs to a run or a presence plan.'
       )
     ).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Delete file' }))

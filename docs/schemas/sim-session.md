@@ -17,7 +17,7 @@ owned. Where ownership cannot be proven, the answer is a card. The table names n
 | `owner`              | varchar(32), CHECK `sim_session_owner`        | `sol` when Solus started it (`record_owned_start`), `user` when it attached (`record_attached`).    |
 | `started_by_call_id` | varchar(128), nullable                        | The dispatching tool call's id (`dynamic_gate.current_call_id`); null for an attach or a card path. |
 | `scene_ref`          | varchar(512), nullable                        | One vendor-free column: the world file/name or the stage path.                                      |
-| `scene_name`         | varchar(128), nullable                        | The name the running simulator addresses the scene by, fixed when the row is written (P5-T4).      |
+| `scene_name`         | varchar(128), nullable                        | The name the running simulator addresses the scene by, fixed when the row is written (P5-T4).       |
 | `started_at`         | timestamptz                                   |                                                                                                     |
 | `ended_at`           | timestamptz, nullable                         | Set by `end_session` (a `stop`, or a probe that reports the process gone). Null = live.             |
 | `created_by`         | uuid, FK `users` ON DELETE SET NULL, nullable | The person whose turn started or attached it.                                                       |
@@ -37,6 +37,15 @@ the request, never from names the companion's result carries (P5-T4 review). An 
 the world the person named; an owned start records the identifier-shaped world name the fork
 resolved from the user's file at that moment, else null — and a null refuses to file runs for
 that session rather than believe a later result.
+
+**`created_by` on the record (SOLUSDEV-330 P9).** `SimSessionRecord` answers the column as
+`created_by: UUID | None = None` (`of()` reads it from the row), so `record_owned_start`,
+`record_attached` and `running` answer the person whose turn started or attached the session; a
+row written with no person reads null. No migration: the column exists. Readers: `bench.run_test`
+runs a test only in the caller's own owned world (an `owner = sol` row whose `created_by` is the
+caller), and the Simulation node's read route answers whether a live owned world is the caller's
+([simulation.md](../api/simulation.md), "The Simulation node"). Who owns a session, and every
+other rule above, is unchanged.
 
 Migrations: `packages/api/migrations/versions/a32200000001_solusdev_322_sim_sessions.py`
 (`down_revision = a32100000001`); `a32200000003_solusdev_322_sim_session_scene_name.py` adds

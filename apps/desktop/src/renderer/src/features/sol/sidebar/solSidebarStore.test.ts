@@ -8,6 +8,7 @@ import {
   clampSidebarWidth,
   scaledSidebarWidth,
   selectSidebarOpen,
+  sidebarKey,
   useSolSidebarStore
 } from './solSidebarStore'
 
@@ -37,6 +38,13 @@ describe('solSidebarStore', () => {
     const state = useSolSidebarStore.getState()
     expect(selectSidebarOpen(state, 'sol')).toBe(false)
     expect(selectSidebarOpen(state, 'home')).toBe(true)
+  })
+
+  it('keys a screen by its name; the widgets view is part of the Workspace (SOLUSDEV-330)', () => {
+    expect(sidebarKey({ name: 'bench' })).toBe('bench')
+    expect(sidebarKey({ name: 'alert', alertId: 'a1' })).toBe('alert')
+    expect(sidebarKey({ name: 'ext-page', slug: 'bom' })).toBe('ext-page')
+    expect(sidebarKey({ name: 'widgets' })).toBe('workspace')
   })
 
   it('clamps the width between 320 and 480', () => {

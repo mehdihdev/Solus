@@ -176,7 +176,7 @@ function Entry({
           detail={
             entry.kind === 'config'
               ? `Delete this CODE record and its graph links? The environment remains on your computer.`
-              : `Delete "${entryTitle(entry)}" from .solus? Its graph node and ${file ? 'stored bytes' : 'links'} go with it.`
+              : `Delete "${entryTitle(entry)}" from .solus? ${file ? 'Its graph node goes with it, and so do its stored bytes, unless the file belongs to a run or a presence plan.' : 'Its graph node and links go with it.'}`
           }
           armed={armedDeleteId === entry.id}
           onArm={() => armDelete(entry)}

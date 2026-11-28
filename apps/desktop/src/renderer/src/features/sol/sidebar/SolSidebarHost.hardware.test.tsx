@@ -1,6 +1,9 @@
 // SOLUSDEV-326 — the SOL sidebar on the Hardware screen. It is the page's only SOL column: its
 // chat is the Hardware surface (every turn goes as Build with confirmation), cards stay in the
 // page's slot, there is no process strip, and it always docks.
+// SOLUSDEV-330 P2 — the Live Bench is the second forcing surface (sol-sidebar.md "On Live Bench"):
+// the same forced pair plus `surface: 'bench'`, no process strip, and no slot: cards stay in the
+// thread.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { Card } from '@solus/shared-types'
@@ -13,6 +16,7 @@ import { useSolSessionStore } from '../solSessionStore'
 import { useFocusStore } from '../../workspace/focusStore'
 import { emptySections } from '../../graph/useSolusConfig'
 import { uninstallSolBridge } from '../solWindow.fixtures'
+import { useBenchLayoutStore } from '../../bench/layout/benchLayoutStore'
 import { sidebarCopy } from './sidebarCopy'
 import { SolSidebarHost } from './SolSidebarHost'
 import { useSolSidebarStore } from './solSidebarStore'
@@ -46,7 +50,7 @@ vi.mock('./sidebarEvents', () => ({ reportSidebarToggled: vi.fn() }))
 const streamSolMessage = vi.mocked(solApi.streamSolMessage)
 const listSolConfirmations = vi.mocked(solApi.listSolConfirmations)
 
-type Screen = 'hardware' | 'workspace'
+type Screen = 'hardware' | 'workspace' | 'bench'
 
 const QUESTION: Card = {
   kind: 'offer',
@@ -93,6 +97,9 @@ beforeEach(() => {
   useSolSidebarStore.getState().reset()
   useSolSidebarStore.getState().setOpen(true)
   useFocusStore.getState().reset()
+  // An empty bench, in memory only (no email: nothing is read or written).
+  useBenchLayoutStore.setState({ scope: null })
+  useBenchLayoutStore.getState().open({ email: null, projectId: 'p1' })
   listSolConfirmations.mockResolvedValue([])
   streamSolMessage.mockResolvedValue(undefined as never)
   vi.mocked(solApi.createSolConversation).mockResolvedValue({ id: 'c1' } as solApi.SolConversation)
@@ -105,13 +112,15 @@ beforeEach(() => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 })
 })
 
-describe.each<[Screen, true | undefined]>([
-  ['hardware', true],
-  ['workspace', undefined]
-])('the sidebar’s turns on %s', (name, forced) => {
+describe.each<[Screen, true | undefined, 'bench' | undefined]>([
+  ['hardware', true, undefined],
+  ['bench', true, 'bench'],
+  ['workspace', undefined, undefined]
+])('the sidebar’s turns on %s', (name, forced, surface) => {
   const asTheSurfaceSends = (input: solApi.StreamSolMessageInput): void => {
     expect(input.actionMode).toBe('do')
     expect(input.forceConfirmation).toBe(forced)
+    expect(input.surface).toBe(surface)
   }
 
   it('a typed send', async () => {
@@ -131,6 +140,8 @@ describe.each<[Screen, true | undefined]>([
     asTheSurfaceSends(input)
   })
 
+  // The bench row needs the resume to say where it came from too: the chat store's
+  // `decideConfirmation` and `resumeTurn` (solChatStore.ts) have to carry the surface for it.
   it('a decision in the thread resumes SOL the same way', async () => {
     const sb = host(name, row('make', 'code.exec'))
     const card = await within(sb).findByLabelText('Action needs your approval')
@@ -149,6 +160,24 @@ describe('an answer', () => {
     expect(input.answer).toEqual({ question_id: 'q1', choice: 1 })
     expect(input.actionMode).toBe('do')
     expect(input.forceConfirmation).toBeUndefined()
+    expect(input.surface).toBeUndefined()
+  })
+
+  it('on the bench is the thread’s: the question shows there with its two buttons', async () => {
+    const sb = host('bench', row('q1', 'ask_user', QUESTION))
+    expect(await within(sb).findByText('What should the robot be called?')).toBeVisible()
+    expect(within(sb).getByRole('button', { name: 'Use this name' })).toBeVisible()
+    expect(within(sb).getByRole('button', { name: 'Skip' })).toBeVisible()
+  })
+
+  it('on the bench goes as Build with confirmation, from the bench', async () => {
+    const sb = host('bench', row('q1', 'ask_user', QUESTION))
+    fireEvent.click(await within(sb).findByRole('button', { name: 'Use this name' }))
+    const input = await sent()
+    expect(input.answer).toEqual({ question_id: 'q1', choice: 0 })
+    expect(input.actionMode).toBe('do')
+    expect(input.forceConfirmation).toBe(true)
+    expect(input.surface).toBe('bench')
   })
 
   it('on Hardware is the page’s: the question is in its slot, never in the sidebar', async () => {
@@ -171,7 +200,7 @@ describe('the sidebar on Hardware', () => {
     expect(within(host('hardware')).queryByTestId('process-strip')).toBeNull()
   })
 
-  it('keeps the process strip everywhere else', () => {
+  it('keeps the process strip on the screens that force nothing', () => {
     expect(within(host('workspace')).getByTestId('process-strip')).toBeInTheDocument()
   })
 
@@ -185,5 +214,35 @@ describe('the sidebar on Hardware', () => {
     act(() => void window.dispatchEvent(new Event('resize')))
     rerender(<SolSidebarHost route={{ name: 'hardware' }} navigate={vi.fn()} />)
     expect(panel()).toHaveAttribute('data-fit', 'dock')
+  })
+})
+
+describe('the sidebar on Live Bench', () => {
+  const PART = '3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b'
+
+  it('says what it sees, and how to start when the bench is empty', async () => {
+    const sb = host('bench')
+    expect(within(sb).getByText('LIVE BENCH · sees the bench')).toBeInTheDocument()
+    expect(
+      await within(sb).findByText(/^Nothing is on the bench yet\. Press the plus/)
+    ).toBeVisible()
+    expect(within(sb).getByPlaceholderText('Ask SOL about anything on the bench')).toBeVisible()
+  })
+
+  it('greets with the open question once something is on the bench', async () => {
+    act(() => void useBenchLayoutStore.getState().addItems([{ id: PART, kind: 'part' }], 'menu'))
+    const sb = host('bench')
+    expect(await within(sb).findByText('Ask SOL about anything on the bench.')).toBeVisible()
+    expect(within(sb).queryByText(/Nothing is on the bench yet/)).toBeNull()
+  })
+
+  it('shows no process strip — a wake would skip the forced confirmation', () => {
+    expect(within(host('bench')).queryByTestId('process-strip')).toBeNull()
+  })
+
+  it('keeps a card in the thread beside a row with none: there is no slot here', async () => {
+    const sb = host('bench', row('q1', 'ask_user', QUESTION), row('k2', 'onshape.set_variable'))
+    expect(await within(sb).findByLabelText('Action needs your approval')).toBeInTheDocument()
+    expect(within(sb).getByRole('button', { name: 'Skip' })).toBeVisible()
   })
 })

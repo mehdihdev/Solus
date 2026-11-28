@@ -23,6 +23,7 @@ DXL_STATUS_OVERHEAD: Final = 11
 DXL_READ_BUDGET: Final = 4096  # a bus answers in tens of bytes; anything more is noise
 _PING_CHUNK: Final = 256
 _ERROR_RESULT_MASK: Final = 0x7F  # bit 7 is the hardware-alert flag; the low bits are the result
+_DXL_MAX_SERVO_ID: Final = 252  # 253 is reserved, 254 broadcast
 
 
 class DxlPort(Protocol):
@@ -60,6 +61,17 @@ def dxl_frame(device_id: int, instruction: int, params: bytes = b"") -> bytes:
     body = DXL_HEADER + bytes([device_id, length & 0xFF, length >> 8, instruction]) + params
     crc = dxl_crc(body)
     return body + bytes([crc & 0xFF, crc >> 8])
+
+
+def is_dxl_listen_request(frame: bytes) -> bool:
+    """A listen-only session's frame: one PING or one READ to one servo (0..252), CRC valid."""
+    lengths = {DXL_INSTRUCTION_PING: 3, DXL_INSTRUCTION_READ: 7}  # instruction + params + crc
+    if len(frame) < 10 or frame[:4] != DXL_HEADER or frame[4] > _DXL_MAX_SERVO_ID:
+        return False
+    length = int.from_bytes(frame[5:7], "little")
+    if length != len(frame) - 7 or lengths.get(frame[7]) != length:
+        return False
+    return dxl_crc(frame[:-2]) == int.from_bytes(frame[-2:], "little")
 
 
 #: The broadcast ping, byte-for-byte per the Protocol 2.0 spec (ends 0x31 0x42).

@@ -107,6 +107,22 @@ export const Icons = {
     '<rect x="4.5" y="4.5" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6.5 4.5v-2.3M10.5 4.5V2.2M6.5 14.8v-2.3M10.5 14.8v-2.3M4.5 6.5H2.2M4.5 10.5H2.2M14.8 6.5h-2.3M14.8 10.5h-2.3" stroke="currentColor" stroke-width="1.1"/>'
   ),
   play: makeIcon('0 0 17 17', '<path d="M5 3.5l8 5-8 5v-10z" fill="currentColor"/>'),
+  /** SOLUSDEV-330: the bench header's Record button (a filled dot). */
+  record: makeIcon('0 0 17 17', '<circle cx="8.5" cy="8.5" r="4.5" fill="currentColor"/>'),
+  /** SOLUSDEV-330: stop a recording (a filled square). */
+  stop: makeIcon(
+    '0 0 17 17',
+    '<rect x="4.5" y="4.5" width="8" height="8" rx="1.2" fill="currentColor"/>'
+  ),
+  /** SOLUSDEV-330: the bench picker and the Actuators tabs open and close. */
+  chevronDown: makeIcon(
+    '0 0 17 17',
+    '<path d="M4.5 6.5l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
+  ),
+  chevronRight: makeIcon(
+    '0 0 17 17',
+    '<path d="M6.5 4.5l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
+  ),
   pause: makeIcon(
     '0 0 17 17',
     '<path d="M5.5 3.5v10M11.5 3.5v10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'

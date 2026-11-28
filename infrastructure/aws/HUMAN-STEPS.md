@@ -302,7 +302,7 @@ mass is the same class of lie as the SolidWorks finding.
 - Parameter group `maxmemory-policy = noeviction` (ARQ queue + CAD index must not be evicted).
 - SG: inbound 6379 only from the API and worker task SGs.
 - Store `rediss://:<token>@<primary-endpoint>:6379/0` in Secrets Manager; inject as `SOLUS_REDIS_URL` via the task definition `secrets` block on **both** API and worker.
-- Deploy the ARQ worker service (SOLUSDEV-144): same image/env, command `uv run arq solus_api.worker_main.WorkerSettings`.
+- Deploy the ARQ worker service (SOLUSDEV-144): same image/env, and its container definition overrides the entry point: `"entryPoint": ["/app/.venv/bin/arq"]`, `"command": ["solus_api.worker_main.WorkerSettings"]`, with `VIRTUAL_ENV=/app/.venv` and the whole `PATH=/app/.venv/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin` in its environment (ECS cannot prepend to the image's PATH: this is the image's own PATH with the environment's first). The image's entrypoint is the API's start (migrations, the corpus, then the server) and ignores a command, so a worker given only a command would run a second API server. The worker runs no migrations (the API's entrypoint does), so a deployment starts or updates the API task first, then the worker. Not through a `uv` wrapper either: the wrapper would stay alive as the worker's parent and hold the whole environment readable, which undoes the worker's own guard (SOLUSDEV-330).
 
 **CAD store bucket** (`SOLUS_CAD_STORE_S3_BUCKET`) — a dedicated bucket, never the artifact bucket (artifacts expire after 1 h).
 - Block Public Access: all on. **Versioning OFF** (or a 1-day noncurrent-version expiry) — with versioning, revocation deletes would only add delete markers and old CAD would survive.

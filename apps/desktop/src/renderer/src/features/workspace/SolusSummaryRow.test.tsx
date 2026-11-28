@@ -34,11 +34,11 @@ describe('SolusSummaryRow', () => {
   it('states how many sections hold something and names them with counts', () => {
     mockSolus('ready', 7, 2)
     render(<SolusSummaryRow projectId="p1" onAddInstructions={vi.fn()} />)
-    expect(screen.getByText(/2 of 7 sections filled/)).toBeInTheDocument()
+    expect(screen.getByText(/2 of 8 sections filled/)).toBeInTheDocument()
     expect(screen.getByText(/Environment \(7\)/)).toBeInTheDocument()
     expect(screen.getByText(/Documentation \(2\)/)).toBeInTheDocument()
     const segments = screen.getAllByTestId('solus-segment')
-    expect(segments).toHaveLength(7)
+    expect(segments).toHaveLength(8)
     expect(segments.filter((s) => s.dataset.filled === 'true')).toHaveLength(2)
   })
 

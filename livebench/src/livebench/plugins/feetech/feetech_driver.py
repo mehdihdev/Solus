@@ -34,7 +34,10 @@ from solus_api.hardware.config import (
 )
 
 from livebench.hardware.channel import Channel, as_bus_port
+from livebench.hardware.driver import DriverStamps
 from livebench.hardware.motion import MOTION_PORTS
+from livebench.hardware.serial_owner import SerialOwner
+from livebench.plugins.feetech import feetech_codec
 from livebench.plugins.feetech.feetech_bus_ops import FEETECH_BUS_RULES, open_feetech_bus_ops
 from livebench.plugins.feetech.feetech_codec import FeetechBus, FeetechCodec
 from livebench.plugins.feetech.feetech_definitions import (
@@ -170,8 +173,10 @@ class FeetechPacketSource:
         joints: Sequence[_FeetechJoint],
         poll_hz: float,
         seq: Iterator[int],
+        owner: SerialOwner | None = None,
     ) -> None:
         self._bus = bus
+        self._owner = owner  # a relayed channel's robot computer (P12): its registration key
         self._device_id = device_id
         self._joints = list(joints)
         self._period = 1.0 / poll_hz
@@ -214,7 +219,7 @@ class FeetechPacketSource:
         return readings
 
     async def __aiter__(self) -> AsyncGenerator[TelemetryPacket, None]:
-        self._token = MOTION_PORTS.register(self._device_id, self.motion_ops)
+        self._token = MOTION_PORTS.register(self._device_id, self.motion_ops, self._owner)
         try:
             async for packet in self._poll():
                 yield packet
@@ -249,7 +254,7 @@ class FeetechPacketSource:
         self._closed = True  # bookkeeping before the close unblocks the sweep
         self._unregister()
         try:
-            self._bus.close()
+            await asyncio.to_thread(self._bus.close)  # a relayed close can wait on the link
         except OSError:  # pragma: no cover - best-effort
             logger.debug("feetech close failed for %s", self._device_id)
 
@@ -257,6 +262,7 @@ class FeetechPacketSource:
 class FeetechStsDriver:
     driver_id: ClassVar[str] = "feetech-sts"
     requires_packages: ClassVar[tuple[str, ...]] = ("pyserial",)
+    stamps: ClassVar[DriverStamps] = "host"
     display_name: ClassVar[str] = "Feetech STS/SCS servo bus"
     transports: ClassVar[frozenset[TransportKind]] = frozenset({TransportKind.USB_SERIAL})
     params_model: ClassVar[type[BaseModel]] = FeetechParams
@@ -265,6 +271,8 @@ class FeetechStsDriver:
     bus_timeout_s = BUS_TIMEOUT_S
     #: Marker read with getattr (like `bus_ops`): a live session of this driver can be moved.
     motion = True
+    listen_frames = staticmethod(feetech_codec.is_listen_request)
+    motion_frames = staticmethod(feetech_codec.is_motion_write)
 
     def __init__(self) -> None:
         #: Per-device monotonic `seq` (packet.py contract): survives reconnect incarnations.
@@ -301,6 +309,7 @@ class FeetechStsDriver:
             joints=joints,
             poll_hz=params.poll_hz,
             seq=self._seqs.setdefault(device_id, itertools.count()),
+            owner=getattr(channel, "serial_owner", None),
         )
 
     def channel_roles(self, config: HardwareConfig) -> dict[str, str]:

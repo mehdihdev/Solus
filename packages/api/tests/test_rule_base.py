@@ -418,7 +418,7 @@ def test_unmet_needs_record_missing_signals_and_fire_nothing() -> None:
     assert rule.evaluate(context(_stalled()))
 
 
-SEVENTEEN: Final = (
+EIGHTEEN: Final = (
     "command_exceeds_limit",
     "command_rate_exceeds_limit",
     "tracking_error_stall",
@@ -436,16 +436,82 @@ SEVENTEEN: Final = (
     "rate_drift",
     "stream_gap",
     "time_to_limit",
+    "outside_baseline_band",
 )
 
 
-def test_the_seventeen_rules_each_declare_needs_a_cell_and_a_severity() -> None:
-    assert sorted(rule.rule_id for rule in SIGNAL_RULES) == sorted(SEVENTEEN)
+def test_the_eighteen_rules_each_declare_needs_a_cell_and_a_severity() -> None:
+    assert sorted(rule.rule_id for rule in SIGNAL_RULES) == sorted(EIGHTEEN)
     for rule in SIGNAL_RULES:
         assert isinstance(rule.needs, Needs)
         assert isinstance(rule.matrix_cell, MatrixCell)
         severity = rule.severity({})
         assert isinstance(severity, Severity) and severity is not Severity.INFO
+
+
+#: SOLUSDEV-330 P2 review (S2): the bounds a rule compares the present reading of that quantity's
+#: own channel with, on that comparison alone. Every other rule judges none. SOLUSDEV-330 P5-07:
+#: `sensor_out_of_range` also judges the stream measures' limits (`Needs.each`).
+JUDGED_BOUNDS: Final = {
+    "sensor_out_of_range": (
+        "position.limit",
+        "frame_rate.limit",
+        "brightness.limit",
+        "closest_range.limit",
+    ),
+    "current_over_rating": ("current.limit",),
+}
+
+
+def _steady(quantity: str, value: float) -> WindowContext:
+    """A window whose one channel reads `quantity` steady at `value`, 15 s at 2 Hz, against a
+    warn and a limit of -10 to 10 and nothing else."""
+    held = envelope_of(quantity, None, warn=(-10.0, 10.0), limit=(-10.0, 10.0))
+    samples = {f"servo3.{quantity}": series([value] * 30, hz=2.0)}
+    return context(samples, envelopes={quantity: held}, now=at(15.0))
+
+
+def test_each_rule_states_the_bounds_it_judges_and_needs_what_judging_them_takes() -> None:
+    """`judges` names `<quantity>.<slot>` bounds. A rule that judges one needs that quantity's
+    channel and that fact, so "the rule lacks nothing" means the comparison is being made; a
+    stream measure's limit is asked per quantity in `each` mode instead (`Needs.each`)."""
+    assert {rule.rule_id: rule.judges for rule in SIGNAL_RULES if rule.judges} == JUDGED_BOUNDS
+    for rule in SIGNAL_RULES:
+        assert isinstance(rule.judges, tuple), rule.rule_id
+        facts = {need.name for need in rule.needs.facts}
+        for name in rule.judges:
+            quantity, _, slot = name.partition(".")
+            assert slot in ("warn", "limit"), name
+            each = quantity in rule.needs.each and slot == "limit"
+            assert each or (quantity in rule.needs.channels and name in facts), name
+
+
+@pytest.mark.parametrize("rule_id", sorted(JUDGED_BOUNDS))
+def test_a_rule_hits_a_reading_past_a_bound_it_judges_and_nothing_inside_it(rule_id: str) -> None:
+    """What `judges` promises: with the rule's needs met, a reading past the bound is a hit of
+    that rule on that alone, and a reading inside it is none."""
+    rule = next(rule for rule in SIGNAL_RULES if rule.rule_id == rule_id)
+    assert rule.judges == JUDGED_BOUNDS[rule_id]
+    for name in rule.judges:
+        quantity = name.partition(".")[0]
+        past_it, inside = _steady(quantity, 25.0), _steady(quantity, 5.0)
+        assert unmet(rule.needs, past_it) == ()
+        assert [hit.rule_id for hit in rule.evaluate(past_it)] == [rule_id]
+        assert rule.evaluate(inside) == []
+
+
+@pytest.mark.parametrize("quantity", ["voltage", "torque", "velocity", "temperature"])
+def test_no_rule_hits_a_steady_reading_past_a_limit_that_none_of_them_judges(quantity: str) -> None:
+    """Why no rule's `judges` names these limits: a voltage, a torque, a measured velocity and a
+    temperature steady at 25 against a limit of 10 raise nothing. When this fails, a rule has
+    begun to compare that reading with its limit: say so in that rule's `judges`."""
+    window = _steady(quantity, 25.0)
+
+    stated = [name for rule in SIGNAL_RULES for name in rule.judges]
+    hits = [hit.rule_id for rule in SIGNAL_RULES for hit in rule.evaluate(window)]
+
+    assert not any(name.startswith(f"{quantity}.") for name in stated)
+    assert hits == []
 
 
 def test_dumb_actuator_names_settling_signal() -> None:
@@ -656,3 +722,13 @@ def test_ordinary_readings_fire_most_rules_with_strict_evidence() -> None:
         "temp_trend_to_limit",
         "time_to_limit",
     }
+
+
+def test_needs_each_is_an_optional_tuple_empty_by_default() -> None:
+    """SOLUSDEV-330 P5, decision 26 (docs/contracts/checker-interface.md): the field alone, with
+    its default, changes what no rule reads. Its semantics are P5-07's."""
+    assert Needs().each == ()
+    assert Needs(each=("frame_rate", "brightness")).each == ("frame_rate", "brightness")
+    assert Needs.model_fields["each"].is_required() is False
+    with pytest.raises(ValidationError):
+        Needs(each="frame_rate")  # type: ignore[arg-type]

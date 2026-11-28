@@ -242,6 +242,7 @@ def _ctx(front: FrontAppBinding | None) -> Any:
         extension_slug=None,
         screenshot=None,
         front_app=front,
+        bench=None,  # SOLUSDEV-330 P2: the run context names the bench block; none on this turn
     )
 
 
@@ -249,13 +250,14 @@ def test_the_live_turn_carries_the_block_with_the_title_only_inside_the_fence() 
     front = FrontAppBinding.model_validate(WINDOW)
     turns = LlmRunner._opening_turns(_ctx(front), "n0", _Context())  # type: ignore[arg-type]
     live = turns[-1].text
+    assert live is not None
     block = front_app_block("n0", front)
     assert block in live
     assert live.index("SUFFIX") < live.index(block) < live.index("kind=user_message")
     outside = live.replace(block, "")
-    assert TITLE not in outside and TITLE not in turns[0].text
+    assert TITLE not in outside and TITLE not in (turns[0].text or "")
     plain = LlmRunner._opening_turns(_ctx(None), "n0", _Context())  # type: ignore[arg-type]
-    assert f"kind={FRONT_APP_KIND}" not in plain[-1].text
+    assert f"kind={FRONT_APP_KIND}" not in (plain[-1].text or "")
 
 
 def test_the_event_carries_only_two_booleans() -> None:

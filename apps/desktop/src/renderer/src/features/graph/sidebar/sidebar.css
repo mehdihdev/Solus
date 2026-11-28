@@ -415,6 +415,200 @@
   color: var(--tx);
 }
 
+/* The CAD node panel (SOLUSDEV-330 P8-19; workspace.md "CAD node panel"). The negative margin
+   undoes the body's padding so the section dividers run edge to edge, as the robot panel's. */
+.cad-node-panel {
+  margin: -16px;
+  display: flex;
+  flex-direction: column;
+}
+.cad-node-panel .cad-node-head {
+  padding: 18px 18px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.node-sidebar .cad-node-panel .cad-node-head h2 {
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.cad-node-panel .cad-node-facts {
+  font: 10.5px var(--font-mono);
+  color: var(--mut);
+}
+.cad-node-panel .cad-node-sec {
+  padding: 14px 18px;
+  border-top: 1px solid var(--bd);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.node-sidebar .cad-node-panel .cad-node-sec :is(h3, p, ul) {
+  margin: 0;
+}
+.node-sidebar .cad-node-panel .cad-node-sec h3 {
+  font-size: 12.5px;
+}
+.cad-node-panel .cad-node-sec ul {
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cad-node-panel .cad-node-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.cad-node-panel .cad-node-row b {
+  font: 600 11.5px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.cad-node-panel .cad-node-linked {
+  margin-left: auto;
+  color: var(--ok);
+  font-size: 11.5px;
+  text-align: right;
+}
+.cad-node-panel .cad-node-more {
+  color: var(--mut);
+  font-size: 11.5px;
+}
+.cad-node-panel .cad-node-connections {
+  padding: 14px 18px;
+  border-top: 1px solid var(--bd);
+}
+
+/* The Sync section (SOLUSDEV-330 P8-33; features/graph/sync/SyncSection.tsx). */
+.sync-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.cad-node-panel .sync-sec {
+  padding: 14px 18px;
+  border-top: 1px solid var(--bd);
+}
+.node-sidebar-body > .sync-sec {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--bd);
+}
+.node-sidebar .sync-sec :is(p, ul, h4, fieldset) {
+  margin: 0;
+}
+.sync-sec :is(.sync-status, .sync-change, .sync-buttons) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sync-sec .sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.sync-sec .sync-chips {
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sync-sec .sync-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 999px;
+  font: 11px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.sync-sec .sync-chip-changed {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.sync-sec .sync-chip-twin {
+  border-color: var(--acc);
+  color: var(--acc);
+}
+.sync-sec .sync-chip[data-link='broken'] {
+  border-style: dashed;
+  color: var(--mut);
+}
+.sync-sec :is(.sync-noticed, .sync-line, .sync-job, .sync-default, .sync-owner) {
+  color: var(--mut);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.sync-sec .sync-refusal {
+  color: var(--err);
+  font-size: 11.5px;
+}
+.sync-sec .sync-policy {
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sync-sec .sync-policy legend {
+  padding: 0 0 4px;
+  font-weight: 600;
+}
+.sync-sec .sync-policy-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sync-sec .sync-cost {
+  padding: 8px 10px;
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  background: var(--sur2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sync-sec .sync-used-by {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sync-sec .sync-used-by h4 {
+  font-size: 12px;
+}
+
+.sync-review {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+.sync-review-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sync-review-change {
+  margin-left: 6px;
+  font: 11px var(--font-mono);
+  color: var(--mut);
+}
+.sync-review-change[data-change='added'] {
+  color: var(--ok);
+}
+.sync-review-change[data-change='removed'] {
+  color: var(--err);
+}
+.sync-review-change:is([data-change='renamed'], [data-change='moved'], [data-change='geometry']) {
+  color: var(--warn);
+}
+
 /* Narrow widths: the side panel is a full-height sheet over the canvas; its ✕ closes it. */
 @media (max-width: 899px) {
   .node-sidebar {

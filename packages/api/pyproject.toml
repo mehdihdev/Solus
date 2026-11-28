@@ -39,6 +39,10 @@ dependencies = [
     # (agent/vision/render_annotate.py). Decoding happens only after the image gate. Below 13: 13.0
     # was two weeks old when this landed; lift the cap once it has settled.
     "pillow>=12.3,<13",
+    # SOLUSDEV-330 P4 (decision 23): a session's full-rate recording is MCAP segments; the API
+    # writes and reads them (both already in uv.lock through livebench).
+    "mcap>=1.3",
+    "zstandard>=0.25",
 ]
 
 [project.scripts]

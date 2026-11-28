@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from fixtures.session_clocks import FrameArrivalClock, fixed_arrival_clock
 from solus_api.agent.interfaces import TelemetryWindow, TelemetryWindowSummary
 from solus_api.connectors.live import BatchCallback, LiveStatus
 from solus_api.graph.buffer import InMemoryTelemetryBuffer
@@ -21,6 +22,8 @@ from solus_api.graph.packet import TelemetryPacket
 from solus_api.graph.read_scope import GraphReadScope, bind_scope, current_scope
 from solus_api.graph.resolver import DictEntityResolver
 from solus_api.graph.telemetry import TelemetryPlumbing
+from solus_api.livebench.bench_subject_types import MAX_SUBJECT_PARTS, BenchSubject
+from solus_api.livebench.findings.session_check_types import SessionChecks
 from solus_api.livebench.sessions import (
     DEFAULT_CHANNELS_KEPT,
     SessionManager,
@@ -81,7 +84,7 @@ def _manager(
 ) -> tuple[SessionManager, TelemetryPlumbing]:
     mapping = {(project, dev): ent for dev, ent in (resolved or {}).items()}
     plumbing = TelemetryPlumbing(InMemoryTelemetryBuffer(), DictEntityResolver(mapping))
-    return SessionManager(plumbing, **kwargs), plumbing
+    return SessionManager(plumbing, **{"clock": fixed_arrival_clock(T0), **kwargs}), plumbing
 
 
 async def _start(manager: SessionManager, project: uuid.UUID, conn: FakeConn, **kwargs: Any) -> Any:
@@ -600,16 +603,23 @@ async def test_a_robot_session_starts_its_evaluator_and_stop_cancels_it() -> Non
     assert stopped.robot_entity_id == robot
 
 
-async def test_a_part_bound_on_its_own_keeps_its_subject_and_runs_no_robot_evaluator() -> None:
-    """SOLUSDEV-326: a lone part's session names its part (who may see the session follows it)
-    but is no robot's to judge."""
+async def test_a_part_bound_on_its_own_keeps_its_subject_and_is_judged_under_itself() -> None:
+    """SOLUSDEV-330 P1: a lone part's session names its part (who may see the session follows
+    it) and is judged like any other; the root its view names for the part is the part."""
     project, part = uuid.uuid4(), uuid.uuid4()
     evaluator = _Evaluator()
-    manager, _ = _manager(project, evaluator_factory=lambda view: evaluator)
-    record = await _robot_session(
-        manager, project, FakeConn(), robot_entity_id=part, owner_user_id=None, evaluate=False
+    manager, _ = _manager(
+        project, resolved={"imu/1": part}, evaluator_factory=lambda view: evaluator
     )
-    assert evaluator.views == []
+    conn = FakeConn()
+    record = await _robot_session(
+        manager, project, conn, robot_entity_id=part, owner_user_id=None, evaluate=True
+    )
+    await conn.drive(_packet("imu/1", 1.0, a=1.0))
+
+    (view,) = evaluator.views
+    assert view.robot_entity_id == part and view.root_of(part) == part
+    assert view.roots == {part: part}
     assert record.robot_entity_id == part
     await manager.aclose_all()
 
@@ -703,9 +713,9 @@ class _SourceRecordingResolver:
 async def test_sim_session_tap_passes_its_provider_as_source() -> None:
     """A sim session's packets resolve under its provider — the tag that lets the resolver read a
     part's `sim_aliases` — and a real session's under none, whatever its provider is called."""
-    project = uuid.uuid4()
-    resolver = _SourceRecordingResolver()
+    project, resolver = uuid.uuid4(), _SourceRecordingResolver()
     manager = SessionManager(TelemetryPlumbing(InMemoryTelemetryBuffer(), resolver))
+    manager.clock = fixed_arrival_clock(T0)  # SOLUSDEV-330 P3: the packets' own dates
     sim, real = FakeConn(), FakeConn()
     await _start(manager, project, sim, mode="sim", provider="sim-provider-a")
     await _start(manager, project, real, mode="real", provider="serial-driver")
@@ -765,7 +775,9 @@ async def test_sim_session_adopts_the_robot_of_its_first_resolved_part_and_start
     assert task.cancelled()
 
 
-async def test_sim_session_with_parts_of_two_robots_adopts_none_and_logs(caplog: Any) -> None:
+async def test_sim_session_with_parts_of_two_robots_judges_both_and_logs(caplog: Any) -> None:
+    """SOLUSDEV-330 P1: the wire robot is none after the second robot, but nothing stops the
+    evaluator: its view names each part's own robot."""
     project, robot_a, robot_b, elbow, other = (uuid.uuid4() for _ in range(5))
     evaluator = _Evaluator()
     manager, _ = _manager(
@@ -784,20 +796,37 @@ async def test_sim_session_with_parts_of_two_robots_adopts_none_and_logs(caplog:
         )
 
     assert manager.get(project, record.id).robot_entity_id is None
-    assert evaluator.task is not None and evaluator.task.cancelled()
+    (view,) = evaluator.views  # started once, at the first robot, and never restarted
+    assert view.sim and view.roots == {elbow: robot_a, other: robot_b}
+    assert (view.root_of(elbow), view.root_of(other)) == (robot_a, robot_b)
+    assert evaluator.task is not None and not evaluator.task.done()
     (warning,) = [r for r in caplog.records if "two robots" in r.getMessage()]
     assert str(record.id) in warning.getMessage()
     await manager.aclose_all()
+    assert evaluator.task.cancelled()
 
 
-async def test_a_real_session_never_looks_a_robot_up() -> None:
-    project, part = uuid.uuid4(), uuid.uuid4()
-    robots = _Robots({part: uuid.uuid4()})
-    manager, _ = _manager(project, resolved={"arm/1": part}, robot_of_part=robots)
+async def test_only_a_session_with_a_declared_root_never_looks_a_robot_up() -> None:
+    """A real session started on a robot starts its evaluator at start, as before, and every
+    part it resolves is that robot's: no lookup."""
+    project, part, robot = (uuid.uuid4() for _ in range(3))
+    evaluator, robots = _Evaluator(), _Robots({part: uuid.uuid4()})
+    manager, _ = _manager(
+        project,
+        resolved={"arm/1": part},
+        evaluator_factory=lambda view: evaluator,
+        robot_of_part=robots,
+    )
     conn = FakeConn()
-    record = await _start(manager, project, conn, mode="real", provider="robot")
-    await conn.drive(_packet("arm/1", 1.0, a=1.0))
-    assert robots.calls == [] and manager.get(project, record.id).robot_entity_id is None
+    record = await _robot_session(manager, project, conn, robot_entity_id=robot)
+    (view,) = evaluator.views  # at start, before any packet
+    await conn.drive(_packet("arm/1", 1.0, a=1.0), _packet("arm/1", 2.0, a=1.0))
+
+    assert robots.calls == []
+    assert evaluator.views == [view] and view.robot_entity_id == robot
+    assert view.roots == {part: robot} and view.root_of(part) == robot
+    assert manager.roots_of(project, record.id) == {part: robot}
+    assert manager.get(project, record.id).robot_entity_id == robot
     await manager.aclose_all()
 
 
@@ -853,6 +882,7 @@ async def test_a_session_started_in_a_request_reads_in_the_system_view() -> None
         TelemetryPlumbing(InMemoryTelemetryBuffer(), _Resolver()),
         evaluator_factory=lambda view: evaluator,
     )
+    manager.clock = fixed_arrival_clock(T0)  # SOLUSDEV-330 P3: the packets' own dates
     conn = _PumpingConn(project)
     scope = GraphReadScope(project, viewer_id=viewer)
     with bind_scope(scope):
@@ -863,4 +893,546 @@ async def test_a_session_started_in_a_request_reads_in_the_system_view() -> None
     await asyncio.sleep(0)
 
     assert conn.pump_viewers == [None] and seen == [None] and evaluator.viewers == [None]
+    await manager.aclose_all()
+
+
+# ── SOLUSDEV-330 P1: subject, roots, attach primitives, checks and ledger slots ──────────
+
+
+async def test_the_record_carries_its_subject_who_started_it_and_its_sorted_parts() -> None:
+    project, robot, first, second = (uuid.uuid4() for _ in range(4))
+    manager, _ = _manager(project, resolved={"arm/1": first, "arm/2": second})
+    plain = await _start(manager, project, FakeConn())
+    assert (plain.subject, plain.started_via, plain.part_ids) == (None, "api", [])
+    assert (plain.links, plain.mine, plain.recording) == ([], False, None)
+
+    subject = BenchSubject(kind="robot", root_id=robot, name="Arm")
+    conn = FakeConn()
+    record = await _robot_session(
+        manager, project, conn, robot_entity_id=robot, subject=subject, started_via="sol"
+    )
+    assert (record.subject, record.started_via, record.part_ids) == (subject, "sol", [])
+    await conn.drive(_packet("arm/2", 1.0, a=1.0), _packet("arm/1", 2.0, a=1.0))
+
+    out = manager.get(project, record.id)
+    assert out.subject == subject and out.started_via == "sol"
+    assert out.part_ids == sorted([first, second], key=str)
+    await manager.aclose_all()
+
+
+async def test_the_records_parts_stop_at_the_subject_cap() -> None:
+    project = uuid.uuid4()
+    entities = {f"arm/{i}": uuid.uuid4() for i in range(70)}
+    manager, _ = _manager(project, resolved=entities, device_ids_kept=80)
+    conn = FakeConn()
+    record = await _start(manager, project, conn, mode="real", provider="serial")
+    await conn.drive(*(_packet(device, 1.0, a=1.0) for device in entities))
+
+    part_ids = manager.get(project, record.id).part_ids
+    assert len(part_ids) == MAX_SUBJECT_PARTS
+    assert part_ids == sorted(list(entities.values())[:MAX_SUBJECT_PARTS], key=str)
+    await manager.aclose_all()
+
+
+def test_root_of_reads_the_mapping_and_falls_back_to_the_sessions_root() -> None:
+    project, session, robot, mapped, root, loose = (uuid.uuid4() for _ in range(6))
+    view = SessionView(project, session, robot, None, {}, roots={mapped: root})
+    assert view.root_of(mapped) == root and view.root_of(loose) == robot
+
+    # built positionally with no `roots`, as the evaluator's own tests build it
+    old = SessionView(project, session, robot, None, {mapped: {}})
+    assert (old.sim, old.roots, old.checks, old.ledger) == (False, {}, None, None)
+    assert old.root_of(mapped) == robot and old.root_of(loose) == robot
+
+
+async def test_a_rootless_real_session_roots_each_part_once_and_judges_from_the_first() -> None:
+    project, robot, servo, imu = (uuid.uuid4() for _ in range(4))
+    evaluator, robots = _Evaluator(), _Robots({servo: robot})  # the imu is on no robot
+    manager, _ = _manager(
+        project,
+        resolved={"arm/1": servo, "imu/1": imu},
+        evaluator_factory=lambda view: evaluator,
+        robot_of_part=robots,
+    )
+    conn = FakeConn()
+    record = await _start(manager, project, conn, mode="real", provider="parts")
+    await conn.drive(_packet("stray", 0.5, x=1.0))  # unresolved: no root, no lookup
+    assert evaluator.views == [] and robots.calls == []
+
+    await conn.drive(
+        _packet("imu/1", 1.0, a=1.0),
+        _packet("imu/1", 2.0, a=1.0),
+        _packet("arm/1", 3.0, b=1.0),
+        _packet("arm/1", 4.0, b=1.0),
+    )
+
+    (view,) = evaluator.views
+    assert view.robot_entity_id == imu  # the first resolved part's root: the part itself
+    assert view.roots == {imu: imu, servo: robot}
+    assert (view.root_of(imu), view.root_of(servo)) == (imu, robot)
+    assert robots.calls == [imu, servo]
+    assert view.parts == {
+        imu: {"a": T0 + timedelta(seconds=1)},
+        servo: {"b": T0 + timedelta(seconds=3)},
+    }
+    out = manager.get(project, record.id)
+    assert out.robot_entity_id is None  # the wire field: a real session adopts no robot
+    assert out.part_ids == sorted([imu, servo], key=str)
+    await manager.aclose_all()
+
+
+async def test_a_rootless_session_whose_first_part_has_a_robot_is_judged_under_that_robot() -> None:
+    project, robot, servo = (uuid.uuid4() for _ in range(3))
+    evaluator = _Evaluator()
+    manager, _ = _manager(
+        project,
+        resolved={"arm/1": servo},
+        evaluator_factory=lambda view: evaluator,
+        robot_of_part=_Robots({servo: robot}),
+    )
+    conn = FakeConn()
+    await _start(manager, project, conn, mode="real", provider="parts")
+    await conn.drive(_packet("arm/1", 1.0, a=1.0))
+
+    (view,) = evaluator.views
+    assert view.robot_entity_id == robot and view.roots == {servo: robot}
+    await manager.aclose_all()
+
+
+async def test_a_root_lookup_that_fails_roots_the_part_under_itself_and_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project, part = uuid.uuid4(), uuid.uuid4()
+    calls: list[uuid.UUID] = []
+
+    async def broken(project_id: uuid.UUID, part_id: uuid.UUID) -> uuid.UUID | None:
+        calls.append(part_id)
+        raise RuntimeError("/private/lookup-sentinel")
+
+    evaluator = _Evaluator()
+    manager, _ = _manager(
+        project,
+        resolved={"imu/1": part},
+        evaluator_factory=lambda view: evaluator,
+        robot_of_part=broken,
+    )
+    conn = FakeConn()
+    record = await _start(manager, project, conn, mode="real", provider="serial")
+    await conn.drive(_packet("imu/1", 1.0, a=1.0), _packet("imu/1", 2.0, a=1.0))
+
+    assert calls == [part]  # once, not per packet
+    assert manager.roots_of(project, record.id) == {part: part}
+    (view,) = evaluator.views
+    assert view.robot_entity_id == part
+    assert "robot lookup failed" in caplog.text and str(record.id) in caplog.text
+    assert "/private/lookup-sentinel" not in caplog.text
+    await manager.aclose_all()
+
+
+async def test_a_session_started_with_evaluate_false_is_never_judged() -> None:
+    project, part, robot = (uuid.uuid4() for _ in range(3))
+    evaluator = _Evaluator()
+    manager, _ = _manager(
+        project, resolved={"arm/1": part}, evaluator_factory=lambda view: evaluator
+    )
+    rootless, rooted = FakeConn(), FakeConn()
+    record = await _start(
+        manager, project, rootless, mode="real", provider="serial", evaluate=False
+    )
+    await _robot_session(manager, project, rooted, robot_entity_id=robot, evaluate=False)
+    await rootless.drive(_packet("arm/1", 1.0, a=1.0))
+    await rooted.drive(_packet("arm/1", 1.0, a=1.0))
+
+    assert evaluator.views == []
+    assert manager.get(project, record.id).part_ids == [part]  # named, not judged
+    await manager.aclose_all()
+
+
+async def test_a_session_with_picked_parts_ingests_only_those_parts() -> None:
+    project, picked, other = (uuid.uuid4() for _ in range(3))
+    evaluator = _Evaluator()
+    manager, plumbing = _manager(
+        project,
+        resolved={"arm/1": picked, "arm/2": other},
+        evaluator_factory=lambda view: evaluator,
+    )
+    conn = FakeConn()
+    record = await _start(
+        manager, project, conn, mode="real", provider="parts", only_parts=[picked]
+    )
+    await conn.drive(
+        _packet("arm/2", 1.0, a=2.0),  # another part: dropped before ingest
+        _packet("arm/1", 2.0, a=1.0),
+        _packet("stray", 3.0, a=3.0),  # resolves to nothing: still passes
+    )
+
+    out = manager.get(project, record.id)
+    assert out.counts == {"ingested": 1, "unresolved": 1}
+    assert out.part_ids == [picked]
+    assert out.device_ids == ["arm/1", "stray"]
+    assert (await plumbing.get_recent_values(project, other)).signals == []
+    assert (await plumbing.get_device_recent(project, "stray")).signals
+    (view,) = evaluator.views  # no lookup to ask: each part is its own root
+    assert view.roots == {picked: picked} and list(view.parts) == [picked]
+    await manager.aclose_all()
+
+
+async def test_widen_adds_to_the_filter_and_to_the_subjects_parts() -> None:
+    project, robot, picked, other = (uuid.uuid4() for _ in range(4))
+    manager, _ = _manager(project, resolved={"arm/1": picked, "arm/2": other})
+    subject = BenchSubject(kind="parts", root_id=robot, name="Arm", part_ids=[picked])
+    picks = {picked}
+    conn = FakeConn()
+    record = await _start(
+        manager,
+        project,
+        conn,
+        mode="real",
+        provider="parts",
+        subject=subject,
+        only_parts=picks,
+    )
+    await conn.drive(_packet("arm/2", 1.0, a=1.0))
+    assert manager.get(project, record.id).counts == {"ingested": 0, "unresolved": 0}
+
+    wider = manager.widen(project, record.id, [other, picked, other])
+
+    assert wider.subject is not None and wider.subject.part_ids == [picked, other]
+    assert wider.subject.model_copy(update={"part_ids": [picked]}) == subject
+    assert picks == {picked} and subject.part_ids == [picked]  # the caller's own are untouched
+    await conn.drive(_packet("arm/2", 2.0, a=1.0))
+    out = manager.get(project, record.id)
+    assert out.counts == {"ingested": 1, "unresolved": 0} and out.part_ids == [other]
+    with pytest.raises(SessionNotFoundError):
+        manager.widen(project, uuid.uuid4(), [other])
+    with pytest.raises(SessionNotFoundError):
+        manager.widen(uuid.uuid4(), record.id, [other])
+    await manager.aclose_all()
+
+
+async def test_a_widen_past_the_part_cap_raises_and_changes_nothing() -> None:
+    project, late = uuid.uuid4(), uuid.uuid4()
+    held = [uuid.uuid4() for _ in range(MAX_SUBJECT_PARTS - 2)]
+    manager, _ = _manager(project, resolved={"arm/late": late})
+    subject = BenchSubject(kind="parts", name="Arm", part_ids=held)
+    conn = FakeConn()
+    record = await _start(
+        manager, project, conn, mode="real", provider="parts", subject=subject, only_parts=held
+    )
+
+    with pytest.raises(ValueError):
+        manager.widen(project, record.id, [late, uuid.uuid4(), uuid.uuid4()])
+
+    assert manager.get(project, record.id).subject == subject
+    await conn.drive(_packet("arm/late", 1.0, a=1.0))
+    assert manager.get(project, record.id).counts == {"ingested": 0, "unresolved": 0}
+    exact = manager.widen(project, record.id, [late, uuid.uuid4()])  # exactly the cap is fine
+    assert exact.subject is not None and len(exact.subject.part_ids) == MAX_SUBJECT_PARTS
+    await manager.aclose_all()
+
+
+async def test_widening_a_session_that_takes_everything_changes_nothing() -> None:
+    project, robot, part = (uuid.uuid4() for _ in range(3))
+    manager, _ = _manager(project, resolved={"arm/1": part})
+    subject = BenchSubject(kind="robot", root_id=robot, name="Arm")
+    conn = FakeConn()
+    record = await _robot_session(manager, project, conn, robot_entity_id=robot, subject=subject)
+
+    wider = manager.widen(project, record.id, [uuid.uuid4()])
+
+    assert wider.subject == subject  # empty still means everything that resolves
+    await conn.drive(_packet("arm/1", 1.0, a=1.0))
+    assert manager.get(project, record.id).counts == {"ingested": 1, "unresolved": 0}
+    await manager.aclose_all()
+
+
+async def test_holders_are_the_callers_active_sessions_that_hold_a_ref() -> None:
+    project, elsewhere, me, mate = (uuid.uuid4() for _ in range(4))
+    manager, _ = _manager(project)
+    mine = await _robot_session(
+        manager, project, FakeConn(), owner_user_id=me, device_refs={"usb:A", "usb:B"}
+    )
+    theirs = await _robot_session(
+        manager, project, FakeConn(), owner_user_id=mate, device_refs=["usb:C"]
+    )
+    await _robot_session(manager, elsewhere, FakeConn(), owner_user_id=me, device_refs=["usb:F"])
+    ended = await _robot_session(
+        manager, project, FakeConn(), owner_user_id=me, device_refs=["usb:D"]
+    )
+    await manager.stop(project, ended.id)
+    gate: asyncio.Future[FakeConn] = asyncio.get_running_loop().create_future()
+
+    async def slow_open() -> FakeConn:
+        return await gate
+
+    starting = asyncio.create_task(
+        _robot_session(
+            manager,
+            project,
+            FakeConn(),
+            open_conn=slow_open,
+            owner_user_id=me,
+            device_refs=["usb:E"],
+        )
+    )
+    await asyncio.sleep(0)
+    asked = {"usb:A", "usb:C", "usb:D", "usb:E", "usb:F", "usb:Z"}
+
+    assert manager.holders(project, me, asked) == [(mine.id, frozenset({"usb:A"}))]
+    assert manager.holders(project, mate, asked) == [(theirs.id, frozenset({"usb:C"}))]
+    assert manager.holders(project, me, {"usb:Z"}) == []
+    assert manager.holders(project, me, set()) == []
+    assert manager.holders(uuid.uuid4(), me, asked) == []
+
+    gate.set_result(FakeConn())
+    late = await starting  # once its connection lands it holds its ref
+    assert manager.holders(project, me, {"usb:E", "usb:B"}) == [
+        (mine.id, frozenset({"usb:B"})),
+        (late.id, frozenset({"usb:E"})),
+    ]
+    await manager.aclose_all()
+    assert manager.holders(project, me, asked) == []
+
+
+async def test_owner_of_and_roots_of_answer_for_an_active_and_an_ended_session() -> None:
+    project, owner, robot, part = (uuid.uuid4() for _ in range(4))
+    manager, _ = _manager(project, resolved={"arm/1": part})
+    conn = FakeConn()
+    record = await _robot_session(
+        manager, project, conn, robot_entity_id=robot, owner_user_id=owner
+    )
+    ownerless = await _start(manager, project, FakeConn())
+    assert manager.roots_of(project, record.id) == {}
+    await conn.drive(_packet("arm/1", 1.0, a=1.0))
+
+    for _ in ("active", "ended"):
+        assert manager.owner_of(project, record.id) == owner
+        assert manager.owner_of(project, ownerless.id) is None
+        roots = manager.roots_of(project, record.id)
+        assert roots == {part: robot}
+        roots[uuid.uuid4()] = robot  # a copy: the session's own mapping is not the caller's
+        assert manager.roots_of(project, record.id) == {part: robot}
+        await manager.stop(project, record.id)
+        await manager.stop(project, ownerless.id)
+
+    for lookup in (manager.owner_of, manager.roots_of):
+        with pytest.raises(SessionNotFoundError):
+            lookup(project, uuid.uuid4())
+        with pytest.raises(SessionNotFoundError):
+            lookup(uuid.uuid4(), record.id)
+
+
+class _LateResolver:
+    """A resolver whose devices can come to resolve while a session streams."""
+
+    def __init__(self) -> None:
+        self.known: dict[str, uuid.UUID] = {}
+
+    async def resolve(
+        self, project_id: uuid.UUID, device_id: str, *, source: str | None = None
+    ) -> uuid.UUID | None:
+        return self.known.get(device_id)
+
+
+async def test_raw_device_owners_lists_a_real_sessions_unresolved_devices() -> None:
+    project, owner, resolver = uuid.uuid4(), uuid.uuid4(), _LateResolver()
+    manager = SessionManager(TelemetryPlumbing(InMemoryTelemetryBuffer(), resolver), ended_kept=1)
+    manager.clock = fixed_arrival_clock(T0)  # SOLUSDEV-330 P3: the packets' own dates
+    real, ownerless, sim = FakeConn(), FakeConn(), FakeConn()
+    record = await _start(
+        manager, project, real, mode="real", provider="serial", owner_user_id=owner
+    )
+    await _start(manager, project, ownerless, mode="real", provider="serial")
+    await _start(manager, project, sim)
+    await real.drive(_packet("serial:a", 1.0, v=1.0), _packet("serial:b", 2.0, v=1.0))
+    await ownerless.drive(_packet("serial:c", 1.0, v=1.0))
+    await sim.drive(_packet("world/stray", 1.0, v=1.0))  # a sim session's are not listed
+
+    everything = {"serial:a": owner, "serial:b": owner, "serial:c": None}
+    assert manager.raw_device_owners(project) == everything
+    assert manager.raw_device_owners(uuid.uuid4()) == {}
+
+    resolver.known["serial:a"] = uuid.uuid4()
+    await real.drive(_packet("serial:a", 3.0, v=1.0))
+    assert manager.raw_device_owners(project) == {"serial:b": owner, "serial:c": None}
+
+    await manager.stop(project, record.id)  # still told apart while it is in the ended ring
+    assert manager.raw_device_owners(project) == {"serial:b": owner, "serial:c": None}
+    pushed = await _start(manager, project, FakeConn())
+    await manager.stop(project, pushed.id)  # the ring keeps one: the first session leaves it
+    assert manager.raw_device_owners(project) == {"serial:c": None}
+    await manager.aclose_all()
+
+
+async def test_the_unresolved_devices_a_session_remembers_are_bounded() -> None:
+    project, owner = uuid.uuid4(), uuid.uuid4()
+    manager, _ = _manager(project, device_ids_kept=2)
+    conn = FakeConn()
+    await _start(manager, project, conn, mode="real", provider="serial", owner_user_id=owner)
+    await conn.drive(*(_packet(f"serial:{i}", float(i), v=1.0) for i in range(5)))
+    assert manager.raw_device_owners(project) == {"serial:0": owner, "serial:1": owner}
+    await manager.aclose_all()
+
+
+async def test_checks_round_trip_for_an_active_and_an_ended_session() -> None:
+    project = uuid.uuid4()
+    manager, _ = _manager(project)
+    record = await _start(manager, project, FakeConn())
+    assert manager.checks(project, record.id) is None
+
+    first = SessionChecks(session_id=record.id)
+    manager.note_checks(project, record.id, first)
+    assert manager.checks(project, record.id) is first
+
+    await manager.stop(project, record.id)
+    assert manager.checks(project, record.id) is first
+    second = SessionChecks(session_id=record.id, truncated=True)
+    manager.note_checks(project, record.id, second)
+    assert manager.checks(project, record.id) is second
+
+    with pytest.raises(SessionNotFoundError):
+        manager.checks(project, uuid.uuid4())
+    with pytest.raises(SessionNotFoundError):
+        manager.note_checks(project, uuid.uuid4(), first)
+    with pytest.raises(SessionNotFoundError):
+        manager.checks(uuid.uuid4(), record.id)
+
+
+async def test_model_calls_count_per_kind_and_refuse_an_unknown_kind() -> None:
+    project = uuid.uuid4()
+    manager, _ = _manager(project)
+    record = await _start(manager, project, FakeConn())
+    assert manager.model_calls(project, record.id) == {}
+
+    for kind in ("narrator", "look", "narrator"):
+        manager.note_model_call(project, record.id, kind)
+    calls = manager.model_calls(project, record.id)
+    assert calls == {"narrator": 2, "look": 1}
+    calls["narrator"] = 99  # a copy
+    assert manager.model_calls(project, record.id) == {"narrator": 2, "look": 1}
+
+    with pytest.raises(ValueError):
+        manager.note_model_call(project, record.id, "chat")
+    assert manager.model_calls(project, record.id) == {"narrator": 2, "look": 1}
+    with pytest.raises(SessionNotFoundError):
+        manager.note_model_call(project, uuid.uuid4(), "narrator")
+    with pytest.raises(SessionNotFoundError):
+        manager.model_calls(uuid.uuid4(), record.id)
+
+    await manager.stop(project, record.id)  # an ended session still counts and answers
+    manager.note_model_call(project, record.id, "summary")
+    assert manager.model_calls(project, record.id) == {"narrator": 2, "look": 1, "summary": 1}
+
+
+async def test_the_views_ledger_and_checks_land_on_its_session() -> None:
+    project, robot = uuid.uuid4(), uuid.uuid4()
+    evaluator = _Evaluator()
+    manager, _ = _manager(project, evaluator_factory=lambda view: evaluator)
+    record = await _robot_session(manager, project, FakeConn(), robot_entity_id=robot)
+    other = await _robot_session(manager, project, FakeConn(), robot_entity_id=robot)
+    view, _ = evaluator.views
+    assert view.session_id == record.id and view.ledger is not None and view.checks is not None
+
+    view.ledger("narrator")
+    checks = SessionChecks(session_id=record.id)
+    view.checks(checks)
+
+    assert manager.model_calls(project, record.id) == {"narrator": 1}
+    assert manager.checks(project, record.id) is checks
+    assert manager.model_calls(project, other.id) == {}  # its own session's only
+    assert manager.checks(project, other.id) is None
+    with pytest.raises(ValueError):
+        view.ledger("chat")
+    await manager.aclose_all()
+
+
+class _EarlyConn(FakeConn):
+    """Delivers one packet while the session is still subscribing; `fail` then fails the start."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        super().__init__()
+        self.fail = fail
+
+    async def subscribe(self, window: TelemetryWindow) -> str:
+        handle = await super().subscribe(window)
+        await self.tap(_packet("arm/1", 1.0, a=1.0))
+        if self.fail:
+            raise ValueError("subscription unavailable")
+        return handle
+
+
+async def test_a_packet_that_lands_while_the_session_starts_starts_one_evaluator_only() -> None:
+    project, part, robot = (uuid.uuid4() for _ in range(3))
+    evaluator = _Evaluator()
+    manager, _ = _manager(
+        project, resolved={"arm/1": part}, evaluator_factory=lambda view: evaluator
+    )
+    record = await _robot_session(manager, project, _EarlyConn(), robot_entity_id=robot)
+
+    (view,) = evaluator.views
+    assert view.roots == {part: robot}
+    task = evaluator.task
+    assert task is not None and not task.done()
+    await manager.stop(project, record.id)
+    assert task.cancelled()
+
+
+async def test_a_start_that_fails_after_a_packet_cancels_the_evaluator_it_started() -> None:
+    project, part, robot = (uuid.uuid4() for _ in range(3))
+    evaluator = _Evaluator()
+    manager, _ = _manager(
+        project, resolved={"arm/1": part}, evaluator_factory=lambda view: evaluator
+    )
+    conn = _EarlyConn(fail=True)
+    with pytest.raises(ValueError):
+        await _robot_session(manager, project, conn, robot_entity_id=robot)
+
+    assert conn.closed and manager.list(project) == []
+    assert evaluator.task is not None
+    await asyncio.gather(evaluator.task, return_exceptions=True)
+    assert evaluator.task.cancelled()
+
+
+async def test_a_packet_that_lands_after_the_stop_starts_no_evaluator() -> None:
+    project, part = uuid.uuid4(), uuid.uuid4()
+    evaluator = _Evaluator()
+    manager, _ = _manager(
+        project, resolved={"arm/1": part}, evaluator_factory=lambda view: evaluator
+    )
+    conn = FakeConn()
+    record = await _start(manager, project, conn, mode="real", provider="serial")
+    await manager.stop(project, record.id)
+
+    await conn.tap(_packet("arm/1", 1.0, a=1.0))  # a flush that outlives the session
+
+    assert evaluator.views == []
+
+
+# ── SOLUSDEV-330 P2-05: the link counters on the record ──────────────────────────────────
+
+
+async def test_a_session_that_took_packets_lists_its_links() -> None:
+    """One row per source, counted as the tap admits packets: the packets, the rate over the
+    last five whole seconds of the monotonic clock, and whether any packet resolved."""
+    project, entity, frame = uuid.uuid4(), uuid.uuid4(), FrameArrivalClock(T0)  # P3: its clock
+    manager, _ = _manager(project, resolved={"demo/rod": entity}, clock=frame.clock)
+    record = await _start(manager, project, conn := FakeConn())
+    assert record.links == []  # nothing taken yet
+
+    for tick in range(12):  # 2 Hz from 0.0 to 5.5 s
+        frame.move_to(tick / 2)
+        await conn.drive(_packet("demo/rod", tick / 2, qvel=1.0))
+    await conn.drive(_packet("serial:mystery", 5.9, v=2.0))
+    frame.move_to(6.0)
+
+    links = {row["source"]: row for row in manager.get(project, record.id).links}
+    assert set(links) == {"demo/rod", "serial:mystery"}
+    rod = links["demo/rod"]
+    assert (rod["packets"], rod["rate_hz"], rod["carrier"], rod["resolved"]) == (
+        12,
+        2.0,
+        "sim",
+        True,
+    )
+    assert (links["serial:mystery"]["packets"], links["serial:mystery"]["resolved"]) == (1, False)
     await manager.aclose_all()

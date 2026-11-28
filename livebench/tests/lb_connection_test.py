@@ -15,7 +15,7 @@ from livebench.hardware.connection import (
     open_robot_connection,
     part_routes,
 )
-from livebench.hardware.driver import DriverRegistry
+from livebench.hardware.driver import DriverRegistry, DriverStamps
 from livebench.hardware.serial_owner import Claimant, current_claimant
 from pydantic import BaseModel, ConfigDict
 from solus_api.connectors.live import LiveStatus
@@ -71,6 +71,7 @@ class _Source:
 class _Driver:
     driver_id: ClassVar[str] = "demo-bus"
     requires_packages: ClassVar[tuple[str, ...]] = ()
+    stamps: ClassVar[DriverStamps] = "device"
     display_name: ClassVar[str] = "Demo"
     transports: ClassVar[frozenset[TransportKind]] = frozenset({TransportKind.USB_SERIAL})
     params_model: ClassVar[type[BaseModel]] = _Params
@@ -128,7 +129,53 @@ def test_open_probes_the_transport_eagerly_and_exposes_device_facts() -> None:
     assert connection.project_id == project_id
     assert connection.status() is LiveStatus.DISCONNECTED
     assert len(opened) == 1 and opened[0].closed  # the eager probe is closed again
-    assert connection.device_facts == {"device_ref": "usb:5B42134331", "driver_id": "demo-bus"}
+    assert connection.device_facts == {
+        "device_ref": "usb:5B42134331",
+        "driver_id": "demo-bus",
+        "stamps": {"usb:5B42134331": "device"},
+    }
+
+
+@pytest.mark.parametrize(("driver_id", "stamps"), [("lb06", "per_packet"), ("raw-lines", "host")])
+def test_device_facts_say_who_stamps_the_devices_data(driver_id: str, stamps: str) -> None:
+    """SOLUSDEV-330 P3 (decision 17): the driver's declaration rides the device facts, keyed by
+    the device ref, beside the facts the connection already gave."""
+    from livebench.plugins.lb06.lb06_driver import Lb06Driver
+    from livebench.plugins.raw.raw_driver import RawLinesDriver
+
+    transports, drivers, _ = _registries()
+    drivers.register(Lb06Driver)
+    drivers.register(RawLinesDriver)
+    config = _config(protocol={"driver_id": driver_id, "params": {}})
+    connection = open_robot_connection(
+        config, project_id=None, transports=transports, drivers=drivers
+    )
+    assert connection.device_facts == {
+        "device_ref": "usb:5B42134331",
+        "driver_id": driver_id,
+        "stamps": {"usb:5B42134331": stamps},
+    }
+
+
+def test_a_driver_that_declares_no_stamps_adds_no_stamps_fact() -> None:
+    """Undeclared reads `unknown`, which a session treats as no entry: the fact is left out."""
+
+    class _Undeclared:
+        driver_id: ClassVar[str] = "bare-bus"
+        display_name: ClassVar[str] = "Bare"
+        transports: ClassVar[frozenset[TransportKind]] = frozenset({TransportKind.USB_SERIAL})
+        params_model: ClassVar[type[BaseModel]] = _Params
+
+        def open(self, channel: Channel, params: BaseModel, config: HardwareConfig) -> _Source:
+            return _Source(channel.identity.device_ref)
+
+    transports, drivers, _ = _registries()
+    drivers.register(_Undeclared)  # type: ignore[arg-type]  # deliberately undeclared
+    config = _config(protocol={"driver_id": "bare-bus", "params": {}})
+    connection = open_robot_connection(
+        config, project_id=None, transports=transports, drivers=drivers
+    )
+    assert connection.device_facts == {"device_ref": "usb:5B42134331", "driver_id": "bare-bus"}
 
 
 def test_every_open_claims_the_device_as_its_members_session() -> None:

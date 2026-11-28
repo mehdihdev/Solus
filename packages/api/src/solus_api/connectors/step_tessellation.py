@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import re
 import sys
 import tempfile
@@ -18,6 +19,7 @@ MAX_TRIANGLES = 50_000
 # Reserve space for transformed coordinate serialization and normalized metadata.
 MESH_BYTES = 6 * 1024 * 1024
 TIMEOUT_SECONDS = 25
+_CHILD_PATHS = ("PYTHONPATH", "VIRTUAL_ENV", "LD_LIBRARY_PATH")  # import paths, never secrets
 _EXTERNAL = re.compile(
     r"\b(?:DOCUMENT_FILE|EXTERNAL_SOURCE|EXTERNALLY_DEFINED_[A-Z_]+)\b", re.IGNORECASE
 )
@@ -114,6 +116,13 @@ def _bounded_meshes(shapes: dict[str, Any]) -> dict[str, Any]:
     raise CadGeometryError()
 
 
+def _child_env() -> dict[str, str]:
+    """The child's whole environment (SOLUSDEV-330 P8-07): the import paths the parent has and
+    a fixed PATH and locale; never a database URL, a key or a token."""
+    kept = {name: os.environ[name] for name in _CHILD_PATHS if name in os.environ}
+    return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", **kept}
+
+
 async def tessellate_isolated(content: str, keys: list[str]) -> dict[str, Any]:
     """Kill native OCCT on timeout/cancellation; paths are generated, never user supplied."""
     if len(content.encode()) > MAX_BYTES:
@@ -130,6 +139,7 @@ async def tessellate_isolated(content: str, keys: list[str]) -> dict[str, Any]:
             str(target),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
+            env=_child_env(),
         )
         try:
             async with asyncio.timeout(TIMEOUT_SECONDS):

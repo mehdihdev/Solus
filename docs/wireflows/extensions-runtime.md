@@ -4,7 +4,8 @@ Where an installed extension shows up once the Store (`store.md`) has installed
 it: the permissions step that precedes an install, the page view screen, the
 window view, developer mode, and the update flow. Architecture and the bridge
 protocol: `docs/architecture/extensions-runtime.md`. The widget view lives on
-the Live Bench canvas: `widget-canvas.md`. Everything here is scoped to the OPEN
+the widget canvas, in the widgets view opened from the Live Bench card in the
+Workspace: `widget-canvas.md`, `workspace.md` §Widgets. Everything here is scoped to the OPEN
 PROJECT; without one, the surfaces below are not reachable (the rail entries do
 not render).
 
@@ -122,7 +123,7 @@ An extension with `[views.page]` gets a rail entry and a screen
   manifest or the neutral glyph). Opening it shows the honest state — "<label>
   isn't installed in <project>" · "This tab is pinned for all your projects.
   Install the extension here to use it in this one." · `Install in this
-  project` (→ the Store detail page and its permissions step) · `Unpin` —
+project` (→ the Store detail page and its permissions step) · `Unpin` —
   never a frame that pretends. A team block or a disabled install here is
   likewise a pin-only tab.
 - **First-party pages** (STORE ST4): for an INSTALLED bundle whose PINNED

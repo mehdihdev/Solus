@@ -8,6 +8,8 @@ import * as resources from '../../../lib/api/resources'
 import * as localFolder from '../../../lib/api/resources.localfolder'
 import { getDesktopSolBridge } from '../../../lib/desktopBridge'
 import * as chat from '../../sol/solChatStore'
+import { useSolSidebarStore } from '../../sol/sidebar/solSidebarStore'
+import { reportSidebarToggled } from '../../sol/sidebar/sidebarEvents'
 import {
   EXPLAIN_FINDING_PROMPT,
   FIX_FINDING_PROMPT,
@@ -32,6 +34,7 @@ vi.mock('../../../lib/api/findings', () => ({ dismissFinding: vi.fn(), resolveFi
 vi.mock('../../../lib/api/resources', () => ({ addSolusEntry: vi.fn() }))
 vi.mock('../../../lib/api/resources.localfolder', () => ({ openLocalFolderEntity: vi.fn() }))
 vi.mock('../../../lib/desktopBridge', () => ({ getDesktopSolBridge: vi.fn() }))
+vi.mock('../../sol/sidebar/sidebarEvents', () => ({ reportSidebarToggled: vi.fn() }))
 
 const CODE = '3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b'
 const SOURCE = '7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d'
@@ -63,6 +66,8 @@ const open = vi.fn()
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
+  useSolSidebarStore.getState().reset()
   chatState.sessions = {}
   vi.mocked(getDesktopSolBridge).mockReturnValue({ open } as never)
   vi.mocked(chat.sendMessage).mockResolvedValue(true)
@@ -100,6 +105,67 @@ describe('asking SOL about a finding', () => {
       undefined,
       { findingId: 'f1', forceConfirmation: true }
     )
+  })
+
+  it('with no surface never opens the sidebar and names no surface', async () => {
+    await explainFinding('p1', finding())
+    await proposeFindingFix('p1', finding())
+    expect(useSolSidebarStore.getState().open).toBe(false)
+    for (const call of vi.mocked(chat.sendMessage).mock.calls) {
+      expect(call[6]).not.toHaveProperty('surface')
+    }
+  })
+})
+
+// SOLUSDEV-330 P2 (sol-sidebar.md "On Live Bench"): on the bench the answer lands in the docked
+// sidebar, and the turn is the bench's: Build with confirmation, anchored on the finding.
+describe('asking SOL about a finding on the bench', () => {
+  const BENCH_TURN = { findingId: 'f1', forceConfirmation: true, surface: 'bench' }
+
+  it('Explain more sends Build with confirmation from the bench, anchored on the finding', async () => {
+    expect(await explainFinding('p1', finding(), 'bench')).toBe(true)
+    expect(chat.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      'p1',
+      EXPLAIN_FINDING_PROMPT,
+      'do',
+      [],
+      false,
+      undefined,
+      BENCH_TURN
+    )
+    expect(vi.mocked(chat.sendMessage).mock.calls[0]?.[1]).not.toContain(HEADLINE)
+  })
+
+  it('Propose a fix sends the same turn settings, whatever the chat’s own choice is', async () => {
+    chatState.sessions = { p1: { forceConfirmation: false } }
+    vi.mocked(chat.sendMessage).mockResolvedValue(false)
+    expect(await proposeFindingFix('p1', finding(), 'bench')).toBe(false)
+    expect(chat.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      'p1',
+      FIX_FINDING_PROMPT,
+      'do',
+      [],
+      false,
+      undefined,
+      BENCH_TURN
+    )
+  })
+
+  it('opens the sidebar instead of the SOL window', async () => {
+    await explainFinding('p1', finding(), 'bench')
+    expect(useSolSidebarStore.getState().open).toBe(true)
+    expect(open).not.toHaveBeenCalled()
+    useSolSidebarStore.getState().reset()
+    await proposeFindingFix('p1', finding(), 'bench')
+    expect(useSolSidebarStore.getState().open).toBe(true)
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('records the open as sol.sidebar_toggled once, and nothing when the sidebar is open', async () => {
+    await explainFinding('p1', finding(), 'bench')
+    expect(reportSidebarToggled).toHaveBeenCalledExactlyOnceWith('open', 'bench', 'button')
+    await proposeFindingFix('p1', finding(), 'bench')
+    expect(reportSidebarToggled).toHaveBeenCalledOnce()
   })
 })
 

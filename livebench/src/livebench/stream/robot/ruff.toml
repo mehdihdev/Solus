@@ -1,0 +1,4 @@
+# The streamer runs on robots under Python 3.8+: keep ruff (H7's --fix and format) from
+# rewriting this directory into 3.9+ syntax. Everything else is the root law.
+extend = "../../../../../pyproject.toml"
+target-version = "py38"

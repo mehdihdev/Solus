@@ -18,6 +18,7 @@ from solus_api.graph.packet import MAX_SIGNALS_PER_PACKET, TelemetryPacket
 from solus_api.hardware.config import HardwareConfig, TransportKind, unit_for_mode
 
 from livebench.hardware.channel import Channel
+from livebench.hardware.driver import DriverStamps
 from livebench.plugins.lb06.lb06_driver import LINE_TRANSPORTS
 from livebench.plugins.lb06.lb06_lines import LineReader, LineTransportParams
 from livebench.telemetry.normalize import timestamp_from_ns
@@ -123,6 +124,7 @@ class RawLinesSource:
 class RawLinesDriver:
     driver_id: ClassVar[str] = "raw-lines"
     requires_packages: ClassVar[tuple[str, ...]] = ()
+    stamps: ClassVar[DriverStamps] = "host"
     display_name: ClassVar[str] = "Raw numeric lines (user-named channels)"
     transports: ClassVar[frozenset[TransportKind]] = LINE_TRANSPORTS
     params_model: ClassVar[type[BaseModel]] = RawLinesParams

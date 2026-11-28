@@ -337,6 +337,41 @@ commands write their log files into a temporary directory that the survey create
 before it ends, and ROS's middleware may hold short-lived shared-memory files under `/dev/shm`
 while a command runs. A survey that ends normally leaves nothing on the robot computer.
 
+## On a robot computer: Live Bench's streamer (ADR-034, amended 2026-11-23)
+
+Before the card, a probe script on `/usr/bin/python3 -I -S -` reads the computer's facts
+(Python, whether a root-owned copy of the cipher library is present, ROS distros, encoders,
+cameras, CAN interfaces, free disk) and leaves nothing behind: it does not import the cipher
+library (the streamer's own start runs its self-test); its encoder checks keep their cache in
+a temporary directory it creates and removes. SOL's proposal of the card starts it, at most four times a minute per person.
+
+`~/.solus/stream/<sha256>.pyz`: the standard-library streamer (Python 3.8 or later), named by
+the SHA-256 of its bytes, with `stream/` 0700 and the file 0600, owned by the SSH user, written
+by its installer through `/usr/bin/python3 -I -S -` under a temporary name and renamed once its
+digest checks; an older `<sha256>.pyz` in `stream/` is removed then, and nothing in `agent/` is
+ever touched. Solus starts it through `/bin/sh -s` with one constant line, `exec
+/usr/bin/python3 -I -S -B "$HOME/.solus/stream/<sha256>.pyz" <nonce> <link|pull>`, and writes
+nothing more until its hello. It checks its own digest against its name and refuses root. In
+`pull` mode it opens no socket and starts no child. In `link` mode its children, each from a
+constant in its own code: `/bin/sh -c <the reader template> sh <distro> <domain|-> <rmw|->
+<workspace|-> <run dir> <the reader code>`, where the template accepts only a listed distro, a
+domain 0 to 232, a listed middleware, an absolute workspace path the person approved and named
+on the card, sets LOCALHOST discovery and `ROS_LOG_DIR` under the run directory, sources
+`/opt/ros/<distro>/setup.sh` and the workspace's `install/setup.sh` when named, and runs
+`/usr/bin/python3 -I -B -c "$6" "$PYTHONPATH"`; while the reader runs, its ROS middleware holds
+its own local UDP sockets and `/dev/shm` files; `/usr/bin/gst-launch-1.0` or `/usr/bin/ffmpeg`
+with one of the pipelines of `livebench/definitions/stream_encoders.py`, whose only
+substitutions are a `/dev/video<0-99>` path, a width, a height and a frame rate within the
+bench's caps, and pipe descriptors; `/usr/bin/gst-inspect-1.0 <element>` and `/usr/bin/ffmpeg
+-hide_banner -encoders` to find an encoder. Its sockets: one UDP socket for the session's link;
+`127.0.0.1:<port>` UDP only when the person named the port on the card; one receive-only socket
+per CAN interface read. Temporary files: `~/.solus/stream/run/<link id>/` (the ROS log directory
+and the GStreamer registry), removed at the end or at the next start. Recordings:
+`~/.solus/recordings/<run id>/` holds `meta.json`, `.lock` while recording, `<6 digits>.open`
+for the segment being written (renamed `<6 digits>.mcap` when cut), the `.mcap` segments, and
+`done.json` at the stop (0700 and 0600, created exclusively, no link followed), within the caps of ADR-034's amendment, removed only after a
+digest-checked copy or by the person.
+
 ## Ground rules (all `~/.solus` files)
 
 1. **JSON only** for machine-written files (the companion's zero-YAML posture stands). The

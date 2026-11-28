@@ -17,8 +17,10 @@ A tick, in ONE transaction:
    envelope's is converted when `convert_unit` scales between the two (a simulated joint's rad
    against a real part's deg) and dropped otherwise. Each drop is logged once a channel;
 2. loads the parts' envelopes — through the ONE `EnvelopeCache` the graph-changed fan-out drops,
-   with the robot's baseline run for the learned bounds (M56) — and the graph around the parts
-   through `to_graph_context`;
+   with the band a baseline session measured on each part (`attrs.measured`, which also stamps
+   the cache key) and, for the learned bounds, the baseline run of each part's ROOT (M56; asked
+   once per root: `SessionView.root_of`, a part's robot, else the part itself) — and the graph
+   around the parts through `to_graph_context`;
 3. judges the new samples in `tick_seconds`-wide event-time windows, so a fast replay's minute is
    sixty windows, as real time would have had (a silent tick is one window, where only
    `stream_gap`, the one wall-clock rule, can fire). A part's `WindowContext` holds each channel's
@@ -26,32 +28,34 @@ A tick, in ONE transaction:
    the window (`judged_through`), the session's other parts (`peers`) and its latest hit per rule
    (`prior_hits`). Rules run until the window has spent its CPU budget (`time.perf_counter`):
    `cpu_budget_ms` (20 ms) or, when more, `cpu_budget_ms_per_part` (10 ms) for each part the session
-   streams. The rest are skipped and counted in one log line a tick, and the next tick starts at
-   the first rule skipped, so while at least half the rules fit, every rule runs in any two
-   consecutive ticks.
+   streams. The rest are skipped and counted in one log line a tick and on each part's checks
+   (`rules_skipped`), and the next tick starts at the first rule skipped, so while at least half
+   the rules fit, every rule runs in any two consecutive ticks.
    A rule that raises is skipped, said once;
 4. coalesces each window's hits per subject — a hit's first subject, what it is about — into the
    highest-precedence rule's (`PRECEDENCE`), the folded ids in `evidence.also`: a stall is one
    finding on its servo, while another subject or a later window raises its own;
 5. raises each through `raise_finding` (`source="observer"`, `bucket=str(session_id)`: a session's
-   re-raise bumps one node's `count`) and records on the robot what the rules could not judge for
-   want of a channel, relation or fact (`attrs.missing_signals`: a part is assessed at its first
-   window with samples and again when its channels grow; the list is written when it changes).
+   re-raise bumps one node's `count`), `evidence.robot_id` the root of the part whose window
+   showed it, and keeps what could and could not be checked in the session's `CheckLedger`
+   (`session_checks.py`). A ROBOT root's `attrs.missing_signals` is written from it when its
+   list changes; a part bound on its own is its own root and gets no attrs write.
 
-After the commit: a marker on the bench event ring for each channel of a finding's part at its
-first raise this session, the finding id attached server-side; then `on_raised(robot_id,
-finding_ids)`, the narration's hook, whose failure never stops observation. Shared code: no vendor,
-connector or simulator name (the hygiene ratchets sweep this package).
+After the commit: the session is handed its `SessionChecks` when they changed; a marker on the
+bench event ring for each channel of a finding's part at its first raise this session, the finding
+id attached server-side; then `on_raised(root, finding_ids)` once per root, the narration's hook,
+whose failure never stops observation. The ledger is display: a failure in it is logged once a
+session and the tick goes on. Shared code: no vendor, connector or simulator name (the hygiene
+ratchets sweep this package).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import time
 from bisect import bisect_left, bisect_right
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -72,15 +76,22 @@ from solus_api.livebench.findings.envelopes import (
     convert_unit,
     load_envelope_inputs,
 )
+from solus_api.livebench.findings.measure_limits import measure_quantities
+from solus_api.livebench.findings.measured_bands import band_of_samples, measured_stamp
 from solus_api.livebench.findings.rules.rule_base import (
     TREND_HORIZON_SECONDS,
     RuleHit,
     WindowContext,
-    entity_label,
-    unmet,
 )
+from solus_api.livebench.findings.session_checks import CheckLedger, write_missing_signals
+from solus_api.livebench.findings.window_folding import coalesce, window_ends
 from solus_api.livebench.runs import store as run_store
 from solus_api.livebench.runs.analysis import _STILL_TOLERANCE
+from solus_api.livebench.runs.run_signal_reader import (
+    RecordedRunReader,
+    part_overview_keys,
+    segment_fetcher,
+)
 from solus_api.livebench.scene.part_bindings import channel_for_quantity
 from solus_api.models import Domain, GraphEntity, utcnow
 from solus_api.orchestration.gateway import default_orchestration_config
@@ -95,37 +106,16 @@ if TYPE_CHECKING:
     from solus_api.hardware.config import PartConfig
     from solus_api.livebench.bench_router import BenchEventRing
     from solus_api.livebench.findings.envelopes import Envelope, EnvelopeCache, EnvelopeInputs
+    from solus_api.livebench.findings.measured_bands import ChannelBands, MeasuredBand
     from solus_api.livebench.findings.rules.rule_base import SignalRule
+    from solus_api.livebench.findings.session_checks import DropReason
+    from solus_api.livebench.findings.window_folding import Hit
     from solus_api.livebench.runs.models import RunManifest
     from solus_api.livebench.sessions import SessionView
     from solus_api.storage import ArtifactStore
 
 logger = logging.getLogger("solus.livebench.findings.window_evaluator")
 
-#: One subject's hits in a window are one finding: the first of these rules' (the mechanism before
-#: the symptom; the plan's partial order kept inside), the others named in `evidence.also`. A rule
-#: this does not list comes after all of them.
-PRECEDENCE: Final = (
-    "tracking_error_stall",
-    "tracking_error_slip",
-    "tracking_oscillation",
-    "body_lag",
-    "error_flag",
-    "current_over_rating",
-    "controller_reset_under_load",
-    "rail_sag_correlated",
-    "command_exceeds_limit",
-    "command_rate_exceeds_limit",
-    "temp_trend_to_limit",
-    "time_to_limit",
-    "noise_tracks_motor_activity",
-    "sensor_frozen",
-    "sensor_out_of_range",
-    "rate_drift",
-    "stream_gap",
-)
-#: The robot's `missing_signals` lists at most this many `<part>: <need>` lines.
-MAX_MISSING_SIGNALS: Final = 64
 #: A sample dated more than this past the evaluator's wall clock is a device's clock glitch: it is
 #: dropped before it moves its channel's cursor, the frontier or any rule (said once a channel),
 #: or one far-future timestamp would park the cursor there and blind the channel for the session.
@@ -147,10 +137,7 @@ RELATIONS: Final[tuple[str, ...]] = (
     RelationType.READS,
 )
 _HORIZON: Final = timedelta(seconds=TREND_HORIZON_SECONDS)
-_RANK: Final = {rule_id: rank for rank, rule_id in enumerate(PRECEDENCE)}
 _ENVELOPES: Final = default_orchestration_config().envelopes
-
-type Hit = tuple[UUID, RuleHit]  # a hit, with the part whose window showed it
 
 
 @dataclass
@@ -168,7 +155,7 @@ class _Track:
 class _Tick:
     """One tick's reads: the session, the wall clock, the CPU budget of each of its windows, the
     graph around the parts (its entities by id), and per live part its envelopes by quantity, its
-    channels and its position tolerance."""
+    channels, its position tolerance and the bands a baseline session measured on its channels."""
 
     view: SessionView
     now: datetime
@@ -178,6 +165,7 @@ class _Tick:
     envelopes: dict[UUID, dict[str, Envelope]]
     channels: dict[UUID, tuple[str, ...]]
     tolerance: dict[UUID, float]
+    bands: dict[UUID, Mapping[str, MeasuredBand]]
 
 
 @dataclass(frozen=True)
@@ -189,36 +177,6 @@ class _Found:
     hit: RuleHit
     also: tuple[str, ...]
     seen: dict[str, datetime]
-
-
-def coalesce(hits: Iterable[Hit]) -> list[tuple[UUID, RuleHit, tuple[str, ...]]]:
-    """One window's hits, one per subject (a hit's first subject, what it is about): the
-    highest-precedence rule's, with the other rules' ids in precedence order."""
-    by_subject: dict[UUID, list[Hit]] = {}
-    for part, hit in hits:
-        by_subject.setdefault(hit.subjects[0] if hit.subjects else part, []).append((part, hit))
-    folded: list[tuple[UUID, RuleHit, tuple[str, ...]]] = []
-    for group in by_subject.values():
-        ranked = sorted(group, key=lambda item: _RANK.get(item[1].rule_id, len(_RANK)))
-        (part, best), rest = ranked[0], ranked[1:]
-        also = tuple(dict.fromkeys(hit.rule_id for _, hit in rest if hit.rule_id != best.rule_id))
-        folded.append((part, best, also))
-    return folded
-
-
-def window_ends(base: datetime, fresh: Sequence[datetime], width: float) -> list[datetime]:
-    """Where the event-time windows holding the new samples (`fresh`) end: `base` (the newest time
-    judged before, else the oldest of them) to the newest, cut into about `width` seconds each,
-    only those holding a sample — one far-off timestamp is one more window, never a million."""
-    newest = max(fresh)
-    span = (newest - base).total_seconds()
-    count = max(1, round(span / width))
-    step = span / count
-    indices = {
-        min(count, max(1, math.ceil((at - base).total_seconds() / step))) if step > 0 else count
-        for at in fresh
-    }
-    return [newest if k == count else base + timedelta(seconds=step * k) for k in sorted(indices)]
 
 
 def _stamp(sample: RecentSample) -> datetime:
@@ -277,8 +235,9 @@ def _finding_evidence(
     view: SessionView, item: _Found, sources: Mapping[str, str | None]
 ) -> dict[str, Any]:
     """A hit's evidence as its finding carries it: its causes, the code site's source (from the
-    code entity's row), the folded rule ids, and the session's robot and id — set last, so no
-    rule's key stands in for them."""
+    code entity's row), the folded rule ids, and the root of the part whose window showed it
+    (`robot_id`: its robot, else the part itself) with the session's id — set last, so no rule's
+    key stands in for them."""
     evidence: dict[str, Any] = {
         **item.hit.evidence,
         "causes": [cause.model_dump(mode="json") for cause in item.hit.causes],
@@ -290,7 +249,10 @@ def _finding_evidence(
         evidence["also"] = list(item.also)
     if view.sim:  # SOLUSDEV-322 P5-T3: a simulated session's finding says so
         evidence["sim"] = True
-    return {**evidence, "robot_id": str(view.robot_entity_id), "session_id": str(view.session_id)}
+    if view.recorded:  # SOLUSDEV-330 P6: a recording judged offline: its finding says so
+        evidence["recorded"] = True
+    root = view.root_of(item.part_id)
+    return {**evidence, "robot_id": str(root), "session_id": str(view.session_id)}
 
 
 async def _code_sources(
@@ -337,6 +299,7 @@ class WindowEvaluator:
         artifact_ttl_seconds: int = 3600,
         now: Callable[[], datetime] = utcnow,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        ledger: CheckLedger | None = None,
     ) -> None:
         self._buffer = buffer
         self._sessionmaker = sessionmaker
@@ -353,10 +316,10 @@ class WindowEvaluator:
         self._now = now
         self._sleep = sleep
         self._tracks: dict[UUID, _Track] = {}
-        self._baseline: tuple[UUID, RunManifest | None] | None = None
-        #: part → (the channels it was assessed with, its `<part>: <need>` lines)
-        self._assessed: dict[UUID, tuple[frozenset[str], tuple[str, ...]]] = {}
-        self._missing_listed: list[str] | None = None
+        #: root → (its baseline run, that run's manifest once it loaded, its recording's bands)
+        self._baseline: dict[UUID, tuple[UUID, RunManifest | None, ChannelBands | None]] = {}
+        self._ledger = ledger if ledger is not None else CheckLedger()
+        self._ledger_failed = False
         self._marked: set[UUID] = set()
         self._broken: set[str] = set()
         self._off_unit: set[tuple[UUID, str]] = set()
@@ -381,6 +344,8 @@ class WindowEvaluator:
         """One tick; the ids of the findings it raised, each once. Never two at a time (the
         session's ticker runs them in turn)."""
         streamed = {part: dict(channels) for part, channels in view.parts.items()}
+        for part in self._tracks.keys() - streamed.keys():  # at rest: its gap clock starts again
+            self._tracks[part].arrived.clear()
         if not streamed:
             return []
         async with self._sessionmaker() as db:
@@ -391,16 +356,18 @@ class WindowEvaluator:
             found = await self._judge(reads, before, fresh)
             self._prune(reads.envelopes)
             raised = await self._raise(db, reads, found)
-            listed = self._missing_list()
-            wrote = listed is not None and await self._write_missing(db, view, listed)
-            if raised or wrote:
+            # each root's `missing_signals` that changed; written on robot roots only
+            listed = self._checked(view, self._ledger.missing_changes) or {}
+            wrote = [
+                await write_missing_signals(db, view.project_id, root, lines, lock=lock_project)
+                for root, lines in listed.items()
+            ]
+            if raised or any(wrote):
                 await db.commit()
-        if listed is not None:
-            self._missing_listed = listed
+        self._checked(view, self._show_checks, view, reads.now, listed)
         self._mark(reads, raised)
-        ids = list(dict.fromkeys(finding_id for finding_id, _ in raised))
-        await self._tell(view, ids)
-        return ids
+        await self._tell(view, raised)
+        return list(dict.fromkeys(finding_id for finding_id, _ in raised))
 
     # ------------------------------------------------------------------------ reads
 
@@ -412,9 +379,17 @@ class WindowEvaluator:
         inputs = await load_envelope_inputs(db, view.project_id, streamed)
         if not inputs:
             return None
-        manifest, run_id = await self._baseline_run(db, view)
+        roots = {view.root_of(part) for part in inputs}
+        runs = {root: await self._baseline_run(db, view, root) for root in roots}
         envelopes = {
-            part: await self._envelopes(db, view.project_id, part, one, manifest, run_id)
+            part: await self._envelopes(
+                db,
+                view.project_id,
+                part,
+                one,
+                *runs[view.root_of(part)],
+                streamed=tuple(streamed[part]),
+            )
             for part, one in inputs.items()
         }
         hood = await load_neighborhood(
@@ -434,24 +409,32 @@ class WindowEvaluator:
             tolerance={
                 part: _tolerance(envelopes[part], one.config) for part, one in inputs.items()
             },
+            bands={part: one.measured for part, one in inputs.items()},
         )
 
     async def _baseline_run(
-        self, db: AsyncSession, view: SessionView
-    ) -> tuple[RunManifest | None, UUID | None]:
-        """The robot's baseline run — manifest and id (M56) — loaded once a baseline, as the
-        session's owner; none without an artifact store or an owner, or when it does not load."""
-        run = await run_store.baseline_for(db, view.project_id, view.robot_entity_id)
-        if run is None or self._artifacts is None or view.owner_user_id is None:
-            return None, None
-        if self._baseline is None or self._baseline[0] != run.id:
-            self._baseline = (run.id, None)
+        self, db: AsyncSession, view: SessionView, root: UUID
+    ) -> tuple[RunManifest | None, UUID | None, ChannelBands | None]:
+        """The baseline run of `root` — manifest, id (M56) and, for a run with a full-rate
+        recording, the bands of its parts' overview channels from every sample (one
+        `samples_of_channels`) — loaded once a baseline, as the session's owner; none without an
+        artifact store or an owner (not even asked: a recorded view has no owner), or when it does
+        not load."""
+        if self._artifacts is None or view.owner_user_id is None:
+            return None, None, None
+        run = await run_store.baseline_for(db, view.project_id, root)
+        if run is None:
+            return None, None, None
+        held = self._baseline.get(root)
+        if held is None or held[0] != run.id:
+            held = self._baseline[root] = (run.id, None, None)
             try:
                 record = await run_store.record(db, view.project_id, run.id)
                 manifest = await run_store.load(
                     db, self._artifacts, record, view.owner_user_id, self._artifact_ttl
                 )
-                self._baseline = (run.id, manifest)
+                bands = await self._recorded_bands(db, record, manifest, view.owner_user_id)
+                held = self._baseline[root] = (run.id, manifest, bands)
             except Exception as exc:  # an optional source: without it, no learned bounds
                 logger.warning(
                     "window evaluator: baseline run %s unreadable (%s), no learned bounds %s",
@@ -459,8 +442,20 @@ class WindowEvaluator:
                     type(exc).__name__,
                     _where(view),
                 )
-        loaded = self._baseline[1]
-        return loaded, run.id if loaded is not None else None
+        return held[1], run.id if held[1] is not None else None, held[2]
+
+    async def _recorded_bands(
+        self, db: AsyncSession, record: GraphEntity, manifest: RunManifest, owner: UUID
+    ) -> ChannelBands | None:
+        """The bands of a baseline with segments (None without: its sample is read as before)."""
+        if not manifest.segments or self._artifacts is None:
+            return None
+        fetch = segment_fetcher(
+            db, self._artifacts, record, user_id=owner, ttl_seconds=self._artifact_ttl
+        )
+        keys = part_overview_keys(manifest)
+        read = await RecordedRunReader(fetch).samples_of_channels(record, manifest, keys)
+        return {key: band for key, one in read.items() if (band := band_of_samples(one))}
 
     async def _envelopes(
         self,
@@ -470,12 +465,21 @@ class WindowEvaluator:
         inputs: EnvelopeInputs,
         manifest: RunManifest | None,
         run_id: UUID | None,
+        bands: ChannelBands | None,
+        *,
+        streamed: Collection[str] = (),
     ) -> dict[str, Envelope]:
-        """The part's envelopes by quantity, through the shared cache: built and put on a miss."""
+        """The part's envelopes by quantity, through the shared cache: built and put on a miss. A
+        key's last stamp is the run its channel was measured in, else the root's baseline run.
+        The six quantities, then each stream measure a declared or `streamed` channel names."""
         found: dict[str, Envelope] = {}
-        for quantity in QUANTITIES:
+        channels = inputs.config.telemetry if inputs.config is not None else ()
+        names = (*(channel.name for channel in channels), *streamed)
+        for quantity in (*QUANTITIES, *measure_quantities(names)):
+            channel = channel_for_quantity(channels, quantity)
+            stamp = measured_stamp(inputs.measured, channel.name if channel else None) or run_id
             key = EnvelopeKey(
-                project_id, part_id, quantity, inputs.config_version, inputs.definition_id, run_id
+                project_id, part_id, quantity, inputs.config_version, inputs.definition_id, stamp
             )
             envelope = await self._cache.get(key)
             if envelope is None:
@@ -490,6 +494,8 @@ class WindowEvaluator:
                     expected=inputs.expected,
                     baseline_run=manifest,
                     envelopes=_ENVELOPES,
+                    measured=inputs.measured,
+                    bands=bands,
                 )
                 if envelope is not None:
                     await self._cache.put(key, envelope)
@@ -556,9 +562,12 @@ class WindowEvaluator:
     def _said_once(
         self, said: set[tuple[UUID, str]], why: str, tick: _Tick, part: UUID, channel: str
     ) -> None:
-        """One warning a session per (part, channel) for each reason its samples are dropped."""
+        """One warning a session per (part, channel) for each reason its samples are dropped, and
+        the drop on the session's checks."""
         if (part, channel) not in said:
             said.add((part, channel))
+            reason: DropReason = "future" if said is self._future else "off_unit"
+            self._checked(tick.view, self._ledger.note_dropped, part, channel, reason)
             logger.warning(
                 "window evaluator drops samples %s part=%s channel=%r %s",
                 why,
@@ -594,7 +603,10 @@ class WindowEvaluator:
         skipped, ran = 0, len(self._rules)
         for end in ends:
             contexts = self._contexts(tick, judged, end)
-            self._assess(tick, contexts)
+            root_of = tick.view.root_of
+            self._checked(
+                tick.view, self._ledger.assess, tick.graph, contexts, self._rules, root_of
+            )
             hits, missed, whole = self._evaluate(tick, contexts)
             skipped += missed
             ran = min(ran, whole)
@@ -634,7 +646,7 @@ class WindowEvaluator:
         return {
             part: WindowContext(
                 part_id=part,
-                robot_id=tick.view.robot_entity_id,
+                robot_id=tick.view.root_of(part),
                 session_id=tick.view.session_id,
                 now=tick.now,
                 samples=samples,
@@ -645,23 +657,10 @@ class WindowEvaluator:
                 tolerance=tick.tolerance[part],
                 judged_through=dict(judged[part]),
                 peers={other: streams for other, streams in shown.items() if other != part},
+                bands=tick.bands[part],
             )
             for part, samples in shown.items()
         }
-
-    def _assess(self, tick: _Tick, contexts: Mapping[UUID, WindowContext]) -> None:
-        """Note, for each part that streams, what each rule could not judge it for
-        (`rule_base.unmet`) as `<part>: <need>` — the robot's `missing_signals` — and again
-        whenever the part's channels grow, a later packet bringing one a rule needed."""
-        for part, context in contexts.items():
-            channels, assessed = frozenset(context.samples), self._assessed.get(part)
-            if not any(context.samples.values()) or (assessed and channels <= assessed[0]):
-                continue
-            label = entity_label(tick.graph, part)
-            lines = (
-                f"{label}: {need}" for rule in self._rules for need in unmet(rule.needs, context)
-            )
-            self._assessed[part] = (channels, tuple(lines))
 
     def _evaluate(
         self, tick: _Tick, contexts: Mapping[UUID, WindowContext]
@@ -679,6 +678,7 @@ class WindowEvaluator:
             for part, context in contexts.items():
                 if (time.perf_counter() - started) * 1000 > tick.budget_ms:
                     skipped += 1
+                    self._checked(tick.view, self._ledger.note_skipped, part)
                     continue
                 try:
                     hits.extend((part, hit) for hit in rule.evaluate(context))
@@ -723,29 +723,27 @@ class WindowEvaluator:
             raised.append(((await raise_finding(db, tick.view.project_id, spec)).id, item))
         return raised
 
-    def _missing_list(self) -> list[str] | None:
-        """What the robot's `missing_signals` should now say, from the parts' current
-        assessments (a list that may shrink); None before the session's first assessment and
-        while it says so already."""
-        if not self._assessed:
-            return None
-        lines = {line for _, part_lines in self._assessed.values() for line in part_lines}
-        listed = sorted(lines)[:MAX_MISSING_SIGNALS]
-        return None if listed == self._missing_listed else listed
+    def _show_checks(
+        self, view: SessionView, now: datetime, listed: Mapping[UUID, list[str]]
+    ) -> None:
+        """After the commit: the lists the tick handled are the roots' own now (a tick that
+        failed asks again), and the session is handed its checks when they changed."""
+        self._ledger.listed(listed)
+        if view.checks is not None and self._ledger.changed():
+            view.checks(self._ledger.snapshot(view.session_id, now))
 
-    async def _write_missing(self, db: AsyncSession, view: SessionView, listed: list[str]) -> bool:
-        """`listed` as the robot's `attrs.missing_signals` (attrs reassigned, the version bumped),
-        under the project lock like every robot-attrs writer — re-entrant, so free once a finding
-        was raised — and read after it; False when it says so already or the robot is gone."""
-        await lock_project(db, view.project_id)
-        robot = await db.get(GraphEntity, view.robot_entity_id, populate_existing=True)
-        if robot is None or robot.project_id != view.project_id or robot.deleted_at is not None:
-            return False
-        if robot.attrs.get("missing_signals") == listed:
-            return False
-        robot.attrs = {**robot.attrs, "missing_signals": listed}
-        robot.version += 1
-        return True
+    def _checked[**P, T](
+        self, view: SessionView, call: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+    ) -> T | None:
+        """A call into the check ledger. What a session's checks show is display, never the
+        detector's to fail on: a failure is logged once a session and the tick goes on (None)."""
+        try:
+            return call(*args, **kwargs)
+        except Exception:
+            if not self._ledger_failed:
+                self._ledger_failed = True
+                logger.exception("window evaluator check ledger failed %s", _where(view))
+            return None
 
     def _mark(self, tick: _Tick, raised: Sequence[tuple[UUID, _Found]]) -> None:
         """At a finding's first raise this session, a marker on each channel its part streamed in
@@ -773,12 +771,17 @@ class WindowEvaluator:
                     continue
                 self._ring.append(tick.view.project_id, marker, finding_id=finding_id)
 
-    async def _tell(self, view: SessionView, ids: list[UUID]) -> None:
-        """`on_raised(robot_id, finding_ids)` after the commit; a failure is logged and swallowed:
-        narration never stops observation."""
-        if not ids or self._on_raised is None:
+    async def _tell(self, view: SessionView, raised: Sequence[tuple[UUID, _Found]]) -> None:
+        """`on_raised(root, finding_ids)` after the commit, once per root with the findings its
+        parts' windows raised (each id once); a failure is logged and swallowed: narration never
+        stops observation."""
+        if self._on_raised is None:
             return
-        try:
-            await self._on_raised(view.robot_entity_id, ids)
-        except Exception:
-            logger.exception("window evaluator on_raised failed %s", _where(view))
+        by_root: dict[UUID, dict[UUID, None]] = {}
+        for finding_id, item in raised:
+            by_root.setdefault(view.root_of(item.part_id), {})[finding_id] = None
+        for root, ids in by_root.items():
+            try:
+                await self._on_raised(root, list(ids))
+            except Exception:
+                logger.exception("window evaluator on_raised failed %s", _where(view))

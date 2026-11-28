@@ -1,5 +1,3 @@
-import { CadBindings } from './CadBindings'
-import { CadImport } from './CadImport'
 import { useEffect, useState } from 'react'
 import { listEntities, uploadArtifact, type Entity } from '../../../lib/api/resources'
 import { useAuthStore } from '../../../store/authStore'
@@ -62,7 +60,7 @@ function ScopedScenePanel({
   const [error, setError] = useState<string | null>(null)
   const [poses, setPoses] = useState<Record<string, DisplayPose>>({})
   const [refresh, setRefresh] = useState(0)
-  const values = useSceneValues(projectId, models, generation, paused)
+  const values = useSceneValues(projectId, models, paused)
   useEffect(() => {
     if (paused) return
     let live = true,
@@ -182,11 +180,6 @@ function ScopedScenePanel({
               ))}
             </select>
           </label>
-          <CadImport
-            projectId={projectId}
-            robotId={robotId}
-            onImported={() => setRefresh((n) => n + 1)}
-          />
           <label>
             Local URDF or MJCF
             <input
@@ -284,11 +277,6 @@ function ScopedScenePanel({
         {models.map((model) => (
           <article key={model.id} aria-label={model.name}>
             <h3>{model.name}</h3>
-            <CadBindings
-              projectId={projectId}
-              model={model}
-              onSaved={() => setRefresh((v) => v + 1)}
-            />
             <p>
               Revision {model.source_revision ?? model.version} ·{' '}
               {model.model.joints.filter((joint) => joint.type !== 'fixed').length} moving joints

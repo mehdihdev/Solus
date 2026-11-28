@@ -775,3 +775,39 @@ def test_sim_tool_descriptions_say_when_to_use_them() -> None:
         for name, text in table.items():
             assert text.endswith(".") and text.count(". ") == 0, (name, text)
             assert "when " in text.lower(), (name, text)
+
+
+def test_the_bench_note_follows_the_hardware_note_and_precedes_the_user_layers() -> None:
+    """SOLUSDEV-330 P1-18: the bench note is Solus-authored, so it sits with the hardware note,
+    before any fenced user layer; it names the reasoning (what can be checked, a limit outranks
+    a measured band, compare only with a listed session, the baseline is a card) and no vendor."""
+    from solus_api.agent.prompt import BENCH_NOTE, BENCH_SESSIONS_NOTE, HARDWARE_NOTE
+
+    for key in (
+        "cannot be checked",
+        "outranks",
+        "bench.list_runs",
+        "ask_user",
+        "bench.set_baseline",
+    ):
+        assert key in BENCH_NOTE, key
+    for note in (BENCH_NOTE, BENCH_SESSIONS_NOTE):
+        assert not re.search(r"\b(arduino|esp32|teensy|mujoco|isaac)\b", note, re.IGNORECASE)
+    text = system_prompt(
+        SolMode.GUIDE, "Prefer metric.", hardware=True, bench=True, bench_sessions=True, nonce="n0"
+    )
+    assert text.count(BENCH_NOTE) == 1 and text.count(BENCH_SESSIONS_NOTE) == 1
+    assert text.index(HARDWARE_NOTE) < text.index(BENCH_NOTE) < text.index("<<<SOLUS-DATA n0 ")
+
+
+def test_the_bench_sessions_note_says_a_stop_also_stops_a_routine() -> None:
+    """SOLUSDEV-330 (after the merge of the routine tool, M2-01): stopping a bench session or
+    its recording first stops a hardware routine running in it, so the note that says these
+    tools "only listen or record" also says so; SOL must not tell a person that stopping the
+    session leaves the arm moving. The note stays one line and names no vendor."""
+    from solus_api.agent.prompt import BENCH_SESSIONS_NOTE
+
+    assert "only listen or record" in BENCH_SESSIONS_NOTE
+    assert "also stops a hardware routine" in BENCH_SESSIONS_NOTE
+    assert "the arm holds" in BENCH_SESSIONS_NOTE
+    assert "\n" not in BENCH_SESSIONS_NOTE and len(BENCH_SESSIONS_NOTE) <= 320

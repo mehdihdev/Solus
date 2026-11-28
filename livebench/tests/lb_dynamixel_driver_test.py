@@ -3,6 +3,7 @@ a recorded channel; names signals `<part>.position` from the config, converts ti
 part's calibration mode, and pays one sample — never the stream — for junk on the bus."""
 
 import asyncio
+import threading
 import uuid
 from typing import Any
 
@@ -190,6 +191,34 @@ async def test_addresses_that_are_not_servo_ids_are_skipped() -> None:
 
     assert packet.values == {"addr_1.position": 2048.0}
     assert [f.payload for f in channel.sent] == [dxl_read_request(1, PRESENT_POSITION)]
+
+
+class _StalledCloseChannel(ReplayChannel):
+    """A port whose close is stuck (a relayed port on a stalled robot computer) until released."""
+
+    def __init__(self) -> None:
+        super().__init__(TransportKind.USB_SERIAL, IDENTITY, [])
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def close(self) -> None:
+        self.entered.set()
+        self.release.wait(2)
+        self.closed = True
+
+
+async def test_aclose_closes_the_port_off_the_event_loop() -> None:
+    """P12 K10(b): a close stuck on the link never blocks the event loop's other work."""
+    channel, registry = _StalledCloseChannel(), DriverRegistry()
+    registry.register(DynamixelDriver)
+    config = _dxl_config(bus_map=[{"protocol": "dynamixel-2", "address": "1"}])
+    closing = asyncio.ensure_future(registry.open_source(config, channel).aclose())
+    try:
+        await asyncio.wait_for(asyncio.to_thread(channel.entered.wait, 2), timeout=3)
+        assert not closing.done() and not channel.closed  # the loop ran while close was stuck
+    finally:
+        channel.release.set()
+        await asyncio.wait_for(closing, timeout=3)
+    assert channel.closed
 
 
 def test_params_are_bounded_and_default_to_the_factory_baud() -> None:

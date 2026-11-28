@@ -102,3 +102,29 @@ def test_unregister_removes_the_ops() -> None:
     ports.unregister(token)
     assert _port_refused(ports).reason == "not_here"
     held.close()
+
+
+def test_the_same_ref_under_two_owners_never_crosses() -> None:
+    """This computer and a robot computer can each hold an adapter with one USB serial (clone
+    adapters share serials): each registration is its own serial owner's, so one never closes
+    or answers for the other (SOLUSDEV-330 P12, the commit check on f129e932)."""
+    _, held_here, ports = _setup()
+    there = SerialOwner()
+    held_there = there.hold(REF, Claimant.of("session", PROJECT, USER), _loop)
+    mine: Any = FakeOps()
+    theirs: Any = FakeOps()
+    ports.register(REF, mine)
+    ports.register(REF, theirs, owner=there)
+    assert not mine.closed and not theirs.closed
+    assert ports.port_for(REF, PROJECT, USER) is mine
+    assert ports.port_for(REF, PROJECT, USER, owner=there) is theirs
+    held_there.close()
+    held_here.close()
+
+
+def test_a_ref_registered_only_under_another_owner_is_not_here() -> None:
+    _, held, ports = _setup()
+    elsewhere: Any = FakeOps()
+    ports.register(REF, elsewhere, owner=SerialOwner())
+    assert _port_refused(ports).reason == "not_here"
+    held.close()
