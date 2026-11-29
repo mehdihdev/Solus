@@ -137,20 +137,28 @@ def settle_decisions(
 
 
 def enrich_history(rows: Sequence[tuple[str, str, object]]) -> tuple[tuple[str, str], ...]:
-    """Keep newest rows within the existing fence budget, without lifting tools/actions."""
-    selected: list[tuple[str, str]] = []
+    """Keep newest rows within the existing fence budget, without lifting tools/actions.
+
+    SOLUSDEV-330: every kept row's text is placed first and tool evidence spends only
+    what is left, newest first. Spending the budget on evidence first let a few large
+    reads push the person's own request out of context."""
+    texts = [(role, _text(content)) for role, content, _ in rows]
+    kept: list[int] = []  # newest first
     remaining = _HISTORY_CAP
-    for role, content, attrs in reversed(rows):
-        text = _text(content)
-        evidence = _evidence(role, attrs)
-        candidate = (role, text + evidence)
-        # Match the outer history object's JSON escaping, not raw string length.
-        cost = _row_cost(role, candidate[1])
-        if cost > remaining:
-            candidate = (role, text)
-            cost = _row_cost(role, text)
+    for index in reversed(range(len(rows))):
+        cost = _row_cost(*texts[index])
         if cost > remaining:
             break
-        selected.append(candidate)
+        kept.append(index)
         remaining -= cost
-    return tuple(reversed(selected))
+    shown = {index: texts[index][1] for index in kept}
+    for index in kept:
+        role, _content, attrs = rows[index]
+        evidence = _evidence(role, attrs)
+        if not evidence:
+            continue
+        extra = _row_cost(role, shown[index] + evidence) - _row_cost(role, shown[index])
+        if extra <= remaining:
+            shown[index] += evidence
+            remaining -= extra
+    return tuple((texts[index][0], shown[index]) for index in reversed(kept))
