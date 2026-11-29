@@ -507,3 +507,14 @@ async def test_snap_and_relative_refuse_a_reference_instance() -> None:
         await call({**SNAP, "reference_instance_id": "jaw/1"}, preview=True)
     with pytest.raises(ConnectorError):
         await call({**NUDGE, "reference_instance_id": "jaw/1"}, preview=True)
+
+
+def test_align_says_its_reference_is_the_part_the_new_part_was_modelled_on() -> None:
+    """Live 2026-11-29: in an imported STEP studio every part shares one Part Studio, and SOL
+    aligned a bracket sketched on the wrist block to the base mounting plate instead."""
+    text = (
+        OPERATION.description
+        + OPERATION.params["properties"]["reference_instance_id"]["description"]
+    )
+    assert "sketched on" in text and "modelled" in text
+    assert "own local frame" in text

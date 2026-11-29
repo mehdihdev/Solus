@@ -439,9 +439,11 @@ MOVE_OPERATIONS = (
             "accepts, so to attach an inserted part: create a connector on each, snap, then "
             "fasten. mode=relative turns it rotate_deg about a world axis through its origin, "
             "then moves it translate_mm. mode=align gives it the pose of reference_instance_id, "
-            "a part from the SAME Part Studio, so it sits where it was modelled relative to "
-            "that part (e.g. a bracket sketched on it). Solus computes the pose; the readback "
-            "must match it. "
+            "which must be an instance of the very part it was modelled on (the part whose face "
+            "it was sketched on) from the same Part Studio: an imported studio keeps each part "
+            "in its own local frame, so any other part puts it in the wrong place. Insert it "
+            "into the assembly where that part is a top-level instance. Solus computes the "
+            "pose; the readback must match it. "
             "Requires approval."
         ),
         params={
@@ -455,7 +457,9 @@ MOVE_OPERATIONS = (
                 "mode": {"type": "string", "enum": ["snap", "relative", "align"]},
                 "reference_instance_id": {
                     **_ID,
-                    "description": "align: instance from the same Part Studio to take the pose of.",
+                    "description": (
+                        "align: an instance of the part it was sketched on and modelled against."
+                    ),
                 },
                 "source_connector_id": {**_ID, "description": "snap: connector on the instance."},
                 "target_connector_id": {**_ID, "description": "snap: connector to sit on."},
