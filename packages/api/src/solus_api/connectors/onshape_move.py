@@ -48,8 +48,9 @@ class MoveArgs(BaseModel):
     element_id: Identity
     workspace_id: Identity | None = None
     instance_id: _TOKEN
-    mode: Literal["snap", "relative"]
+    mode: Literal["snap", "relative", "align"]
     source_connector_id: _TOKEN | None = None
+    reference_instance_id: _TOKEN | None = None
     target_connector_id: _TOKEN | None = None
     translate_mm: Annotated[list[_MM], Field(min_length=3, max_length=3)] = [0.0, 0.0, 0.0]
     rotate_deg: Annotated[float, Field(ge=-360, le=360)] = 0.0
@@ -58,6 +59,16 @@ class MoveArgs(BaseModel):
     @model_validator(mode="after")
     def _one_mode(self) -> MoveArgs:
         given = self.model_fields_set
+        if self.mode == "align":
+            if (
+                any(f in given for f in (*_RELATIVE_FIELDS, *_SNAP_FIELDS))
+                or not self.reference_instance_id
+                or self.reference_instance_id == self.instance_id
+            ):
+                raise ValueError("align takes one other instance's id only")
+            return self
+        if "reference_instance_id" in given:
+            raise ValueError("only align takes a reference instance")
         if self.mode == "snap":
             if any(f in given for f in _RELATIVE_FIELDS) or not all(
                 getattr(self, f) for f in _SNAP_FIELDS
@@ -143,6 +154,30 @@ def snap_pose(root: dict[str, Any], path: tuple[str, ...], source: str, target: 
     return _rigid(_mul(_mul(world, _FLIP), _inverse(_local(source_feature))))
 
 
+def aligned_pose(
+    root: dict[str, Any],
+    instance_id: str,
+    reference_id: str,
+    poses: dict[tuple[str, ...], Any],
+) -> list[float]:
+    """The pose of `reference_id`, for a part modelled in the SAME Part Studio: both parts
+    then keep the relative placement they were designed with."""
+    rows = {r["id"]: r for r in root["instances"] if isinstance(r, dict) and "id" in r}
+    reference, moved = rows.get(reference_id), rows.get(instance_id)
+    if reference is None or (reference_id,) not in poses:
+        raise _invalid("Name a top-level instance of this assembly as the reference")
+    if reference.get("type") != "Part" or reference.get("suppressed") is True:
+        raise _invalid("The reference must be an unsuppressed part instance")
+    studio = ("documentId", "elementId")
+    if moved is None or any(
+        not isinstance(moved.get(k), str) or moved.get(k) != reference.get(k) for k in studio
+    ):
+        raise _invalid(
+            "align needs both parts from the same Part Studio; this reference is from another"
+        )
+    return _rigid(list(poses[(reference_id,)]))
+
+
 def rotation_about(
     pose: list[float], translate_mm: list[float], deg: float, axis: str
 ) -> list[float]:
@@ -208,16 +243,25 @@ class _Move:
         names = _names(root)
         _movable(root, args.instance_id, poses)
         before = poses[path]
-        after = (
-            snap_pose(root, path, args.source_connector_id or "", args.target_connector_id or "")
-            if args.mode == "snap"
-            else rotation_about(before, args.translate_mm, args.rotate_deg, args.rotate_axis)
-        )
+        if args.mode == "align":
+            after = aligned_pose(root, args.instance_id, args.reference_instance_id or "", poses)
+        elif args.mode == "snap":
+            after = snap_pose(
+                root, path, args.source_connector_id or "", args.target_connector_id or ""
+            )
+        else:
+            after = rotation_about(before, args.translate_mm, args.rotate_deg, args.rotate_axis)
         return cls(args, base, root, path, before, after, names, _mates_on(root, path))
 
     def rows(self) -> list[dict[str, Any]]:
         a, micro = self.args, self.root["documentMicroversion"]
-        if a.mode == "snap":
+        if a.mode == "align":
+            reference = a.reference_instance_id or ""
+            how = (
+                f"as designed: the pose of {self.names.get(reference, reference)}, a part from "
+                "the same Part Studio, so it sits where it was modelled relative to that part"
+            )
+        elif a.mode == "snap":
             target = _owner(_connector(self.root, a.target_connector_id or ""))
             how = (
                 f"face to face: connector {a.source_connector_id} onto connector "
@@ -394,7 +438,10 @@ MOVE_OPERATIONS = (
             "connector (target_connector_id) — the pose onshape.create_fastened_mate then "
             "accepts, so to attach an inserted part: create a connector on each, snap, then "
             "fasten. mode=relative turns it rotate_deg about a world axis through its origin, "
-            "then moves it translate_mm. Solus computes the pose; the readback must match it. "
+            "then moves it translate_mm. mode=align gives it the pose of reference_instance_id, "
+            "a part from the SAME Part Studio, so it sits where it was modelled relative to "
+            "that part (e.g. a bracket sketched on it). Solus computes the pose; the readback "
+            "must match it. "
             "Requires approval."
         ),
         params={
@@ -405,7 +452,11 @@ MOVE_OPERATIONS = (
                 "workspace_id": {"type": "string"},
                 "element_id": {"type": "string", "description": "The assembly element id."},
                 "instance_id": {**_ID, "description": "Top-level instance id to move."},
-                "mode": {"type": "string", "enum": ["snap", "relative"]},
+                "mode": {"type": "string", "enum": ["snap", "relative", "align"]},
+                "reference_instance_id": {
+                    **_ID,
+                    "description": "align: instance from the same Part Studio to take the pose of.",
+                },
                 "source_connector_id": {**_ID, "description": "snap: connector on the instance."},
                 "target_connector_id": {**_ID, "description": "snap: connector to sit on."},
                 "translate_mm": {

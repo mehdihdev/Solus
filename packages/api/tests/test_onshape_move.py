@@ -452,3 +452,58 @@ async def test_the_card_pins_the_exact_angle() -> None:
     one = await call({**NUDGE, "rotate_deg": 30.0000001}, preview=True)
     two = await call({**NUDGE, "rotate_deg": 30.0000002}, preview=True)
     assert one != two
+
+
+ALIGN = {**COMMON, "mode": "align", "reference_instance_id": "jaw/1"}
+
+
+@respx.mock
+async def test_align_puts_a_part_at_the_pose_of_a_part_from_the_same_part_studio() -> None:
+    """A bracket modelled in the wrist's Part Studio lands where it was designed relative to
+    the wrist when it takes the wrist instance's pose (live 2026-11-29: a centroid snap lost
+    the bracket's designed offset)."""
+    bodies = reads(after=JAW_POSE)
+    rows = await call(ALIGN, preview=True)
+    how = next(r["after"] for r in rows if r["label"] == "how")
+    assert "dito1 <1>" in how and "same Part Studio" in how
+    result = await call(ALIGN)
+    assert bodies[-1] == {
+        "occurrences": [{"path": ["pad+1"]}],
+        "transform": JAW_POSE,
+        "isRelative": False,
+    }
+    assert result["origin_mm_after"] == [50.0, 0.0, 20.0]
+
+
+@respx.mock
+async def test_align_refuses_a_reference_from_another_part_studio() -> None:
+    body = assembly()
+    body["rootAssembly"]["instances"][1]["elementId"] = "other_studio"
+    respx.get(BASE).respond(200, json=body)
+    with pytest.raises(ConnectorError) as error:
+        await call(ALIGN, preview=True)
+    assert error.value.code == "config_invalid"
+    assert "same Part Studio" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"reference_instance_id": "pad+1"},
+        {"reference_instance_id": None},
+        {"source_connector_id": "padconn"},
+        {"translate_mm": [1, 0, 0]},
+    ],
+)
+async def test_align_takes_only_a_different_reference_instance(bad: dict[str, Any]) -> None:
+    raw = {k: v for k, v in {**ALIGN, **bad}.items() if v is not None}
+    with pytest.raises(ConnectorError) as error:
+        await call(raw, preview=True)
+    assert error.value.code == "config_invalid"
+
+
+async def test_snap_and_relative_refuse_a_reference_instance() -> None:
+    with pytest.raises(ConnectorError):
+        await call({**SNAP, "reference_instance_id": "jaw/1"}, preview=True)
+    with pytest.raises(ConnectorError):
+        await call({**NUDGE, "reference_instance_id": "jaw/1"}, preview=True)
