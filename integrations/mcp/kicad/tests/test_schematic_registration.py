@@ -95,3 +95,4 @@ def test_add_symbol_description_states_the_exact_placement_shape() -> None:
     text = DESCRIPTIONS["add_symbol"]
     assert '{"x_mm":' in text and '"y_mm":' in text
     assert "rotation_deg" in text
+    assert "1.27" in text, "placements off the connection grid fail ERC with off-grid pins"
