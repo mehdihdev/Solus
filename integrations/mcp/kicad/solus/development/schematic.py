@@ -180,6 +180,45 @@ def geometry(data: bytes, schematic_path: str, reference: str | None = None) -> 
     }
 
 
+#: A plan's row bound (`MutationPlan.build`) and one row's text bound.
+_MAX_ROWS, _ROW_CHARS = 36, 400
+
+
+def _pin_rows(
+    reference: str, pins: Any, placement: Point, angle: int, *, room: int
+) -> list[dict[str, Any]]:
+    """Every pin on the card: one row each when they fit, else packed into rows of at
+    most `_ROW_CHARS` (a 40-pin header needs 44 rows one-per-pin). Nothing is hidden."""
+    shown = [
+        (
+            pin.number,
+            f"{pin.name} ({pin.electrical_type}) at "
+            f"{format_point(project_pin(pin, placement, angle), ', ')} mm",
+        )
+        for pin in pins
+    ]
+    if len(shown) <= room:
+        return [
+            {"label": f"{reference} pin {number}", "before": None, "after": text}
+            for number, text in shown
+        ]
+    packed = [(number, f"{number} {text}") for number, text in shown]
+    groups: list[list[tuple[str, str]]] = [[]]
+    for item in packed:
+        candidate = "; ".join(text for _, text in [*groups[-1], item])
+        if groups[-1] and len(candidate) > _ROW_CHARS:
+            groups.append([])
+        groups[-1].append(item)
+    return [
+        {
+            "label": f"{reference} pins {group[0][0]}-{group[-1][0]}",
+            "before": None,
+            "after": "; ".join(text for _, text in group),
+        }
+        for group in groups
+    ]
+
+
 def get_schematic_geometry(schematic_path: str, reference: str | None = None) -> dict[str, Any]:
     result = geometry(read_schematic(workspace(), schematic_path), schematic_path, reference)
     import json
@@ -334,17 +373,7 @@ def add_symbol(
         },
         {"label": "Library footprint", "before": None, "after": definition.footprint or None},
     ]
-    for pin in definition.pins:
-        position = project_pin(pin, placement, angle)
-        rows.append(
-            {
-                "label": f"{reference} pin {pin.number}",
-                "before": None,
-                "after": (
-                    f"{pin.name} ({pin.electrical_type}) at {format_point(position, ', ')} mm"
-                ),
-            }
-        )
+    rows += _pin_rows(reference, definition.pins, placement, angle, room=_MAX_ROWS - len(rows))
     proposed = insert_nodes(
         original, root_nodes=[instance], library_nodes=[] if matches else [embedded]
     )

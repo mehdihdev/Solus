@@ -504,3 +504,53 @@ def test_symbol_refused_while_schematic_is_open_in_kicad(
     with pytest.raises(DevelopmentError, match="open_in_editor"):
         add_symbol(**args)
     assert path.read_bytes() == original
+
+
+def _header_library(pins: int) -> bytes:
+    rows = b"".join(
+        b'(pin passive line (at %s %s 0) (name "P%d") (number "%d"))'
+        % (
+            b"-5.08" if n % 2 else b"5.08",
+            str(round(-1.27 * 2 * ((n - 1) // 2), 2)).encode(),
+            n,
+            n,
+        )
+        for n in range(1, pins + 1)
+    )
+    return (
+        b'(kicad_symbol_lib (version 20250114) (generator "test")\n'
+        b'(symbol "Hdr" (property "Reference" "J") (property "Value" "Hdr")\n'
+        b'(symbol "Hdr_1_1" ' + rows + b")))"
+    )
+
+
+def test_a_40_pin_header_places_and_its_card_still_lists_every_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live 2026-11-29: a Jetson's 40-pin header needed 44 card rows, past the plan's
+    36-row bound, so SOL could never place one. Pins pack into rows; none is hidden."""
+    from solus.development import schematic
+
+    libraries = tmp_path / "libraries"
+    libraries.mkdir()
+    (libraries / "Conn.kicad_sym").write_bytes(_header_library(40))
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(schematic, "installed_library_root", lambda: libraries)
+    created = create_schematic("hdr.kicad_sch", "Header", True)
+    definition = get_symbol_definition("Conn:Hdr")
+    preview = add_symbol(
+        "hdr.kicad_sch",
+        created["after_fingerprint"],
+        "Conn:Hdr",
+        definition["library_fingerprint"],
+        "J1",
+        "Jetson Orin Nano 40-pin header",
+        {"x_mm": 100, "y_mm": 100},
+        0,
+        dry_run=True,
+    )
+    shown = " ".join(str(row["after"]) for row in preview["preview"])
+    for n in range(1, 41):
+        assert f"P{n} (passive)" in shown
+    assert len(preview["preview"]) <= 36
+    assert all(len(str(row["after"])) <= 400 for row in preview["preview"])
