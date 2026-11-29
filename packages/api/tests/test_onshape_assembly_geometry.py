@@ -338,6 +338,7 @@ async def test_legacy_incomplete_cache_hit_cannot_bypass_inspection_validation()
         revision_id="pinned",
         kind="donor_geometry",
         fetch=AsyncMock(return_value=incomplete),
+        part_id="body",
     )
     subject = setup(cache=cache)
     with pytest.raises(ConnectorError):
@@ -378,3 +379,23 @@ async def test_pagination_retains_geometry_pose_and_donor_revision_binding(chang
         payload["microversionId"] = "newrevision"
     with pytest.raises(ConnectorError, match="changed"):
         await inspect(subject, view="circles", offset=1, expected_snapshot=first["snapshot"])
+
+
+async def test_each_donor_part_is_read_alone_not_the_whole_studio():
+    """Live 2026-11-29: the whole imported-STEP studio exceeded the read bound, so the
+    tool failed on every call. One part's body details is all a circle needs."""
+    subject = setup()
+    await inspect(subject)
+    paths = [call.args[1] for call in subject.get_json.await_args_list]
+    donor_reads = [p for p in paths if p.endswith("/bodydetails")]
+    assert donor_reads and all("/partid/body/bodydetails" in p for p in donor_reads)
+
+
+async def test_an_oversize_donor_read_is_too_large_not_invalid_geometry():
+    from solus_api.connectors.onshape_read_cache import PayloadTooLargeError
+
+    subject = setup()
+    subject.immutable_body_details = AsyncMock(side_effect=PayloadTooLargeError(10**9))
+    with pytest.raises(ConnectorError) as error:
+        await inspect(subject)
+    assert error.value.code == "result_too_large"
