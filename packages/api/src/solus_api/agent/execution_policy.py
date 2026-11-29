@@ -61,6 +61,10 @@ _BRIDGE_SCHEMAS = {
     "kicad.mark_no_connect": "17ad67f23274702a4adf46d6a03f140a7465c8fa448dfd4d79f379be357bff81",
     "code.git_commit": "4e10d162cd7921a0ea88d7b2440421d2818da182c2d82cc0b07ad863d4195665",
 }
+#: Reviewed KiCad writes whose fork commits nothing when `dry_run` is true
+#: (`development/common.finish`); their schemas are pinned above. Only these may run
+#: the model's own dry run without the card their live preview asks for.
+_DRY_RUN_WRITES_NOTHING = frozenset(name for name in _BRIDGE_SCHEMAS if name.startswith("kicad."))
 
 
 def _canonical(value: Any) -> str:
@@ -206,9 +210,10 @@ class BuildExecutionPolicy:
                 "The routine changed during validation. "
                 "Nothing was executed; inspect current state.",
             )
-        # A call the model itself made with dry_run=True writes nothing, so the
-        # approval row (a live KiCad sheet always shows it) belongs to the real write.
-        if call.args.get("dry_run") is not True and any(
+        # A reviewed KiCad call the model itself made with dry_run=True writes nothing, so
+        # the approval row (a live KiCad sheet always shows it) belongs to the real write.
+        dry_run = call.tool in _DRY_RUN_WRITES_NOTHING and call.args.get("dry_run") is True
+        if not dry_run and any(
             row.get("label") == APPROVAL_REQUIRED_LABEL for row in before
         ):
             self._deferred.add(claimed)
