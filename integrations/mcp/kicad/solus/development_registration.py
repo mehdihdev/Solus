@@ -18,7 +18,9 @@ DESCRIPTIONS = {
     "create_schematic": "Create one new standalone schematic sheet. Requires the target to be "
     "absent and explicit approval. dry_run shows the exact proposed sheet without writing.",
     "add_symbol": "Place one real installed library symbol in a schematic. Read the library and "
-    "schematic first; supply both fingerprints. Requires approval; dry_run writes nothing.",
+    "schematic first; supply both fingerprints. "
+    'at is {"x_mm":100.0,"y_mm":50.0} (0-1000 mm sheet coordinates); rotation_deg is '
+    "0, 90, 180 or 270. Requires approval; dry_run writes nothing.",
     "add_wire": "Connect two observed pins or existing wire endpoints with an orthogonal wire. "
     'Each start/end is {"pin":{"reference":"R1","pin_number":"1"}} or '
     '{"wire_uuid":"observed UUID","endpoint":0}; endpoint is integer 0 or 1. '

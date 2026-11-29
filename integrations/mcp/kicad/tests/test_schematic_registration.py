@@ -85,3 +85,13 @@ def test_outside_workspace_is_an_error_before_drawing(tmp_path: Path, monkeypatc
             expected_absent=True,
             dry_run=True,
         )
+
+
+def test_add_symbol_description_states_the_exact_placement_shape() -> None:
+    """Live 2026-11-29: SOL sent at={"x":80,"y":80} because the schema is only
+    dict[str, float]; the description must name the keys the tool accepts."""
+    from solus.development_registration import DESCRIPTIONS
+
+    text = DESCRIPTIONS["add_symbol"]
+    assert '{"x_mm":' in text and '"y_mm":' in text
+    assert "rotation_deg" in text
