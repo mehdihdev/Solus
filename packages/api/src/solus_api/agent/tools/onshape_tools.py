@@ -137,6 +137,34 @@ def _tool_error(exc: ConnectorError, *, preview_only: bool = False) -> ToolExcep
 
 #: The value `Source.config["access"]` carries when the customer granted edit
 #: rights. Anything else — including nothing — is read-only.
+#: What an approval card says a gated call does, in Solus's words. Without it the card
+#: falls back to the model-facing `description`, a paragraph on HOW to call the tool;
+#: the card's rows and arguments still carry the concrete action.
+_CONSENT_SUMMARIES: dict[str, str] = {
+    "onshape.set_variable": "Change a variable in an Onshape Part Studio",
+    "onshape.add_feature": "Add a feature to an Onshape Part Studio",
+    "onshape.update_feature": "Change an existing feature in an Onshape Part Studio",
+    "onshape.insert_part": "Insert a part into an Onshape assembly",
+    "onshape.extrude_cut": "Cut a sketch into a part in an Onshape Part Studio",
+    "onshape.extrude_new": "Extrude a sketch into a new part in an Onshape Part Studio",
+    "onshape.create_circle_sketch": "Sketch a circle in an Onshape Part Studio",
+    "onshape.create_sketch": "Draw a sketch in an Onshape Part Studio",
+    "onshape.create_face_mate_connector": "Add a mate connector on a face in an Onshape assembly",
+    "onshape.create_fastened_mate": "Fasten two parts together in an Onshape assembly",
+    "onshape.create_revolute_mate": "Add a revolute (hinge) mate in an Onshape assembly",
+    "onshape.create_circle_mate_connector": "Add a mate connector on a hole in an Onshape assembly",
+    "onshape.create_slider_mate": "Add a slider mate in an Onshape assembly",
+    "onshape.create_cylindrical_mate": "Add a cylindrical mate in an Onshape assembly",
+    "onshape.create_planar_mate": "Add a planar mate in an Onshape assembly",
+    "onshape.create_ball_mate": "Add a ball mate in an Onshape assembly",
+    "onshape.move_instance": "Move a part in an Onshape assembly",
+    "onshape.restore_fastened_pose": "Put a fastened part back in place in an Onshape assembly",
+    "onshape.suppress_feature": "Suppress or restore a feature in an Onshape Part Studio",
+    "onshape.rename_feature": "Rename a feature in an Onshape Part Studio",
+    "onshape.delete_feature": "Delete a feature from an Onshape Part Studio",
+    "onshape.delete_instance": "Remove a part from an Onshape assembly",
+}
+
 _WRITE_ACCESS = "write"
 
 
@@ -591,6 +619,9 @@ def _build_tool(
             params=operation.params,
             returns=operation.returns,
             requires_confirmation=operation.requires_confirmation,
+            consent_summary=(
+                _CONSENT_SUMMARIES.get(operation.name) if operation.requires_confirmation else None
+            ),
         ),
         handler,
         preview if operation.preview is not None else None,

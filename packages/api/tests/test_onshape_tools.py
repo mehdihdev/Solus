@@ -154,6 +154,24 @@ async def test_read_tools_are_not_confirmation_gated(
     }
 
 
+async def test_every_gated_tool_has_a_short_solus_written_card_summary(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The approval card reads the Solus summary, not the model-facing description
+    (which teaches the model how to call the tool and runs to a paragraph)."""
+    project_id, _ref = await _seed(maker)
+
+    for descriptor in _registry(maker, project_id, InMemorySecretStore()).list():
+        if not descriptor.requires_confirmation:
+            assert descriptor.consent_summary is None, descriptor.name
+            continue
+        summary = descriptor.consent_summary
+        assert summary, f"{descriptor.name} has no card summary"
+        assert len(summary) <= 80, descriptor.name
+        assert "Onshape" in summary, descriptor.name
+        assert summary != descriptor.description
+
+
 async def test_removal_tools_bind_the_approved_preview(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:
