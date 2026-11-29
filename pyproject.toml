@@ -60,6 +60,12 @@ warn_unreachable = true
 explicit_package_bases = true
 mypy_path = [
     "integrations/mcp/tests/_lib",
+    # The kicad fork's `solus` package and its tests' bare-name helpers (test_overlay_support,
+    # test_development_foundation): without these a by-path check of any kicad fork file sees
+    # every `solus.*` import as missing. Other forks' `solus` packages are not listed, so a
+    # by-path check of one of them would resolve `solus.*` here; list theirs when checking them.
+    "integrations/mcp/kicad",
+    "integrations/mcp/kicad/tests",
     "integrations/mcp/code/tests",
     "packages/api/src",
     "packages/api/tests",
