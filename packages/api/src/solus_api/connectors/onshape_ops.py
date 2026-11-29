@@ -1017,6 +1017,7 @@ def every_operation() -> tuple[OnshapeOperation, ...]:
     from solus_api.connectors.onshape_add_feature import ADD_FEATURE_OPERATIONS
     from solus_api.connectors.onshape_assembly_geometry import INSPECTION_OPERATIONS
     from solus_api.connectors.onshape_authoring import AUTHORING_OPERATIONS
+    from solus_api.connectors.onshape_clearance import CLEARANCE_OPERATIONS
     from solus_api.connectors.onshape_cut import CUT_OPERATIONS, NEW_BODY_OPERATIONS
     from solus_api.connectors.onshape_faces import FACE_OPERATIONS
     from solus_api.connectors.onshape_mate_repair import REPAIR_OPERATION
@@ -1032,6 +1033,7 @@ def every_operation() -> tuple[OnshapeOperation, ...]:
         ALL_OPERATIONS
         + ADD_FEATURE_OPERATIONS
         + INSPECTION_OPERATIONS
+        + CLEARANCE_OPERATIONS
         + FACE_OPERATIONS
         + REFERENCE_OPERATIONS
         + AUTHORING_OPERATIONS
