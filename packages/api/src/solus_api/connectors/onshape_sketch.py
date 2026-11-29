@@ -11,7 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from solus_api.connectors.contracts import ConnectorError
 from solus_api.connectors.onshape import ONSHAPE_ID_RE, OnshapeConnector, element_base_path
-from solus_api.connectors.onshape_confirmation import require_matching_preview, stable_spec
+from solus_api.connectors.onshape_confirmation import (
+    require_matching_preview,
+    stable_geometry,
+    stable_spec,
+)
 from solus_api.connectors.onshape_cut import (
     FEATURE_ID_RE,
     Identity,
@@ -205,7 +209,7 @@ class _Sketch:
         try:
             canonical = json.dumps(
                 {
-                    "body": body,
+                    "body": stable_geometry(body),
                     "spec": stable_spec(spec),
                     # Fresh serialization metadata is echoed on POST, but is not CAD identity.
                     "tree": stable_spec(

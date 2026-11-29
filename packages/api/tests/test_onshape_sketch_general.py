@@ -533,6 +533,51 @@ async def test_model_changed_after_preview_is_stale_and_never_posts() -> None:
     assert error.value.code == "stale_state" and posted.call_count == 0
 
 
+def _jittered(scale: float) -> dict[str, Any]:
+    """The same model re-read: Onshape re-serialises face areas with last-bit noise."""
+    body = geometry()
+    for face in body["bodies"][0]["faces"]:
+        face["area"] = face["area"] * scale
+    return body
+
+
+@respx.mock
+async def test_a_reread_with_last_bit_float_noise_still_runs_the_approved_sketch() -> None:
+    """Live 2026-11-29: two identical body reads differed at the 17th digit of a face
+    area, and every approved face-placed sketch refused as stale."""
+    reads()
+    operation = GENERAL_SKETCH_OPERATIONS[0]
+    assert operation.preview is not None
+    connector = OnshapeConnector(client_id="fixture", client_secret="fixture")
+    payloads: list[dict[str, Any]] = []
+    _accept_post(payloads)
+    async with connector.http(Credentials(token="fixture")) as client:
+        rows = await operation.preview(connector, client, FACE_ARGS)
+        respx.get(BODY).respond(200, json=_jittered(1 + 2**-52))
+        binding = PreviewBinding()
+        binding.remember(FACE_ARGS, rows)
+        with binding.execution(FACE_ARGS):
+            await operation.run(connector, client, FACE_ARGS)
+    assert len(payloads) == 1
+
+
+@respx.mock
+async def test_a_reread_whose_geometry_really_changed_is_stale() -> None:
+    reads()
+    operation = GENERAL_SKETCH_OPERATIONS[0]
+    assert operation.preview is not None
+    connector = OnshapeConnector(client_id="fixture", client_secret="fixture")
+    posted = respx.post(f"{BASE}/features").respond(200, json={})
+    async with connector.http(Credentials(token="fixture")) as client:
+        rows = await operation.preview(connector, client, FACE_ARGS)
+        respx.get(BODY).respond(200, json=_jittered(1.000001))
+        binding = PreviewBinding()
+        binding.remember(FACE_ARGS, rows)
+        with pytest.raises(ConnectorError) as error, binding.execution(FACE_ARGS):
+            await operation.run(connector, client, FACE_ARGS)
+    assert error.value.code == "stale_state" and posted.call_count == 0
+
+
 @respx.mock
 async def test_run_without_an_approved_preview_never_posts() -> None:
     reads()

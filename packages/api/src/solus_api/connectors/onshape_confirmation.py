@@ -26,6 +26,24 @@ def stable_spec(value: Any) -> Any:
     return value
 
 
+#: Significant digits a geometry float keeps in a fingerprint. Onshape re-serialises the
+#: same face area with last-bit noise between two reads (live: ...8509e-05 vs
+#: ...8508995e-05); 12 digits is far below any modelling change and far above that noise.
+_GEOMETRY_DIGITS = 12
+
+
+def stable_geometry(value: Any) -> Any:
+    """Vendor geometry with float noise rounded off, so an unchanged model fingerprints
+    the same on every read. Booleans and integers pass through untouched."""
+    if isinstance(value, dict):
+        return {k: stable_geometry(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [stable_geometry(v) for v in value]
+    if isinstance(value, float):
+        return float(f"{value:.{_GEOMETRY_DIGITS}g}")
+    return value
+
+
 def _stale() -> ConnectorError:
     return ConnectorError("stale_state", "The approved CAD observation changed or is unavailable.")
 

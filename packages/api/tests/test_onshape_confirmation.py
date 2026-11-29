@@ -16,6 +16,7 @@ from solus_api.agent.tools.shapes import ToolCall
 from solus_api.agent.tools.tool import InProcessTool, ToolException
 from solus_api.connectors.contracts import ConnectorError, Credentials
 from solus_api.connectors.onshape import OnshapeConnector
+from solus_api.connectors.onshape_confirmation import stable_geometry
 from solus_api.connectors.onshape_cut import CUT_OPERATIONS
 from solus_api.connectors.registry import ConnectorRegistry
 from solus_api.connectors.secrets import InMemorySecretStore
@@ -225,3 +226,13 @@ async def test_operation_helper_refuses_outside_execution_context() -> None:
 
     with pytest.raises(ConnectorError):
         require_matching_preview(ROWS)
+
+
+def test_stable_geometry_drops_last_bit_float_noise_but_keeps_real_differences() -> None:
+    a = {"faces": [{"area": 2.6799869718509e-05, "id": "KFC2", "n": 3, "ok": True}]}
+    b = {"faces": [{"area": 2.6799869718508995e-05, "id": "KFC2", "n": 3, "ok": True}]}
+    assert stable_geometry(a) == stable_geometry(b)
+    c = {"faces": [{"area": 2.68e-05, "id": "KFC2", "n": 3, "ok": True}]}
+    assert stable_geometry(a) != stable_geometry(c)
+    assert stable_geometry(a)["faces"][0]["n"] == 3
+    assert stable_geometry(a)["faces"][0]["ok"] is True

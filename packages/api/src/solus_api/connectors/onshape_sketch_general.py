@@ -17,7 +17,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from solus_api.connectors.contracts import ConnectorError
 from solus_api.connectors.onshape import ONSHAPE_ID_RE, OnshapeConnector, element_base_path
 from solus_api.connectors.onshape_add_feature import DEFAULT_PLANES, _selector_for
-from solus_api.connectors.onshape_confirmation import require_matching_preview, stable_spec
+from solus_api.connectors.onshape_confirmation import (
+    require_matching_preview,
+    stable_geometry,
+    stable_spec,
+)
 from solus_api.connectors.onshape_cut import FEATURE_ID_RE, Identity, _features, _healthy
 from solus_api.connectors.onshape_ops import OnshapeOperation, workspace_for
 from solus_api.connectors.onshape_refs import _candidates, _narrow
@@ -432,7 +436,7 @@ def _fingerprint(
     try:
         canonical = json.dumps(
             {
-                "body": body,
+                "body": stable_geometry(body),
                 # The exact curves to be posted: the card binds what is approved.
                 "entities": entities,
                 "spec": stable_spec(spec),
