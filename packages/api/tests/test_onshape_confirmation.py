@@ -20,7 +20,7 @@ from solus_api.connectors.onshape_confirmation import stable_geometry
 from solus_api.connectors.onshape_cut import CUT_OPERATIONS
 from solus_api.connectors.registry import ConnectorRegistry
 from solus_api.connectors.secrets import InMemorySecretStore
-from solus_api.models import ConfirmationStatus
+from solus_api.models import ConfirmationStatus, utcnow
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 ARGS: dict[str, Any] = {
@@ -115,7 +115,7 @@ async def test_missing_approval_preview_refuses_legacy_argument_card(harness: An
     harness.failure = True
     row = SimpleNamespace(
         status=ConfirmationStatus.PENDING,
-        expires_at=confirmations.utcnow() + confirmations.CONFIRMATION_TTL,
+        expires_at=utcnow() + confirmations.CONFIRMATION_TTL,
         tool="onshape.extrude_cut",
         args=ARGS,
         preview=confirmations._argument_rows(ARGS),
