@@ -377,7 +377,13 @@ async def test_an_extrude_posts_sketch_regions_enum_boolean_and_quantity() -> No
     assert got["entities"] == {
         "btType": "BTMParameterQueryList-148",
         "parameterId": "entities",
-        "queries": [{"btType": "BTMIndividualSketchRegionQuery-140", "featureId": "sketch1"}],
+        "queries": [
+            {
+                "btType": "BTMIndividualSketchRegionQuery-140",
+                "featureId": "sketch1",
+                "filterInnerLoops": True,
+            }
+        ],
     }
     assert got["operationType"] == {
         "btType": "BTMParameterEnum-145",
@@ -912,6 +918,17 @@ async def test_the_card_shows_every_parameter_with_its_default_and_the_type_alon
     assert "Destructive" not in rows
     rows = rows_by_label(await preview(args("cube", {})))
     assert rows["Parameter label"] == "'Cube' (default)"
+
+
+@respx.mock
+async def test_sketch_regions_say_the_sketchs_inner_loops_stay_open() -> None:
+    """A plate sketched with bolt holes extrudes as a plate WITH holes: the card says so."""
+    reads()
+    rows = rows_by_label(
+        await preview(args("extrude", {"entities": {"sketch_regions": "sketch1"}}, "Pad"))
+    )
+    assert rows["Parameter entities"].startswith("regions of sketch ")
+    assert rows["Parameter entities"].endswith("(inner loops stay open as holes)")
 
 
 @respx.mock

@@ -408,8 +408,15 @@ def _sketch_regions(model: _Model, pid: str, raw: Any) -> tuple[list[dict[str, A
         raise ConnectorError("not_found", f"no feature '{raw}' in this part studio")
     if sketch.get("featureType") != "newSketch" or not _healthy(model.tree, sketch):
         raise _bad(pid, f"sketch_regions needs a healthy sketch, and '{raw}' is not one")
-    query = {"btType": "BTMIndividualSketchRegionQuery-140", "featureId": raw}
-    return [query], [f"all regions of sketch {_clean(sketch.get('name'), _ROW_CAP)} / {raw}"]
+    # filterInnerLoops: a region inside another loop (a bolt or lens hole in a plate) is
+    # left out, as Onshape does when the sketch itself is picked — so it stays a hole.
+    query = {
+        "btType": "BTMIndividualSketchRegionQuery-140",
+        "featureId": raw,
+        "filterInnerLoops": True,
+    }
+    name = _clean(sketch.get("name"), _ROW_CAP)
+    return [query], [f"regions of sketch {name} / {raw} (inner loops stay open as holes)"]
 
 
 async def _reference(
