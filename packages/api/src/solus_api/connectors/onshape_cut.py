@@ -259,6 +259,9 @@ class _Cut:
                         {
                             "btType": "BTMIndividualSketchRegionQuery-140",
                             "featureId": self.args.sketch_feature_id,
+                            # As when the sketch itself is picked in Onshape: a loop inside
+                            # another (a bolt hole in a plate) stays a hole, not a slug.
+                            "filterInnerLoops": True,
                         }
                     ],
                 },
@@ -442,7 +445,8 @@ CUT_OPERATIONS = (
     OnshapeOperation(
         name="onshape.extrude_cut",
         description=(
-            "Add a blind REMOVE extrusion using all regions of an existing sketch, "
+            "Add a blind REMOVE extrusion using an existing sketch's regions (a loop inside "
+            "another stays uncut, as in Onshape), "
             "limited to one observed target part. Preview and approval required."
         ),
         params=CutArgs.model_json_schema(),
@@ -495,7 +499,8 @@ NEW_BODY_OPERATIONS = (
     OnshapeOperation(
         name="onshape.extrude_new",
         description=(
-            "Add a blind NEW-body extrusion using all regions of an existing sketch: "
+            "Add a blind NEW-body extrusion using an existing sketch's regions (a loop inside "
+            "another, such as a bolt or lens hole in a plate, stays a hole): "
             "creates a new solid part in this Part Studio of the person's model, merged "
             "into no existing part. To add geometry to their model (e.g. a sensor pad), "
             "use find_planar_faces -> create_circle_sketch -> this -> insert_part -> a "

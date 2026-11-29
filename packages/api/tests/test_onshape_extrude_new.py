@@ -131,7 +131,11 @@ async def test_new_body_posts_new_without_a_target_and_returns_the_new_part() ->
     assert fields["bodyType"]["value"] == "SOLID"
     assert fields["depth"]["expression"] == "0.5 mm"
     assert fields["entities"]["queries"] == [
-        {"btType": "BTMIndividualSketchRegionQuery-140", "featureId": "sketch1"}
+        {
+            "btType": "BTMIndividualSketchRegionQuery-140",
+            "featureId": "sketch1",
+            "filterInnerLoops": True,
+        }
     ]
     assert "booleanScope" not in fields, "a new body merges into nothing"
 
