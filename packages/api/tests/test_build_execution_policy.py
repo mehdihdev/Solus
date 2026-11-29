@@ -69,7 +69,7 @@ def tool_fixture(*, name="onshape.create_circle_sketch", trusted=True, preview=N
             requires_confirmation=True,
             params={
                 "type": "object",
-                "properties": {"n": {"type": "integer"}},
+                "properties": {"n": {"type": "integer"}, "dry_run": {"type": "boolean"}},
                 "required": ["n"],
                 "additionalProperties": False,
             },
@@ -394,3 +394,20 @@ async def test_preview_declaring_approval_required_goes_to_the_card_never_auto_r
     assert await policy.prepare(ToolCall(tool=call.tool, args=call.args)) is False
     handler.assert_not_awaited()
     assert policy.executed_calls == set()
+
+
+async def test_a_dry_run_call_runs_without_a_card_even_when_the_preview_wants_approval():
+    """A live KiCad sheet's preview always carries the approval row, but a call the
+    model itself made with dry_run=True writes nothing: carding it only approves a
+    preview, and the approved "write" then never lands (SOLUSDEV-330 demo run)."""
+    from solus_api.agent.execution_policy import APPROVAL_REQUIRED_LABEL
+
+    rows = [*ROWS, {"label": APPROVAL_REQUIRED_LABEL, "before": None, "after": "saves KiCad"}]
+    tool, registry, _handler, _ = tool_fixture(preview=AsyncMock(return_value=rows))
+    policy = BuildExecutionPolicy(registry, ActionMode.DO)
+
+    assert await policy.prepare(ToolCall(tool=tool.descriptor.name, args={"n": 1, "dry_run": True}))
+    assert (
+        await policy.prepare(ToolCall(tool=tool.descriptor.name, args={"n": 2, "dry_run": False}))
+        is False
+    ), "the real write still goes to the card"

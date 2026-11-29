@@ -206,7 +206,11 @@ class BuildExecutionPolicy:
                 "The routine changed during validation. "
                 "Nothing was executed; inspect current state.",
             )
-        if any(row.get("label") == APPROVAL_REQUIRED_LABEL for row in before):
+        # A call the model itself made with dry_run=True writes nothing, so the
+        # approval row (a live KiCad sheet always shows it) belongs to the real write.
+        if call.args.get("dry_run") is not True and any(
+            row.get("label") == APPROVAL_REQUIRED_LABEL for row in before
+        ):
             self._deferred.add(claimed)
             return False
         if command and scopes != [SYSTEM_SCOPE, SYSTEM_SCOPE]:
