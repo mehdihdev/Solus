@@ -383,3 +383,16 @@ def test_script_is_a_fixed_vocabulary() -> None:
 def test_factory_is_off_outside_macos(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     assert live_kicad.default_live_editor() is None
+
+
+def test_revert_frames_the_parts_after_the_reload_without_failing_the_write() -> None:
+    """A reload resets KiCad to the whole page, where a new symbol or label is a few
+    pixels wide. After a confirmed reload the script zooms to all objects so the change
+    stays in view; a missing menu item must never turn a landed write into an error."""
+    script = live_kicad.SCRIPT
+    reloaded = script.index("if (name of window 1 of targetProc) is wanted then")
+    after = script[reloaded : script.index('error "reload_unconfirmed"')]
+    assert "my frameParts(targetProc)" in after
+    handler = script[script.index("on frameParts(targetProc)") :]
+    assert 'menu item "Zoom to All Objects" of menu "View"' in handler
+    assert handler.index("try") < handler.index("Zoom to All Objects") < handler.index("end try")

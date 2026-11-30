@@ -103,7 +103,10 @@ SCRIPT = """on run argv
 								-- Reloaded once the editor (not the dialog) is front again.
 								repeat 25 times
 									delay 0.2
-									if (name of window 1 of targetProc) is wanted then return "ok"
+									if (name of window 1 of targetProc) is wanted then
+										my frameParts(targetProc)
+										return "ok"
+									end if
 								end repeat
 								error "reload_unconfirmed"
 							else if reply is "No" then
@@ -120,6 +123,17 @@ SCRIPT = """on run argv
 		end if
 	end tell
 end run
+
+-- A reload resets the view to the whole page; frame the parts so the change stays in view.
+-- Best effort: the write has already landed, so a missing menu item is not an error.
+on frameParts(targetProc)
+	tell application "System Events"
+		try
+			delay 0.3
+			click menu item "Zoom to All Objects" of menu "View" of menu bar 1 of targetProc
+		end try
+	end tell
+end frameParts
 
 on ensureFront(targetProc, wanted)
 	tell application "System Events"
