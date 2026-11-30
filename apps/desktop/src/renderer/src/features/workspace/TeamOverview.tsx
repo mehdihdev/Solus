@@ -13,6 +13,7 @@ import { useHomeLayout, type HomeLayout } from './homeLayout'
 import { TeamColumn, canManageTeam } from './TeamColumn'
 import { roleLabel, teamInitials } from './teamLabels'
 import { TeamMenu, type TeamMenuProps } from './TeamMenu'
+import type { SourceLookup } from '../team/activityItems'
 import type { HomeTeam } from './useHomeTeam'
 
 /** The team column's fixed width beside the fluid columns (sol-page.md's context column, +20). */
@@ -28,6 +29,8 @@ export interface TeamOverviewProps {
   menu: Omit<TeamMenuProps, 'team' | 'myRole'>
   onInvite: () => void
   onManageMembers: () => void
+  /** Names sources in the team feed (SOLUSDEV-330). */
+  sources?: SourceLookup
   /** Overrides the measured layout (tests, stories). */
   layout?: HomeLayout
 }
@@ -55,6 +58,7 @@ export function TeamOverview(props: TeamOverviewProps): React.JSX.Element {
             homeTeam={props.homeTeam}
             onManageMembers={props.onManageMembers}
             stacked={stacked}
+            sources={props.sources}
           />
         </div>
       </div>

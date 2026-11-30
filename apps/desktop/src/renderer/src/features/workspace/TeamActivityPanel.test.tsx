@@ -75,4 +75,27 @@ describe('TeamActivityPanel', () => {
     expect(screen.getByText(/<img src=x onerror=alert\(1\)>/)).toBeInTheDocument()
     expect(document.querySelector('img')).toBeNull()
   })
+
+  it('collapses a source’s no-change syncs into one row named by source, not "Someone"', async () => {
+    const sync = (i: number): ActivityApi => ({
+      ...row(100 + i),
+      type: 'sync.completed',
+      actor_id: null,
+      domain: 'code',
+      payload: { source_id: 'lf' }
+    })
+    render(
+      <TeamActivityPanel
+        activity={[sync(1), sync(2), sync(3), row(1)]}
+        members={MEMBERS}
+        total={4}
+        hasMore={false}
+        onLoadMore={vi.fn()}
+      />
+    )
+    expect(screen.getByText('synced 3 times · nothing new')).toBeInTheDocument()
+    expect(screen.getByText('Code source')).toBeInTheDocument()
+    expect(screen.queryByText('Someone')).toBeNull()
+    expect(screen.queryByText(/sync: completed/)).toBeNull()
+  })
 })

@@ -9,7 +9,8 @@ import { Mono } from '../../components/ui/Mono'
 import type { InviteApi, TeamMemberApi, TeamSummary } from '../../lib/api/resources'
 import { relativeTime } from '../../lib/relativeTime'
 import { MANAGER_ROLES } from '../team/MembersPanel'
-import { ActivityRow } from './TeamActivityPanel'
+import { TeamFeedRows } from '../team/ActivityFeedRows'
+import type { SourceLookup } from '../team/activityItems'
 import { roleLabel } from './teamLabels'
 import type { HomeTeam } from './useHomeTeam'
 
@@ -19,6 +20,8 @@ export interface TeamColumnProps {
   onManageMembers: () => void
   /** Under the projects in one page scroll, rather than a full-height column of its own. */
   stacked?: boolean
+  /** Names the sources whose syncs appear in the feed (SOLUSDEV-330). */
+  sources?: SourceLookup
 }
 
 export function canManageTeam(homeTeam: HomeTeam): boolean {
@@ -45,7 +48,8 @@ export function TeamColumn({
   team,
   homeTeam,
   onManageMembers,
-  stacked = false
+  stacked = false,
+  sources
 }: TeamColumnProps): React.JSX.Element {
   const fit = stacked ? STACKED : FITTED
   return (
@@ -56,7 +60,7 @@ export function TeamColumn({
       {!team.is_personal && (
         <PendingInvites homeTeam={homeTeam} onManageMembers={onManageMembers} style={fit.invites} />
       )}
-      <ActivityFeed homeTeam={homeTeam} style={fit.feed} />
+      <ActivityFeed homeTeam={homeTeam} sources={sources} style={fit.feed} />
     </div>
   )
 }
@@ -146,9 +150,11 @@ function PendingInvites({
 
 function ActivityFeed({
   homeTeam,
+  sources,
   style
 }: {
   homeTeam: HomeTeam
+  sources?: SourceLookup
   style: React.CSSProperties
 }): React.JSX.Element {
   const [loading, setLoading] = useState(false)
@@ -181,9 +187,12 @@ function ActivityFeed({
         </span>
       )}
       <div style={{ margin: '0 -16px' }}>
-        {homeTeam.activity.map((row) => (
-          <ActivityRow key={row.id} row={row} members={homeTeam.members} />
-        ))}
+        <TeamFeedRows
+          rows={homeTeam.activity}
+          members={homeTeam.members}
+          sources={sources}
+          padX={16}
+        />
       </div>
       {homeTeam.activityHasMore && (
         <div style={{ paddingTop: 12 }}>

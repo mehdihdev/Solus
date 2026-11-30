@@ -1,6 +1,7 @@
 // Humanize backend activity rows (services/activity.py types + payloads) into
 // feed sentences. Pure — new event types degrade to a readable fallback.
 import type { ActivityApi, TeamMemberApi } from '../../lib/api/resources'
+import { deltaParts, syncDeltas } from './activityItems'
 
 export function actorName(actorId: string | null, members: readonly TeamMemberApi[]): string {
   if (!actorId) return 'Someone'
@@ -33,10 +34,18 @@ const TEXTERS: Record<string, Texter> = {
   'source.sync_started': () => 'started a source sync',
   'connection.adopted': (p) => `moved the ${str(p.provider)} connection to account scope`,
   'connection.revoked': (p) => `revoked the ${str(p.provider)} account`,
-  'job.cancelled': (p) => `cancelled a ${str(p.kind)} job`
+  'job.cancelled': (p) => `cancelled a ${str(p.kind)} job`,
+  'sync.failed': (p) => (str(p.message) ? `sync failed · ${str(p.message)}` : 'sync failed')
+}
+
+/** A sync row by what it moved (SOLUSDEV-330), never the raw `sync: completed`. */
+function syncText(a: ActivityApi): string {
+  const parts = deltaParts(syncDeltas(a)).map((p) => p.text)
+  return parts.length > 0 ? `synced · ${parts.join(', ')}` : 'synced · nothing new'
 }
 
 export function activityText(a: ActivityApi): string {
+  if (a.type === 'sync.completed') return syncText(a)
   const texter = TEXTERS[a.type]
   if (texter) return texter(a.payload)
   return a.type.replace('.', ': ').replace(/_/g, ' ')

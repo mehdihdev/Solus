@@ -3,14 +3,12 @@
 // Home screen (merged cross-team feed). Rows carry actor attribution when a
 // roster is available and degrade to plain text when it is not.
 import { useState } from 'react'
-import { Avatar } from '../../components/ui/Avatar'
 import { Button } from '../../components/ui/Button'
 import { Mono } from '../../components/ui/Mono'
 import { Icons } from '../../components/ui/icons.constants'
-import { relativeTime } from '../../lib/relativeTime'
 import type { ActivityApi, TeamMemberApi } from '../../lib/api/resources'
 import { ModalShell } from '../workspace/modals'
-import { activityText, actorName } from './activityText'
+import { TeamFeedRows } from './ActivityFeedRows'
 
 /** Footer affordance for the activity panels: opens the full-feed dialog. */
 export function ViewAllActivityButton({
@@ -120,9 +118,7 @@ export function ActivityModal({
               No activity yet.
             </div>
           )}
-          {activity.map((a) => (
-            <ActivityRow key={a.id} item={a} members={members} />
-          ))}
+          <TeamFeedRows rows={activity} members={members} padX={4} />
           {hasMore && onLoadMore && (
             <div style={{ padding: '12px 0 2px' }}>
               <Button kind="ghost" size="sm" disabled={loadingMore} onClick={() => void loadMore()}>
@@ -138,40 +134,5 @@ export function ActivityModal({
         </div>
       </div>
     </ModalShell>
-  )
-}
-
-function ActivityRow({
-  item,
-  members
-}: {
-  item: ActivityApi
-  members?: readonly TeamMemberApi[]
-}): React.JSX.Element {
-  if (!members) {
-    return (
-      <div style={{ padding: '11px 4px', borderBottom: '1px solid var(--bd)' }}>
-        <div style={{ fontSize: 12, lineHeight: 1.5 }}>{activityText(item)}</div>
-        <div style={{ fontSize: 10, color: 'var(--mut)', marginTop: 3 }}>
-          {relativeTime(item.created_at)}
-        </div>
-      </div>
-    )
-  }
-  return (
-    <div
-      style={{ display: 'flex', gap: 12, padding: '12px 4px', borderBottom: '1px solid var(--bd)' }}
-    >
-      <Avatar name={actorName(item.actor_id, members)} size={26} />
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-          <strong style={{ fontWeight: 600 }}>{actorName(item.actor_id, members)}</strong>{' '}
-          {activityText(item)}
-        </div>
-        <div style={{ fontSize: 10, color: 'var(--mut)', marginTop: 4 }}>
-          {relativeTime(item.created_at)}
-        </div>
-      </div>
-    </div>
   )
 }

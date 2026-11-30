@@ -37,11 +37,11 @@ vi.mock('./useHomeTeam', () => ({ useHomeTeam: vi.fn() }))
 // Invitations and team sizes have their own hook tests (useMyInvites, useTeamSizes).
 vi.mock('./useMyInvites', () => ({ useMyInvites: vi.fn() }))
 vi.mock('./useTeamSizes', () => ({ useTeamSizes: vi.fn(() => ({})) }))
-// Repos per project are read by their own hook (useProjectRepos.test.ts); the
+// Sources per project are read by their own hook (useProjectRepos.test.ts); the
 // current project's comes from its live source list.
 vi.mock('./useProjectRepos', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./useProjectRepos')>()
-  return { ...actual, useProjectRepos: vi.fn(() => ({})) }
+  return { ...actual, useProjectSourceLists: vi.fn(() => ({})) }
 })
 vi.mock('../project/useProjectSources', () => ({
   useProjectSources: vi.fn(() => ({
@@ -944,9 +944,22 @@ describe('HomeScreen — linked repos under project names', () => {
   it('shows each project’s repo, the current one from its live sources', () => {
     mockHome()
     useWorkspaceStore.setState({ project: ROVER })
-    vi.mocked(projectRepos.useProjectRepos).mockReturnValue({
-      p1: [{ provider: 'github', repo: 'stale/old-name' }],
-      p2: [{ provider: 'github', repo: 'strider/arm-fw' }]
+    const gh = (id: string, project: string, repo: string) => ({
+      id,
+      project_id: project,
+      type: 'github',
+      name: 'n',
+      status: 'connected' as const,
+      config: { repo },
+      account_login: null,
+      last_synced_at: null,
+      last_error: null,
+      created_at: '',
+      updated_at: ''
+    })
+    vi.mocked(projectRepos.useProjectSourceLists).mockReturnValue({
+      p1: [gh('s0', 'p1', 'stale/old-name')],
+      p2: [gh('s2', 'p2', 'strider/arm-fw')]
     })
     vi.mocked(projectSources.useProjectSources).mockReturnValue({
       status: 'ready',
@@ -973,7 +986,7 @@ describe('HomeScreen — linked repos under project names', () => {
     expect(within(row('p2')).getByText('strider/arm-fw')).toBeInTheDocument()
     // The pane's header names the current project's repo too.
     expect(within(pane()).getByText('strider/rover-fw')).toBeInTheDocument()
-    expect(projectRepos.useProjectRepos).toHaveBeenCalledWith(['p1', 'p2'])
+    expect(projectRepos.useProjectSourceLists).toHaveBeenCalledWith(['p1', 'p2'])
   })
 })
 
