@@ -5,9 +5,10 @@ import secrets
 import stat
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from solus.development.models import (
     MAX_SCHEMATIC_BYTES,
@@ -15,6 +16,7 @@ from solus.development.models import (
     board_path,
     design_path,
     fingerprint,
+    project_path,
     schematic_path,
 )
 from solus.development.plan import MutationPlan
@@ -24,8 +26,10 @@ _LOCK = threading.RLock()
 
 
 @contextmanager
-def parent_directory(root: Path, relative: str) -> Iterator[tuple[int, str]]:
-    parts = design_path(relative).split("/")
+def parent_directory(
+    root: Path, relative: str, validate: Callable[[Any], str] = design_path
+) -> Iterator[tuple[int, str]]:
+    parts = validate(relative).split("/")
     descriptors = []
     try:
         if not root.is_absolute() or root.resolve() != root:
@@ -71,6 +75,12 @@ def read_schematic(root: Path, relative: str) -> bytes:
 
 def read_board(root: Path, relative: str) -> bytes:
     return _read_design(root, board_path(relative))
+
+
+def read_project(root: Path, relative: str) -> bytes | None:
+    """The `.kicad_pro` project file, or None when the project has none."""
+    with parent_directory(root, relative, project_path) as (directory, name):
+        return read_at(directory, name)
 
 
 def read_design(root: Path, relative: str) -> bytes:

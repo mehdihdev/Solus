@@ -107,3 +107,41 @@ def write_library(root: Path) -> Path:
         for name, (pads, attr) in footprints.items():
             (directory / f"{name}.kicad_mod").write_text(_library_footprint(name, pads, attr))
     return root
+
+
+FAKE_FILLING_CLI = """#!{python}
+import json, sys
+argv = sys.argv[1:]
+with open({record!r}, "w") as record:
+    json.dump(argv, record)
+board = argv[-1]
+if {mode!r} == "fail":
+    sys.exit(3)
+if "--save-board" in argv and {mode!r} == "fill":
+    lines = open(board).read().split("\\n")
+    out = []
+    for line in lines:
+        if line.lstrip().startswith("(zone"):
+            poly = ' (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 2 2) (xy 3 1))))'
+            line = line.rstrip()[:-1] + poly
+        out.append(line)
+    open(board, "w").write("\\n".join(out))
+if "--output" in argv:
+    open(argv[argv.index("--output") + 1], "w").write({report!r})
+"""
+
+
+def install_fake_cli(
+    directory: Path, *, mode: str = "fill", report: str = "{}"
+) -> tuple[Path, Path]:
+    """A fake kicad-cli (a Python script outside the workspace) and where it records its argv."""
+    import stat
+    import sys
+
+    directory.mkdir(parents=True, exist_ok=True)
+    cli, record = directory / "kicad-cli", directory / "argv.json"
+    cli.write_text(
+        FAKE_FILLING_CLI.format(python=sys.executable, record=str(record), mode=mode, report=report)
+    )
+    cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
+    return cli, record

@@ -16,7 +16,8 @@ EDITABLE_HEADS = frozenset(
     {"footprint", "gr_line", "gr_rect", "gr_arc", "gr_circle", "gr_poly", "segment", "via", "zone"}
 )
 _PLACEHOLDER_REFERENCE = "REF**"
-_MAX_EDITS = 64
+_MAX_REPLACEMENTS = 64
+_MAX_INSERTIONS = 1024
 
 
 def footprint_reference(footprint: Node) -> str | None:
@@ -87,7 +88,7 @@ def _single_node(data: bytes) -> Node:
 
 def insert_board_nodes(original: bytes, additions: Sequence[bytes]) -> bytes:
     root = board_document(original)
-    if not additions or len(additions) > _MAX_EDITS:
+    if not additions or len(additions) > _MAX_INSERTIONS:
         raise DevelopmentError("guard_failed")
     heads = [head(_single_node(addition)) for addition in additions]
     glued = original[root.end - 2 : root.end - 1] == b"\n"
@@ -110,7 +111,7 @@ def insert_board_nodes(original: bytes, additions: Sequence[bytes]) -> bytes:
 def replace_board_nodes(original: bytes, replacements: Mapping[str, bytes]) -> bytes:
     """Swap each top-level node whose own uuid is a key; nothing else changes."""
     root = board_document(original)
-    if not replacements or len(replacements) > _MAX_EDITS:
+    if not replacements or len(replacements) > _MAX_REPLACEMENTS:
         raise DevelopmentError("guard_failed")
     spans: list[tuple[int, int, bytes]] = []
     for identity, new in replacements.items():

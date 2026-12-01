@@ -51,6 +51,11 @@ def board_path(value: Any) -> str:
     return _relative_design_path(value, (".kicad_pcb",))
 
 
+def project_path(value: Any) -> str:
+    """A workspace-relative `.kicad_pro` path, read only (never a publication target)."""
+    return _relative_design_path(value, (".kicad_pro",))
+
+
 def design_path(value: Any) -> str:
     """A workspace-relative sheet or board path (the shared file-publication boundary)."""
     return _relative_design_path(value, (".kicad_sch", ".kicad_pcb"))
