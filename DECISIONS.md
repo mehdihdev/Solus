@@ -1328,6 +1328,8 @@ verification), annual allowance 2,500, quiet period 90 s.
 
 **ADR-040 amendment (2026-10-24, SOLUSDEV-319; approved in-chat against the concrete text below):** Decision §1 gains step (d): after a successful Revert, save the (now clean, reloaded) sheet once more in KiCad, so the file on disk is in KiCad's canonical form and the next live edit's pre-save does not change it. The tool returns the fingerprint of the file after that save. If step (d) fails, the edit stands (KiCad shows it) and the result says the next live edit may need one retry. Vocabulary is unchanged (Save is already in §2).
 
+**ADR-040 amendment 2 (2026-11-30, SOLUSDEV-330; approved in-chat against the concrete text below):** The handshake also covers an open KiCad board. For a `.kicad_pcb` in the workspace whose editor lock exists, the fork may run the same save → write → Revert → re-save steps against the window titled exactly "<board> — PCB Editor" in the `kicad` or `pcbnew` process. The Revert confirmation must name the exact board path. Vocabulary, argv passing, frontmost checks, the Accessibility requirement, preview disclosure, refusals, strict stale checks and the macOS-only scope are unchanged from §1–7 and the first amendment. Moving board edits to KiCad's IPC API is a separate future decision.
+
 ## ADR-041: SOL drives desktop tools through a gated pointer and keyboard loop
 
 **Status:** Accepted (2026-10-24, SOLUSDEV-319 follow-up; approved in-chat against the concrete text below). Supersedes ADR-040 §2 only.
