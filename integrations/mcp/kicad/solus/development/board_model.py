@@ -52,6 +52,24 @@ def _numbers(node: Node, count: int) -> list[float]:
     return numbers
 
 
+def required_child(node: Node, name: str) -> Node:
+    """The one child named `name`, or a fixed `guard_failed` (never an IndexError)."""
+    found = children(node, name)
+    if len(found) != 1:
+        raise DevelopmentError("guard_failed")
+    return found[0]
+
+
+def number_of(node: Node, name: str) -> float:
+    """The finite number held by the child `name`; non-numeric, nan or inf is `guard_failed`."""
+    return _numbers(required_child(node, name), 1)[0]
+
+
+def point_of(node: Node, name: str) -> tuple[float, float]:
+    x, y = _numbers(required_child(node, name), 2)
+    return x, y
+
+
 def _at(node: Node) -> tuple[float, float, float]:
     found = children(node, "at")
     if len(found) != 1 or len(found[0].children) not in (3, 4):

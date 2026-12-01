@@ -77,6 +77,11 @@ DESCRIPTIONS = {
     "pad centre, usable directly as add_tracks waypoints. Optional reference limits it to one "
     "footprint. Output is bounded (300 pads, 300 tracks); truncated and truncated_lists say "
     "what was cut.",
+    "render_board": "Render the KiCad project's saved board as a high-quality isometric 3D "
+    "picture (PNG). project_path is the project's .kicad_pro. Zones are refilled on a private "
+    "copy and only models from KiCad's own 3D library are drawn; the design is never written. "
+    "Publishes the image (at most 2 MiB) as this call's artifact. Without a native kicad-cli, "
+    "or without a board, the result carries degraded: true and a reason, with no artifact.",
     "check_board_drc": "Run KiCad's design rules check on a saved board (zones refilled on a "
     "private copy; schematic parity when the project has a schematic). Returns error, warning, "
     "unconnected and parity counts, a bounded violation list and the board's current "
@@ -103,10 +108,12 @@ def _workspace_relative(value: Any) -> Any:
     return value
 
 
-def _guard(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+def _guard(
+    function: Callable[..., dict[str, Any]], path_keys: tuple[str, ...] = _PATH_KEYS
+) -> Callable[..., dict[str, Any]]:
     @wraps(function)
     def guarded(**kwargs: Any) -> dict[str, Any]:
-        for key in _PATH_KEYS:
+        for key in path_keys:
             if key in kwargs:
                 kwargs[key] = _workspace_relative(kwargs[key])
         try:
@@ -115,7 +122,8 @@ def _guard(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, A
             # FastMCP turns exceptions into isError, which the companion maps to
             # a failed ToolResult. A plain refusal dict would look successful.
             raise ValueError(refusal_message(exc.reason)) from None
-        except (OSError, RecursionError):
+        except (OSError, RecursionError, ValueError, IndexError, KeyError, TypeError):
+            # Never let a raw exception message (it can quote design text) reach the model.
             raise ValueError(refusal_message("guard_failed")) from None
 
     guarded_metadata: Any = guarded
@@ -128,6 +136,7 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
     from solus.development.board_geometry import get_board_geometry
     from solus.development.board_outline import set_board_outline
     from solus.development.board_place import place_footprints
+    from solus.development.board_render import render_board_impl
     from solus.development.board_sync import sync_board_from_schematic
     from solus.development.board_tracks import add_tracks
     from solus.development.board_zone import add_zone
@@ -139,6 +148,12 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
         get_symbol_definition,
     )
     from solus.development.wiring import add_net_label, add_wire, mark_no_connect
+
+    def render_board(project_path: str) -> dict[str, Any]:
+        return render_board_impl(project_path)
+
+    # The render takes the project's absolute .kicad_pro path as given (confined by the registrar).
+    mcp.tool(description=DESCRIPTIONS["render_board"])(_guard(render_board, path_keys=()))
 
     for function in (
         get_symbol_definition,

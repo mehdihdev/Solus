@@ -7,7 +7,14 @@ fingerprint is the `expected_fingerprint` the next board write needs.
 from typing import Any
 
 from solus.development.board_inputs import board_reference
-from solus.development.board_model import FootprintView, footprints, outline_bounds
+from solus.development.board_model import (
+    FootprintView,
+    footprints,
+    number_of,
+    outline_bounds,
+    point_of,
+    required_child,
+)
 from solus.development.board_structural import board_document
 from solus.development.commit import read_board
 from solus.development.common import workspace
@@ -20,32 +27,51 @@ MAX_PADS = 300
 MAX_TRACKS = 300
 MAX_VIAS = 100
 MAX_ZONES = 50
+MAX_STRING = 256
+
+
+class _Strings:
+    """Caps every design string and remembers whether any was cut."""
+
+    def __init__(self) -> None:
+        self.cut = False
+
+    def __call__(self, text: str | None) -> str | None:
+        if text is not None and len(text) > MAX_STRING:
+            self.cut = True
+            return text[:MAX_STRING]
+        return text
+
+    def required(self, text: str) -> str:
+        return str(self(text))
 
 
 def _point(node: Node, name: str) -> dict[str, float]:
-    found = children(node, name)[0]
-    return {"x_mm": float(value(found, 1)), "y_mm": float(value(found, 2))}
+    x, y = point_of(node, name)
+    return {"x_mm": x, "y_mm": y}
 
 
-def _net(node: Node) -> str | None:
+def _net(node: Node, cap: _Strings) -> str | None:
     found = children(node, "net")
-    return value(found[0]) if found and found[0].children[1:] else None
+    if len(found) > 1:
+        raise DevelopmentError("guard_failed")
+    return cap(value(found[0])) if found and found[0].children[1:] else None
 
 
-def _number(node: Node, name: str) -> float:
-    return float(value(children(node, name)[0]))
+def _layer(node: Node, cap: _Strings) -> str:
+    return cap.required(value(required_child(node, "layer")))
 
 
-def _footprint(view: FootprintView) -> dict[str, Any]:
+def _footprint(view: FootprintView, cap: _Strings) -> dict[str, Any]:
     return {
-        "reference": view.reference,
-        "library_id": view.library_id,
+        "reference": cap.required(view.reference),
+        "library_id": cap.required(view.library_id),
         "side": view.side,
         "at": {"x_mm": view.x_mm, "y_mm": view.y_mm, "rotation_deg": view.rotation_deg},
         "pads": [
             {
-                "number": p.number,
-                "net": p.net,
+                "number": cap.required(p.number),
+                "net": cap(p.net),
                 "layers": list(p.copper_layers),
                 "x_mm": p.x_mm,
                 "y_mm": p.y_mm,
@@ -82,6 +108,36 @@ def _outline(data: bytes) -> dict[str, Any] | None:
     }
 
 
+def _track(node: Node, cap: _Strings) -> dict[str, Any]:
+    return {
+        "start": _point(node, "start"),
+        "end": _point(node, "end"),
+        "layer": _layer(node, cap),
+        "width_mm": number_of(node, "width"),
+        "net": _net(node, cap),
+    }
+
+
+def _via(node: Node, cap: _Strings) -> dict[str, Any]:
+    layers = required_child(node, "layers")
+    return {
+        "at": _point(node, "at"),
+        "size_mm": number_of(node, "size"),
+        "drill_mm": number_of(node, "drill"),
+        "layers": [cap.required(str(i.value)) for i in layers.children[1:] if i.value is not None],
+        "net": _net(node, cap),
+    }
+
+
+def _zone(node: Node, cap: _Strings) -> dict[str, Any]:
+    layers = children(node, "layer")
+    return {
+        "net": _net(node, cap),
+        "layer": cap.required(value(layers[0])) if layers else None,
+        "filled": bool(children(node, "filled_polygon")),
+    }
+
+
 def get_board_geometry(board_path: str, reference: str | None = None) -> dict[str, Any]:
     relative = valid_board_path(board_path)
     wanted = None if reference is None else board_reference(reference)
@@ -92,52 +148,30 @@ def get_board_geometry(board_path: str, reference: str | None = None) -> dict[st
         if wanted not in views:
             raise DevelopmentError("reference_not_found")
         views = {wanted: views[wanted]}
+    cap = _Strings()
     chosen, cut_footprints = _selected(views)
-    tracks = [
-        {
-            "start": _point(n, "start"),
-            "end": _point(n, "end"),
-            "layer": value(children(n, "layer")[0]),
-            "width_mm": _number(n, "width"),
-            "net": _net(n),
-        }
-        for n in children(root, "segment")
-    ]
-    vias = [
-        {
-            "at": _point(n, "at"),
-            "size_mm": _number(n, "size"),
-            "drill_mm": _number(n, "drill"),
-            "layers": [str(i.value) for i in children(n, "layers")[0].children[1:]],
-            "net": _net(n),
-        }
-        for n in children(root, "via")
-    ]
-    zones = [
-        {
-            "net": _net(n),
-            "layer": value(children(n, "layer")[0]) if children(n, "layer") else None,
-            "filled": bool(children(n, "filled_polygon")),
-        }
-        for n in children(root, "zone")
-    ]
-    tracks, cut_tracks = _capped(tracks, MAX_TRACKS)
-    vias, cut_vias = _capped(vias, MAX_VIAS)
-    zones, cut_zones = _capped(zones, MAX_ZONES)
+    footprint_rows = [_footprint(v, cap) for v in chosen]
+    tracks, cut_tracks = _capped(children(root, "segment"), MAX_TRACKS)
+    vias, cut_vias = _capped(children(root, "via"), MAX_VIAS)
+    zones, cut_zones = _capped(children(root, "zone"), MAX_ZONES)
+    result = {
+        "board_path": relative,
+        "fingerprint": fingerprint(data),
+        "outline": _outline(data),
+        "footprints": footprint_rows,
+        "tracks": [_track(n, cap) for n in tracks],
+        "vias": [_via(n, cap) for n in vias],
+        "zones": [_zone(n, cap) for n in zones],
+    }
     cut = {
         "footprints": cut_footprints,
         "tracks": cut_tracks,
         "vias": cut_vias,
         "zones": cut_zones,
+        "strings": cap.cut,
     }
     return {
-        "board_path": relative,
-        "fingerprint": fingerprint(data),
-        "outline": _outline(data),
-        "footprints": [_footprint(v) for v in chosen],
-        "tracks": tracks,
-        "vias": vias,
-        "zones": zones,
+        **result,
         "truncated": any(cut.values()),
         "truncated_lists": sorted(name for name, flag in cut.items() if flag),
     }

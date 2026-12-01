@@ -153,3 +153,26 @@ def test_registered_geometry_read_returns_the_fingerprint_without_writing(worksp
     assert (workspace / BOARD).read_bytes() == EMPTY_BOARD
     with pytest.raises(ValueError, match="path_escapes_workspace"):
         server.tools["get_board_geometry"](board_path="../x.kicad_pcb")
+
+
+@pytest.mark.parametrize("extra", [{"unexpected": True}, {"project_path": 5}])
+async def test_render_board_is_strict_like_the_other_owned_tools(
+    workspace: Path, extra: dict[str, Any]
+) -> None:
+    from mcp.server.fastmcp import FastMCP
+
+    server = FastMCP("KiCad test")
+    register_allowlisted_tools(server)
+    arguments: dict[str, Any] = {"project_path": str(workspace / "x.kicad_pro"), **extra}
+    with pytest.raises(ToolError):
+        await server.call_tool("render_board", arguments)
+
+
+def test_render_board_errors_never_carry_design_paths(workspace: Path) -> None:
+    server = FakeMCP()
+    register_allowlisted_tools(server)
+    with pytest.raises(ValueError) as refused:
+        server.tools["render_board"](project_path=str(workspace / "missing.kicad_pro"))
+    assert str(workspace) not in str(refused.value) and str(refused.value).startswith(
+        "guard_failed"
+    )

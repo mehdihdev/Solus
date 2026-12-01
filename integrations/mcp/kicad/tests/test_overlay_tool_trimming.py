@@ -369,6 +369,17 @@ _PROJECT_PATH_TOOLS = (
 _SCHEMATIC_PATH_TOOLS = ("analyze_schematic_connections",)
 
 
+async def _escape_reason(tool: Any, **kwargs: Any) -> str:
+    """The refusal code: the structured envelope for plain tools, the raised refusal text for
+    the strict owned tools (`render_board`)."""
+    if getattr(tool, "__name__", "") == "render_board":
+        with pytest.raises(ValueError) as raised:
+            await _call(tool, **kwargs)
+        return str(raised.value).split(":")[0]
+    result = await _call(tool, **kwargs)
+    return str(result["reason"])
+
+
 @pytest.mark.parametrize("tool_name", _PROJECT_PATH_TOOLS)
 async def test_project_path_tools_refuse_an_absolute_path_outside_the_workspace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tool_name: str
@@ -382,9 +393,9 @@ async def test_project_path_tools_refuse_an_absolute_path_outside_the_workspace(
     fake = FakeMCP()
     register_allowlisted_tools(fake)
 
-    result = await _call(fake.tools[tool_name], project_path=str(outside))
+    reason = await _escape_reason(fake.tools[tool_name], project_path=str(outside))
 
-    assert result["reason"] == REASON_PATH_ESCAPES_WORKSPACE
+    assert reason == REASON_PATH_ESCAPES_WORKSPACE
 
 
 @pytest.mark.parametrize("tool_name", _PROJECT_PATH_TOOLS)
@@ -397,11 +408,11 @@ async def test_project_path_tools_refuse_a_traversal_escape(
     fake = FakeMCP()
     register_allowlisted_tools(fake)
 
-    result = await _call(
+    reason = await _escape_reason(
         fake.tools[tool_name], project_path=str(workspace / ".." / "escape.kicad_pro")
     )
 
-    assert result["reason"] == REASON_PATH_ESCAPES_WORKSPACE
+    assert reason == REASON_PATH_ESCAPES_WORKSPACE
 
 
 @pytest.mark.parametrize("tool_name", _PROJECT_PATH_TOOLS)
@@ -418,9 +429,9 @@ async def test_project_path_tools_refuse_a_symlink_escape(
     fake = FakeMCP()
     register_allowlisted_tools(fake)
 
-    result = await _call(fake.tools[tool_name], project_path=str(link))
+    reason = await _escape_reason(fake.tools[tool_name], project_path=str(link))
 
-    assert result["reason"] == REASON_PATH_ESCAPES_WORKSPACE
+    assert reason == REASON_PATH_ESCAPES_WORKSPACE
 
 
 @pytest.mark.parametrize("tool_name", _PROJECT_PATH_TOOLS)
@@ -437,6 +448,7 @@ async def test_project_path_tools_still_run_when_the_project_is_inside_the_works
     monkeypatch.setattr("solus.netlist_export.detect_kicad_cli", lambda: None)
     monkeypatch.setattr("solus.spice_export.detect_kicad_cli", lambda: None)
     monkeypatch.setattr("solus.pdf_export.detect_kicad_cli", lambda: None)
+    monkeypatch.setattr("solus.development.board_render.detect_kicad_cli", lambda: None)
     fake = FakeMCP()
     register_allowlisted_tools(fake)
 

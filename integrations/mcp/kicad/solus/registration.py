@@ -10,7 +10,6 @@ resource/prompt registration. Tested by tests/test_overlay_tool_trimming.py.
 
 from typing import Any, cast
 
-from solus.development.board_render import register_board_render
 from solus.development_registration import register_development_tools
 from solus.netlist_export import register_export_tools
 from solus.netlist_reads import register_netlist_reads
@@ -62,7 +61,6 @@ def register_allowlisted_tools(mcp: SupportsToolDecorator) -> TrimmingRegistrar:
     register_export_tools(registrar)
     register_spice_export(registrar)
     register_pdf_export(registrar)
-    register_board_render(registrar)
     register_write_tools(registrar)
     register_development_tools(registrar)
 

@@ -17,6 +17,7 @@ from solus.development.board_model import footprints, outline_bounds
 from solus.development.board_structural import insert_board_nodes
 from solus.development.commit import read_schematic
 from solus.development.common import entity_uuid, finish, format_number, workspace
+from solus.development.common import text as checked_text
 from solus.development.footprint_library import FootprintDefinition
 from solus.development.footprint_transform import check_embeddable, embed_footprint, pad_extent
 from solus.development.models import DevelopmentError
@@ -99,6 +100,7 @@ def parse_kicadxml(data: bytes) -> SchematicNetlist:
         reference = comp.get("ref") or ""
         if not reference or len(reference) > 64 or reference in components:
             raise DevelopmentError("ambiguous_target")
+        checked_text(reference, 64)  # a control character is refused with fixed text, never echoed
         components[reference] = Component(
             _text(comp, "footprint"), _text(comp, "value"), _fields(comp)
         )
@@ -163,6 +165,15 @@ def _stage(
     return positions
 
 
+def _shown(reference: str) -> str:
+    """A reference that is safe to show; anything else is a fixed placeholder (card labels and
+    results carry no free-form design text)."""
+    try:
+        return board_reference(reference)
+    except DevelopmentError:
+        return "(unannotated)"
+
+
 def _resolvable(
     reference: str, component: Component, taken: set[str]
 ) -> tuple[FootprintDefinition | None, str | None]:
@@ -204,7 +215,7 @@ def sync_board_from_schematic(
     for reference in wanted:
         definition, reason = _resolvable(reference, netlist.components[reference], on_board)
         if definition is None:
-            skipped.append({"reference": reference, "reason": str(reason)})
+            skipped.append({"reference": _shown(reference), "reason": str(reason)})
         else:
             pending.append((reference, netlist.components[reference], definition))
     batch, rest = pending[:MAX_BATCH], pending[MAX_BATCH:]

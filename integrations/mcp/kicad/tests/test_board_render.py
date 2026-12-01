@@ -29,6 +29,7 @@ import json, sys
 argv = sys.argv[1:]
 with open({record!r}, "a") as record:
     record.write(json.dumps(argv) + "\\n")
+open({record!r} + ".board", "w").write(open(argv[-1]).read())
 out = argv[argv.index("--output") + 1]
 if argv[:2] == ["pcb", "render"]:
     width = int(argv[argv.index("--width") + 1])
@@ -212,3 +213,56 @@ def test_result_envelope_keys_are_stable(
     assert set(result) == {
         "format", "filename", "bytes", "width", "height", "artifact_path", "degraded", "reason"
     }  # fmt: skip
+
+
+OK_MODEL = "${KICAD10_3DMODEL_DIR}/Lib.3dshapes/part.step"
+MODELS = [
+    "/etc/secret.step",
+    "${HOME}/Private/other-team.step",
+    "${SOME_SECRET_ENV}/a.step",
+    "${KICAD10_3DMODEL_DIR}/../../etc/passwd",
+    "${KICAD10_3DMODEL_DIR}/${HOME}/x.step",
+    "${KIPRJMOD}/own.step",
+    "own.step",
+    "../outside.step",
+    OK_MODEL,
+]
+
+
+def _board_with_models() -> bytes:
+    from board_support import board_with, footprint
+
+    models = "".join(
+        f'\t\t(model "{m}" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))\n'
+        for m in MODELS
+    )
+    text = footprint("R1", "u1").replace("\n\t)\n", "\n" + models + "\t)\n")
+    return board_with(text)
+
+
+def test_only_models_under_the_pinned_3d_library_reach_the_renderer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, project: tuple[Path, Path]
+) -> None:
+    workspace, pro = project
+    original = _board_with_models()
+    (pro.parent / "board.kicad_pcb").write_bytes(original)
+    record = pin(monkeypatch, tmp_path, {"1600": PNG})
+    assert render_board_impl(str(pro))["degraded"] is False
+    seen = Path(str(record) + ".board").read_text()
+    assert OK_MODEL in seen
+    for model in MODELS[:-1]:
+        assert model not in seen, model
+    assert seen.count("(model ") == 1
+    assert (pro.parent / "board.kicad_pcb").read_bytes() == original  # only the copy changed
+
+
+def test_a_board_that_cannot_be_parsed_is_refused_before_the_cli_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, project: tuple[Path, Path]
+) -> None:
+    record = pin(monkeypatch, tmp_path, {"1600": PNG})
+    (project[1].parent / "board.kicad_pcb").write_bytes(b"(kicad_pcb (model ")
+    from solus.development.models import DevelopmentError
+
+    with pytest.raises(DevelopmentError):
+        render_board_impl(str(project[1]))
+    assert not record.exists()

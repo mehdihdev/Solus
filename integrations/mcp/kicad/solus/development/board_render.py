@@ -8,17 +8,18 @@ cloud's bound it is re-rendered smaller. The design itself is never written.
 """
 
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 from solus.cli_detect import detect_kicad_cli
 from solus.development.board_snapshot import run_cli
 from solus.development.models import DevelopmentError
+from solus.development.structural import children
 from solus.export_files import publish_artifact, read_regular_at
 from solus.pdf_export import NO_BOARD_REASON, _board_snapshot, _project_file
-from solus.refusals import refusal_message
 from solus.spice_export import _is_flatpak_adapter
-from solus.trimming import SupportsToolDecorator
+from solus.write.sexpr import SExprSyntaxError, parse
 
 RESULT_FORMAT = "png"
 #: The cloud's own bound on a render's image (`bridge/service.py:MAX_TOOL_IMAGE_BYTES`).
@@ -37,7 +38,43 @@ RENDER_CLI_UNAVAILABLE_REASON = (
 RENDER_FLATPAK_REASON = "the Flatpak kicad-cli adapter holds no 3D render"
 RENDER_FAILED_REASON = "kicad-cli 3D render failed, or the image passed 2 MiB at every size"
 
-__all__ = ["NO_BOARD_REASON", "register_board_render", "render_board_impl"]
+__all__ = ["NO_BOARD_REASON", "render_board_impl", "strip_foreign_models"]
+
+
+#: The one place a model may come from: KiCad's own versioned 3D library variable, no traversal,
+#: no nested variables. Absolute paths, other variables and project-relative files are dropped.
+_PINNED_MODEL = re.compile(r"\$\{KICAD\d{1,2}_3DMODEL_DIR\}/[A-Za-z0-9_.+,()#\- /]+")
+
+
+def _is_pinned_model(path: str | None) -> bool:
+    return (
+        path is not None
+        and _PINNED_MODEL.fullmatch(path) is not None
+        and ".." not in path.split("/")
+        and "//" not in path
+    )
+
+
+def strip_foreign_models(data: bytes) -> bytes:
+    """The private board copy without any footprint 3D model kicad-cli could load from outside
+    KiCad's pinned library (another team's files, ${HOME}, an environment variable)."""
+    try:
+        root = parse(data)
+    except (SExprSyntaxError, UnicodeError) as exc:
+        raise DevelopmentError("guard_failed") from exc
+    spans = sorted(
+        (model.start, model.end)
+        for footprint in children(root, "footprint")
+        for model in children(footprint, "model")
+        if not _is_pinned_model(model.children[1].value if len(model.children) > 1 else None)
+    )
+    for start, end in reversed(spans):
+        data = data[:start] + data[end:]
+    try:
+        parse(data)
+    except (SExprSyntaxError, UnicodeError) as exc:
+        raise DevelopmentError("guard_failed") from exc
+    return data
 
 
 def _result(
@@ -94,25 +131,9 @@ def render_board_impl(project_path: str) -> dict[str, Any]:
     if not board.exists() and not board.is_symlink():
         return _result(filename, None, 0, (0, 0), NO_BOARD_REASON)
     with _board_snapshot(board) as source:
+        source.write_bytes(strip_foreign_models(source.read_bytes()))
         rendered = _render(cli, source)
     if rendered is None:
         return _result(filename, None, 0, (0, 0), RENDER_FAILED_REASON)
     image, shape = rendered
     return _result(filename, publish_artifact(filename, image), len(image), shape, None)
-
-
-def register_board_render(mcp: SupportsToolDecorator) -> None:
-    """Register `render_board` through the trimming registrar (same hardening as every tool)."""
-
-    @mcp.tool()
-    async def render_board(project_path: str) -> dict[str, Any]:
-        """Render the KiCad project's saved board as a high-quality isometric 3D picture (PNG).
-
-        Zones are refilled on a private copy so the copper shows; the design is never written.
-        Publishes the image (at most 2 MiB) as this call's artifact. Without a native kicad-cli,
-        or without a board, the result carries `degraded: true` and a reason, with no artifact.
-        """
-        try:
-            return render_board_impl(project_path)
-        except DevelopmentError as exc:
-            raise ValueError(refusal_message(exc.reason)) from None
