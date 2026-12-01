@@ -50,6 +50,7 @@ def test_allowlist_is_the_complete_draft_in_one_file() -> None:
         "add_zone",
         "check_board_drc",
         "render_board",
+        "get_board_geometry",
     } <= names
 
 
@@ -158,6 +159,7 @@ def test_board_writes_are_confirmation_gated_and_board_reads_are_not() -> None:
     for name in writes:
         assert by_name[name].requires_confirmation is True, name
         assert by_name[name].reason, name
-    for name in ("check_board_drc", "render_board"):
+    for name in ("check_board_drc", "render_board", "get_board_geometry"):
         assert by_name[name].requires_confirmation is False, name
+    assert "approved in chat 2026-12-01 (SOLUSDEV-330)" in ALLOWLIST_YAML.read_text()
     assert "approved in chat 2026-11-30 (SOLUSDEV-330)" in ALLOWLIST_YAML.read_text()

@@ -69,6 +69,14 @@ DESCRIPTIONS = {
     '"B.Cu". The zone covers the board outline inset 0.5 mm (clearance 0.25 mm, minimum width '
     "0.2 mm, thermal reliefs) and is filled with kicad-cli when available. Needs an outline. "
     "Requires the board's current fingerprint and approval; dry_run writes nothing.",
+    "get_board_geometry": "Read a saved board: its current fingerprint (use it as "
+    "expected_fingerprint for the next board write), outline bounds {origin, width_mm, "
+    "height_mm} or null, each footprint's reference, library_id, side, at {x_mm, y_mm, "
+    "rotation_deg} and pads [{number, net or null, layers, x_mm, y_mm, size_mm}], plus tracks, "
+    "vias and zones (net, layer, filled). Pad x_mm/y_mm are absolute board coordinates of the "
+    "pad centre, usable directly as add_tracks waypoints. Optional reference limits it to one "
+    "footprint. Output is bounded (300 pads, 300 tracks); truncated and truncated_lists say "
+    "what was cut.",
     "check_board_drc": "Run KiCad's design rules check on a saved board (zones refilled on a "
     "private copy; schematic parity when the project has a schematic). Returns error, warning, "
     "unconnected and parity counts, a bounded violation list and the board's current "
@@ -117,6 +125,7 @@ def _guard(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, A
 
 def register_development_tools(mcp: SupportsToolDecorator) -> None:
     from solus.development.board_drc import check_board_drc
+    from solus.development.board_geometry import get_board_geometry
     from solus.development.board_outline import set_board_outline
     from solus.development.board_place import place_footprints
     from solus.development.board_sync import sync_board_from_schematic
@@ -146,5 +155,6 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
         add_tracks,
         add_zone,
         check_board_drc,
+        get_board_geometry,
     ):
         mcp.tool(description=DESCRIPTIONS[function.__name__])(_guard(function))

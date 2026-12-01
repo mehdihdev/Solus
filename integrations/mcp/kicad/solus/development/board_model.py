@@ -20,6 +20,7 @@ class PadView:
     layers: tuple[str, ...]
     net: str | None
     identity: str | None
+    size_mm: tuple[float, float] = (0.0, 0.0)
 
     @property
     def copper_layers(self) -> tuple[str, ...]:
@@ -75,6 +76,8 @@ def _pad(pad: Node, x: float, y: float, rotation: float) -> PadView:
     sin, cos = math.sin(turn), math.cos(turn)
     layers = children(pad, "layers")
     nets = children(pad, "net")
+    sizes = children(pad, "size")
+    size = (_numbers(sizes[0], 2)[0], _numbers(sizes[0], 2)[1]) if sizes else (0.0, 0.0)
     return PadView(
         value(pad),
         round(x + px * cos + py * sin, 6),
@@ -82,6 +85,7 @@ def _pad(pad: Node, x: float, y: float, rotation: float) -> PadView:
         _copper(layers[0]) if layers else (),
         value(nets[0]) if nets and nets[0].children[1:] else None,
         direct_uuid(pad),
+        size,
     )
 
 

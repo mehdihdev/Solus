@@ -116,11 +116,13 @@ def test_exposed_upstream_names_exist_in_the_vendored_tree() -> None:
         # SOLUSDEV-330: the board DRC and the 3D render, approved in chat 2026-11-30
         "check_board_drc",
         "render_board",
+        # SOLUSDEV-330: the read SOL plans board edits from, approved in chat 2026-12-01
+        "get_board_geometry",
     }
     assert "export_netlist" not in UPSTREAM_REGISTERED_TOOLS
     assert "export_spice_netlist" not in UPSTREAM_REGISTERED_TOOLS
     assert not {"export_schematic_pdf", "export_board_pdf"} & UPSTREAM_REGISTERED_TOOLS
-    assert not {"check_board_drc", "render_board"} & UPSTREAM_REGISTERED_TOOLS
+    assert not {"check_board_drc", "render_board", "get_board_geometry"} & UPSTREAM_REGISTERED_TOOLS
 
 
 # --- registration through the trimming registrar ------------------------------

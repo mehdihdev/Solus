@@ -23,7 +23,7 @@ BOARD_WRITES = {
     "add_tracks",
     "add_zone",
 }
-BOARD_READS = {"check_board_drc", "render_board"}
+BOARD_READS = {"check_board_drc", "render_board", "get_board_geometry"}
 BOARD = "adapter.kicad_pcb"
 
 
@@ -65,7 +65,7 @@ def test_all_board_tools_register_with_explicit_schemas() -> None:
         assert "expected_fingerprint" in parameters, name
 
 
-@pytest.mark.parametrize("name", sorted(BOARD_WRITES | {"check_board_drc"}))
+@pytest.mark.parametrize("name", sorted(BOARD_WRITES | {"check_board_drc", "get_board_geometry"}))
 def test_descriptions_state_the_exact_argument_shapes(name: str) -> None:
     text = DESCRIPTIONS[name]
     assert len(text) < 1500
@@ -76,6 +76,12 @@ def test_descriptions_state_the_exact_argument_shapes(name: str) -> None:
         "add_tracks": ('"waypoints"', '"via":true', "45 degrees", "pad must be a string"),
         "add_zone": ('"F.Cu"', "inset 0.5 mm", "0.25 mm"),
         "check_board_drc": ("fingerprint", "never count as passing"),
+        "get_board_geometry": (
+            "expected_fingerprint",
+            "absolute board coordinates",
+            "add_tracks waypoints",
+            "truncated_lists",
+        ),
     }[name]
     for fragment in shapes:
         assert fragment in text, fragment
@@ -137,3 +143,13 @@ async def test_real_mcp_accepts_integer_millimetres(workspace: Path) -> None:
     register_allowlisted_tools(server)
     await server.call_tool("set_board_outline", outline_args())
     assert (workspace / BOARD).read_bytes() == EMPTY_BOARD
+
+
+def test_registered_geometry_read_returns_the_fingerprint_without_writing(workspace: Path) -> None:
+    server = FakeMCP()
+    register_allowlisted_tools(server)
+    result = server.tools["get_board_geometry"](board_path=str(workspace / BOARD))
+    assert result["fingerprint"] == fingerprint(EMPTY_BOARD) and result["footprints"] == []
+    assert (workspace / BOARD).read_bytes() == EMPTY_BOARD
+    with pytest.raises(ValueError, match="path_escapes_workspace"):
+        server.tools["get_board_geometry"](board_path="../x.kicad_pcb")
