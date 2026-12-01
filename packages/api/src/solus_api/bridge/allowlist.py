@@ -47,6 +47,12 @@ _COMPLETE_PREVIEW_TOOLS: Final = frozenset(
         "kicad.add_net_label",
         "kicad.mark_no_connect",
         "kicad.set_symbol_property",
+        # SOLUSDEV-330: the board writes (ADR-040 amendment 2), planned exactly like the sheet's
+        "kicad.sync_board_from_schematic",
+        "kicad.set_board_outline",
+        "kicad.place_footprints",
+        "kicad.add_tracks",
+        "kicad.add_zone",
         "code.git_commit",
         "code.git_push",
         "code.arduino_prepare",

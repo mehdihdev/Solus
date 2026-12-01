@@ -59,6 +59,14 @@ _BRIDGE_SCHEMAS = {
     "kicad.add_wire": "5e6e4a48cc7945f30ca4e991d6957455bf12b97cfa3369bd084819f4f8711b3a",
     "kicad.add_net_label": "a33b8244417c825119c92bbf85cb2ef83dd4063af4eeb948ff2cc57dc3b50b49",
     "kicad.mark_no_connect": "17ad67f23274702a4adf46d6a03f140a7465c8fa448dfd4d79f379be357bff81",
+    # SOLUSDEV-330 board writes (ADR-040 amendment 2), hashed from the fork's advertised schemas
+    "kicad.sync_board_from_schematic": (
+        "14d987d1b241f3df608319ed21b6bfe430d5ab542885a25fc36d980dacc66eb6"
+    ),
+    "kicad.set_board_outline": "72ba4e1eab3c4bbbf15f1472c27b032572b39821c741cbf7f80d795930630711",
+    "kicad.place_footprints": "9b697d638b5a1d23933e0fbcdb263d730666e6303a6f2b677ff358b6e0429f86",
+    "kicad.add_tracks": "25bfb08e0078f9bfdc03392e1aa67ce95c225d5c87221678fa7c5534b35f6f1a",
+    "kicad.add_zone": "8bab677cec25ea7c288952161a64dbf71743ff768bbd1b0873895d289ebe7e2f",
     "code.git_commit": "4e10d162cd7921a0ea88d7b2440421d2818da182c2d82cc0b07ad863d4195665",
 }
 #: Reviewed KiCad writes whose fork commits nothing when `dry_run` is true
@@ -213,9 +221,7 @@ class BuildExecutionPolicy:
         # A reviewed KiCad call the model itself made with dry_run=True writes nothing, so
         # the approval row (a live KiCad sheet always shows it) belongs to the real write.
         dry_run = call.tool in _DRY_RUN_WRITES_NOTHING and call.args.get("dry_run") is True
-        if not dry_run and any(
-            row.get("label") == APPROVAL_REQUIRED_LABEL for row in before
-        ):
+        if not dry_run and any(row.get("label") == APPROVAL_REQUIRED_LABEL for row in before):
             self._deferred.add(claimed)
             return False
         if command and scopes != [SYSTEM_SCOPE, SYSTEM_SCOPE]:

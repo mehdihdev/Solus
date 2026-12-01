@@ -74,7 +74,7 @@ REASON_CHARS: Final = 200
 #: A joint name the offscreen renderer takes as a target; any other falls back to the name match.
 _TARGET_JOINT: Final = re.compile(r"[A-Za-z0-9_\-]{1,128}")
 
-type ViewKind = Literal["face", "bounds", "iso", "sheet", "board"]
+type ViewKind = Literal["face", "bounds", "iso", "sheet", "board", "board3d"]
 
 
 class RenderRefusedError(Exception):

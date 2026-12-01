@@ -67,7 +67,12 @@ class KicadConnector(EdaExportConnector):
     #: is flagged `returns_image` in the fork's allowlist; SOL's renderer consumes its one uploaded
     #: artifact and rasterises the first page (`agent/vision/renderers.py`).
     render_tools: ClassVar[Mapping[str, str]] = MappingProxyType(
-        {"sheet": "kicad.export_schematic_pdf", "board": "kicad.export_board_pdf"}
+        {
+            "sheet": "kicad.export_schematic_pdf",
+            "board": "kicad.export_board_pdf",
+            # SOLUSDEV-330: the finished board in 3D (a PNG, not a PDF)
+            "board3d": "kicad.render_board",
+        }
     )
     #: The two design inputs. `export` rides the family's acquisition chain;
     #: `board` is inline only (§5.2a). `project_path` (live acquisition of the

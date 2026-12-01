@@ -475,6 +475,9 @@ def test_the_model_is_told_to_show_the_picture_only_when_asked() -> None:
         ("Which sheet carries SDA?", True, ViewSpec("sheet")),
         ("Show the board layout near U1", True, ViewSpec("board")),
         ("What is on the front of the PCB?", True, ViewSpec("board")),
+        ("Show me a 3D render of the board", True, ViewSpec("board3d")),
+        ("What does the finished PCB look like in 3D?", True, ViewSpec("board3d")),
+        ("Render the camera adapter board", True, ViewSpec("board3d")),
     ],
 )
 def test_choose_view_reads_the_view_from_the_question(

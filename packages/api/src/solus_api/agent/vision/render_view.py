@@ -115,6 +115,8 @@ _BOUNDS_WORDS: Final = frozenset(
 _BOARD_WORDS: Final = frozenset(
     {"board", "copper", "footprint", "footprints", "layout", "pcb", "silkscreen", "traces"}
 )
+#: With a board word, these ask for the board as built (the 3D render), not its layers.
+_BOARD_3D_WORDS: Final = frozenset({"3d", "render", "rendered", "realistic", "photo", "finished"})
 
 RENDER_VIEW_DESCRIPTOR: Final = ToolDescriptor(
     name="render_view",
@@ -182,9 +184,11 @@ _LOOKS: Final[OrderedDict[_LookKey, RenderView]] = OrderedDict()
 
 def choose_view(question: str, *, sheets: bool) -> ViewSpec:
     """The one view a question asks for (module docstring)."""
-    words = re.findall(r"[a-z]+", question.casefold())
+    words = re.findall(r"[a-z0-9]+", question.casefold())
     if sheets:
-        return ViewSpec("board") if _BOARD_WORDS.intersection(words) else ViewSpec("sheet")
+        if not _BOARD_WORDS.intersection(words):
+            return ViewSpec("sheet")
+        return ViewSpec("board3d") if _BOARD_3D_WORDS.intersection(words) else ViewSpec("board")
     side = next((_FACES[word] for word in words if word in _FACES), None)
     if side is not None:
         return ViewSpec("face", side)

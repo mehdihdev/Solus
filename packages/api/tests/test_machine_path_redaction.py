@@ -286,3 +286,21 @@ def test_final_model_boundary_preserves_exact_call_path_only():
     result = ToolResult.success(call.call_id, {"path": path, "token": path, "other": PATH})
     payload = json.loads(contain_result(call, result).content)
     assert payload["value"] == {"path": path, "token": REDACTED, "other": REDACTED}
+
+
+def test_board_tools_show_their_board_path():
+    from solus_api.agent.tools.untrusted import call_display_paths
+
+    board = "camera-adapter/camera-adapter.kicad_pcb"
+    for tool in (
+        "kicad.sync_board_from_schematic",
+        "kicad.set_board_outline",
+        "kicad.place_footprints",
+        "kicad.add_tracks",
+        "kicad.add_zone",
+        "kicad.check_board_drc",
+        "kicad.get_board_geometry",
+    ):
+        assert call_display_paths(tool, {"board_path": board}) == frozenset({board})
+    assert call_display_paths("kicad.add_tracks", {"schematic_path": board}) == frozenset()
+    assert call_display_paths("kicad.add_wire", {"board_path": board}) == frozenset()

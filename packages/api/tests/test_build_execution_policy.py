@@ -431,6 +431,11 @@ async def test_dry_run_waives_the_card_only_for_reviewed_kicad_writes():
         "kicad.add_wire",
         "kicad.add_net_label",
         "kicad.mark_no_connect",
+        "kicad.sync_board_from_schematic",
+        "kicad.set_board_outline",
+        "kicad.place_footprints",
+        "kicad.add_tracks",
+        "kicad.add_zone",
     }
     rows = [*ROWS, {"label": APPROVAL_REQUIRED_LABEL, "before": None, "after": "saves"}]
     tool, registry, handler, _ = tool_fixture(preview=AsyncMock(return_value=rows))
