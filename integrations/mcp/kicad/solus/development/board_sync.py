@@ -18,7 +18,7 @@ from solus.development.board_structural import insert_board_nodes
 from solus.development.commit import read_schematic
 from solus.development.common import entity_uuid, finish, format_number, workspace
 from solus.development.footprint_library import FootprintDefinition
-from solus.development.footprint_transform import embed_footprint, pad_extent
+from solus.development.footprint_transform import check_embeddable, embed_footprint, pad_extent
 from solus.development.models import DevelopmentError
 from solus.development.models import schematic_path as valid_schematic_path
 from solus.development.plan import MutationPlan
@@ -27,7 +27,7 @@ from solus.netlist_export import _cli_export, _schematic_snapshot
 _MAX_XML = 32 * 1024 * 1024
 _MAX_COMPONENTS = 1024
 _MAX_PINS = 20_000
-_UNCONNECTED = "unconnected-("
+_UNCONNECTED = "unconnected-("  # KiCad's own net for a pin nothing connects to
 STAGING_GAP_MM = 3.0
 STAGING_MARGIN_MM = 6.0
 STAGING_ROW_LIMIT_MM = 80.0
@@ -36,12 +36,14 @@ _MAX_SKIPPED_ROWS = 10
 NO_FOOTPRINT = "no footprint assigned"
 NOT_INSTALLED = "footprint not found in the installed libraries"
 NOT_ANNOTATED = "reference is not annotated"
+NOT_PLACEABLE = "footprint holds content this tool cannot place safely (for example a keepout zone)"
 
 
 @dataclass(frozen=True)
 class Component:
     footprint: str
     value: str
+    fields: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,28 @@ def _text(node: ET.Element, tag: str) -> str:
     if len(found) > 1:
         raise DevelopmentError("ambiguous_target")
     return (found[0].text or "").strip() if found else ""
+
+
+#: Symbol fields KiCad does not copy into a footprint as extra properties.
+_NOT_COPIED = frozenset({"Reference", "Value", "Footprint"})
+_EMPTY = "~"  # KiCad's spelling of an empty Datasheet/Description
+
+
+def _fields(comp: ET.Element) -> tuple[tuple[str, str], ...]:
+    found: dict[str, str] = {}
+    for libsource in comp.findall("libsource"):
+        found["Description"] = libsource.get("description") or ""
+    for field in comp.findall("fields/field"):
+        found[field.get("name") or ""] = (field.text or "").strip()
+    return tuple(
+        (name, text)
+        for name, text in found.items()
+        if name
+        and name not in _NOT_COPIED
+        and len(name) <= 64
+        and len(text) <= 256
+        and text not in ("", _EMPTY)
+    )
 
 
 def parse_kicadxml(data: bytes) -> SchematicNetlist:
@@ -75,7 +99,9 @@ def parse_kicadxml(data: bytes) -> SchematicNetlist:
         reference = comp.get("ref") or ""
         if not reference or len(reference) > 64 or reference in components:
             raise DevelopmentError("ambiguous_target")
-        components[reference] = Component(_text(comp, "footprint"), _text(comp, "value"))
+        components[reference] = Component(
+            _text(comp, "footprint"), _text(comp, "value"), _fields(comp)
+        )
         if len(components) > _MAX_COMPONENTS:
             raise DevelopmentError("file_too_large")
     return SchematicNetlist(components, _pin_nets(root, components))
@@ -94,8 +120,7 @@ def _pin_nets(root: ET.Element, components: dict[str, Component]) -> dict[tuple[
             seen.add(key)
             if len(seen) > _MAX_PINS:
                 raise DevelopmentError("file_too_large")
-            if not (name.startswith(_UNCONNECTED) and len(nodes) == 1):
-                pins[key] = net_name(name)
+            pins[key] = net_name(name)
     return pins
 
 
@@ -148,11 +173,15 @@ def _resolvable(
     if not component.footprint:
         return None, NO_FOOTPRINT
     try:
-        return board_common.footprint_resolver().resolve(component.footprint), None
+        definition = board_common.footprint_resolver().resolve(component.footprint)
+        check_embeddable(definition)
     except DevelopmentError as exc:
+        if exc.reason == "unsupported_symbol":
+            return None, NOT_PLACEABLE
         if exc.reason != "library_unavailable":
             raise
         return None, NOT_INSTALLED
+    return definition, None
 
 
 def sync_board_from_schematic(
@@ -200,9 +229,14 @@ def sync_board_from_schematic(
                 x_mm=coordinate(x),
                 y_mm=coordinate(y),
                 nets=nets,
+                fields=dict(component.fields),
             )
         )
-        connected = sum(1 for number in definition.pad_numbers if number in nets)
+        connected = sum(
+            1
+            for number in definition.pad_numbers
+            if number in nets and not nets[number].startswith(_UNCONNECTED)
+        )
         created.append({"kind": "footprint", "reference": reference, "uuid": identity})
         rows.append(
             {

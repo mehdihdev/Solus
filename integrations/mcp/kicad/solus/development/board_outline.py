@@ -92,6 +92,7 @@ def set_board_outline(
                 x_mm=x,
                 y_mm=y,
                 nets={},
+                board_only=True,
             )
         )
         created.append({"kind": "footprint", "reference": reference, "uuid": identity})

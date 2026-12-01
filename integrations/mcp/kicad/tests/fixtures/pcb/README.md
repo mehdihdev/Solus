@@ -11,3 +11,6 @@ The tests compare geometry, not byte order (KiCad reorders graphics).
 - `syn_back_r<R>`: `syn_front` flipped by KiCad, then rotated to `R`.
 - `syn_front_r<R>`: `syn_front` rotated to `R` on the front.
 - `user_text_front` / `user_text_back_by_kicad`: a text on a user layer is not mirrored by a flip.
+- `qfn_front`: a real library QFN whose keepout zone KiCad stores in absolute board coordinates
+  (it reads library-local ones as absolute), so footprints holding a zone are never moved, rotated,
+  flipped or embedded.

@@ -8,6 +8,8 @@ within +-90 degrees (justification swapped when that took a half turn) and mirro
 layers. Footprints holding anything this transform cannot mirror exactly are refused.
 """
 
+import itertools
+import uuid
 from collections.abc import Callable
 from decimal import Decimal
 from typing import Any, Literal
@@ -34,7 +36,8 @@ ALLOWED_HEADS = frozenset(
         "sheetfile", "duplicate_pad_numbers_are_jumpers", "fp_line", "fp_rect", "fp_circle",
         "fp_arc", "fp_poly", "fp_curve", "fp_text", "pad", "model", "embedded_fonts",
         "embedded_files", "net_tie_pad_groups", "solder_mask_margin", "solder_paste_margin",
-        "solder_paste_ratio", "clearance", "zone_connect", "thermal_width", "thermal_gap",
+        "solder_paste_ratio", "solder_paste_margin_ratio", "clearance", "zone_connect",
+        "thermal_width", "thermal_gap",
         "locked", "placed", "private_layers", "version", "generator", "generator_version",
         "tedit", "component_classes",
     }
@@ -189,18 +192,9 @@ def _check_nested_layers(tree: Tree) -> None:
         _check_nested_layers(item)
 
 
-def _validate(tree: Tree) -> Side:
+def _side(tree: Tree) -> Side:
     if _head(tree) != "footprint" or len(tree) < 3:
         raise DevelopmentError("guard_failed")
-    for item in tree[2:]:
-        name = _head(item)
-        if name is None or name not in ALLOWED_HEADS:
-            raise _refuse()
-        if name == "pad":
-            _check_pad(item)
-        if name == "fp_arc" and _child(item, "angle") is not None:
-            raise _refuse()
-    _check_nested_layers(tree)
     layer = _child(tree, "layer")
     if layer is None or len(layer) != 2 or not _is_leaf(layer[1]):
         raise _refuse()
@@ -209,6 +203,31 @@ def _validate(tree: Tree) -> Side:
     if layer[1][1] == "B.Cu":
         return "back"
     raise _refuse()
+
+
+def _check_no_zone(tree: Tree) -> None:
+    """A board file stores a footprint's zones in absolute board coordinates, so any move,
+    rotation or flip would need them transformed too: refuse rather than misplace a keepout."""
+    if any(_head(item) == "zone" for item in tree[2:]):
+        raise _refuse()
+
+
+def _check_content(tree: Tree) -> None:
+    """Rotating needs every angle-bearing child known."""
+    for item in tree[2:]:
+        if _head(item) not in ALLOWED_HEADS:
+            raise _refuse()
+
+
+def _check_mirrorable(tree: Tree) -> None:
+    """Flipping also needs every shape to mirror exactly."""
+    _check_content(tree)
+    for item in tree[2:]:
+        if _head(item) == "pad":
+            _check_pad(item)
+        if _head(item) == "fp_arc" and _child(item, "angle") is not None:
+            raise _refuse()
+    _check_nested_layers(tree)
 
 
 # --- pose ---------------------------------------------------------------------------------
@@ -374,10 +393,13 @@ def place_footprint(data: bytes, x_mm: float, y_mm: float, rotation_deg: int, si
     if side not in ("front", "back"):
         raise DevelopmentError("invalid_geometry")
     tree = parse_tree(data)
-    if _validate(tree) != side:
+    _check_no_zone(tree)
+    if _side(tree) != side:
+        _check_mirrorable(tree)
         tree = _flip(tree)
     delta = _angle(Decimal(turn) - _footprint_rotation(tree))
     if delta != 0:
+        _check_content(tree)
         tree = _rotate(tree, delta)
     return serialize(_with_pose(tree, x, y, turn))
 
@@ -398,12 +420,60 @@ def _legacy_text(item: Tree, name: str, plain: str) -> Tree:
     return item
 
 
+def _with_attribute(tree: Tree, word: str) -> Tree:
+    attr = _child(tree, "attr")
+    if attr is None:
+        return [*tree, [_leaf("attr"), _leaf(word)]]
+    if any(_is_leaf(item) and item[1] == word for item in attr):
+        return tree
+    return _replace(tree, "attr", [*attr, _leaf(word)])
+
+
+_HIDDEN_FIELD = (
+    '(property "{name}" "{value}" (at 0 0 0) (layer "F.Fab") (hide yes)'
+    " (effects (font (size 1.27 1.27))))"
+)
+_MAX_FIELD_NAME = 64
+_MAX_FIELD_VALUE = 256
+
+
+_FIELDS_THAT_REPLACE = frozenset({"Description", "Datasheet"})
+
+
+def _with_fields(tree: Tree, fields: dict[str, str]) -> Tree:
+    present = {item[1][1] for item in tree if _head(item) == "property" and len(item) > 1}
+    added = []
+    for name, field_value in sorted(fields.items()):
+        text(name, _MAX_FIELD_NAME)
+        text(field_value, _MAX_FIELD_VALUE, allow_empty=True)
+        if name in present and name in _FIELDS_THAT_REPLACE:
+            tree = _set_property(tree, name, field_value)
+        if name in present:
+            continue
+        node = parse_tree(
+            _HIDDEN_FIELD.format(name=_escape(name), value=_escape(field_value)).encode()
+        )
+        added.append(node)
+    if not added:
+        return tree
+    last = max(i for i, item in enumerate(tree) if _head(item) == "property")
+    return [*tree[: last + 1], *added, *tree[last + 1 :]]
+
+
 def _with_net(pad: Tree, net: str | None) -> Tree:
     if net is None:
         return pad
     node = [_leaf("net"), _string(net)]
     layers = next((i for i, item in enumerate(pad) if _head(item) == "layers"), len(pad) - 1)
     return [*pad[: layers + 1], node, *pad[layers + 1 :]]
+
+
+def check_embeddable(definition: FootprintDefinition) -> None:
+    """Refuse a library footprint that must be placed on the front and holds no zone."""
+    tree = parse_tree(definition.data)
+    if _side(tree) != "front":
+        raise _refuse()
+    _check_no_zone(tree)
 
 
 def embed_footprint(
@@ -415,18 +485,23 @@ def embed_footprint(
     x_mm: float,
     y_mm: float,
     nets: dict[str, str],
+    fields: dict[str, str] | None = None,
+    board_only: bool = False,
 ) -> bytes:
-    """The library footprint as a board node on the front, with identity, pose and pad nets."""
+    """The library footprint as a board node on the front, with identity, pose and pad nets.
+
+    `fields` are schematic symbol fields copied in as hidden properties (as KiCad's own update
+    does, so schematic parity holds); `board_only` marks a part that has no schematic symbol."""
     ref = board_reference(reference)
     x, y = coordinate(x_mm), coordinate(y_mm)
     uid = _identity(identity)
     pad_nets = {number: net_name(net) for number, net in nets.items()}
     if not set(pad_nets) <= set(definition.pad_numbers):
         raise DevelopmentError("unsupported_value")
+    check_embeddable(definition)
     tree = parse_tree(definition.data)
-    if _validate(tree) != "front":
-        raise _refuse()
-    items = [item for item in tree[2:] if _head(item) not in _DROPPED_ON_EMBED]
+    kept = [i for i in tree[2:] if _head(i) not in _DROPPED_ON_EMBED and _head(i) != "uuid"]
+    items = _reseeded(kept, uid)
     layer_at = next(i for i, item in enumerate(items) if _head(item) == "layer")
     pose = [_leaf("at"), _leaf(format_number(x)), _leaf(format_number(y))]
     items = [*items[: layer_at + 1], [_leaf("uuid"), _string(uid)], pose, *items[layer_at + 1 :]]
@@ -435,6 +510,8 @@ def embed_footprint(
         for item in items
     ]
     result = [tree[0], _string(definition.library_id), *items]
+    result = _with_attribute(result, "board_only") if board_only else result
+    result = _with_fields(result, fields or {})
     result = _set_property(result, "Reference", ref)
     if value is not None:
         result = _set_property(result, "Value", text(value, 256))
@@ -443,6 +520,22 @@ def embed_footprint(
 
 def _identity(value: str) -> str:
     return identity(value)
+
+
+def _reseeded(tree: list[Tree], owner: str) -> list[Tree]:
+    """Every nested uuid of a library footprint replaced by one derived from the placed
+    footprint's identity, so two placements of one part never share an identity."""
+    counter = itertools.count()
+
+    def walk(node: Tree) -> Tree:
+        if _is_leaf(node):
+            return node
+        if _head(node) == "uuid" and len(node) == 2:
+            derived = uuid.uuid5(uuid.NAMESPACE_URL, f"solus:kicad:child:{owner}:{next(counter)}")
+            return [node[0], _string(str(derived))]
+        return [walk(item) for item in node]
+
+    return [walk(item) for item in tree]
 
 
 def pad_extent(definition: FootprintDefinition) -> tuple[float, float, float, float]:

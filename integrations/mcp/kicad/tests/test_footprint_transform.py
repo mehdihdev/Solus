@@ -150,6 +150,38 @@ def test_the_model_node_is_untouched_by_a_flip() -> None:
     )
 
 
+def test_a_footprint_with_a_keepout_zone_is_never_transformed() -> None:
+    """A board file keeps a footprint's zones in absolute coordinates (KiCad reads library-local
+    ones as absolute), so moving, rotating or flipping one would misplace its keepout."""
+    front = footprint_bytes(FIXTURES / "qfn_front.kicad_pcb", "U1")
+    for pose in ((50, 60, 0, "front"), (116, 88, 90, "front"), (116, 88, 0, "back")):
+        with pytest.raises(DevelopmentError) as raised:
+            place_footprint(front, *pose)
+        assert raised.value.reason == "unsupported_symbol"
+
+
+def test_a_library_footprint_with_a_zone_is_not_embedded(resolver: FootprintResolver) -> None:
+    root = resolver.root / "Lib.pretty" / "Z.kicad_mod"
+    root.write_bytes(
+        FOOTPRINT.replace(b'"R_X"', b'"Z"', 1).replace(b"(embedded_fonts no)", b"(zone (net 0))")
+    )
+    with pytest.raises(DevelopmentError) as raised:
+        embed_footprint(
+            resolver.resolve("Lib:Z"), reference="U1", value=None, x_mm=1, y_mm=1, nets={},
+            identity="11111111-2222-4333-8444-555555555555",
+        )  # fmt: skip
+    assert raised.value.reason == "unsupported_symbol"
+
+
+def test_a_move_needs_no_knowledge_of_the_footprint_content() -> None:
+    front = footprint_bytes(FIXTURES / "j1_front.kicad_pcb").replace(
+        b'(layer "F.Cu")', b'(layer "F.Cu")\n(group "g")', 1
+    )
+    assert b"(at 50 60 180)" in place_footprint(front, 50, 60, 180, "front")
+    with pytest.raises(DevelopmentError):
+        place_footprint(front, 50, 60, 90, "front")
+
+
 @pytest.mark.parametrize(
     "mutation",
     [
@@ -159,7 +191,7 @@ def test_the_model_node_is_untouched_by_a_flip() -> None:
         lambda t: t.replace(b'(layer "F.Fab")', b'(layer "In1.Cu")', 1),
         lambda t: t.replace(b"smd rect", b"smd custom", 1),
         lambda t: t.replace(b"(size 0.3 1.3)", b"(size 0.3 1.3) (rect_delta 0 0.2)", 1),
-        lambda t: t.replace(b'(layer "F.Cu")', b'(layer "F.Cu")\n(zone (net 0))', 1),
+        lambda t: t.replace(b'(layer "F.Cu")', b'(layer "F.Cu")\n(group "g")', 1),
     ],
 )
 def test_unsupported_footprint_content_is_refused(mutation: Any) -> None:
@@ -242,6 +274,40 @@ def test_embed_sets_identity_pose_texts_and_pad_nets(resolver: FootprintResolver
     assert nets == [("1", "GND"), ("2", None), ("MP", 'N"1'), ("MP", 'N"1')]
 
 
+def test_library_footprints_with_child_uuids_embed_with_unique_identities(tmp_path: Path) -> None:
+    body = FOOTPRINT.replace(
+        b'(layer "F.Cu")\n\t(descr', b'(layer "F.Cu")\n\t(uuid "keepme")\n\t(descr', 1
+    ).replace(b'(pad "1" smd rect', b'(pad "1" smd rect (uuid "child-1")', 1)
+    (tmp_path / "Lib.pretty").mkdir()
+    (tmp_path / "Lib.pretty" / "R_X.kicad_mod").write_bytes(body)
+    library = FootprintResolver(tmp_path)
+    one = _embedded(library)
+    two = _embedded(library, reference="R8", identity="99999999-2222-4333-8444-555555555555")
+    board = board_document(b"(kicad_pcb " + one + two + b")")  # refuses a shared uuid
+    assert len(children(board, "footprint")) == 2
+    assert b"keepme" not in one and b"child-1" not in one
+    assert one != two and one.count(b"(uuid") == 2
+
+
+def test_embed_copies_symbol_fields_as_hidden_properties_and_can_mark_board_only(
+    resolver: FootprintResolver,
+) -> None:
+    node = children(
+        board_document(
+            b"(kicad_pcb "
+            + _embedded(resolver, fields={"MPN": 'RC"0603', "Value": "ignored"}, board_only=True)
+            + b")"
+        ),
+        "footprint",
+    )[0]
+    props = {value(p): value(p, 2) for p in children(node, "property")}
+    assert props["MPN"] == 'RC"0603'
+    assert props["Value"] == '4.7k "x"'  # an existing property is never overwritten by a field
+    mpn = next(p for p in children(node, "property") if value(p) == "MPN")
+    assert children(mpn, "hide") and value(children(mpn, "layer")[0]) == "F.Fab"
+    assert [c.value for c in children(node, "attr")[0].children[1:]] == ["board_only"]
+
+
 def test_embed_default_value_is_kept_when_none_is_given(resolver: FootprintResolver) -> None:
     node = children(
         board_document(b"(kicad_pcb " + _embedded(resolver, value=None) + b")"), "footprint"
@@ -268,6 +334,9 @@ def test_two_embeds_do_not_collide_on_identity(resolver: FootprintResolver) -> N
         {"nets": {"1": ""}},
         {"nets": {"9": "GND"}},
         {"value": "x\ny"},
+        {"fields": {"bad\nname": "x"}},
+        {"fields": {"MPN": "x\ny"}},
+        {"fields": {"M" * 65: "x"}},
     ],
 )
 def test_embed_validates_inputs(resolver: FootprintResolver, overrides: dict[str, Any]) -> None:

@@ -148,6 +148,27 @@ def test_components_without_a_footprint_or_in_no_library_are_skipped_and_reporte
     assert "R8" not in footprints((workspace / BOARD).read_bytes())
 
 
+def test_footprints_with_content_this_tool_cannot_place_are_skipped_and_reported(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    library = tmp_path / "lib" / "Sensor.pretty"
+    library.mkdir(parents=True)
+    (library / "Q.kicad_mod").write_text(
+        '(footprint "Q" (layer "F.Cu") (pad "1" smd rect (at 0 0) (size 1 1)'
+        ' (layers "F.Cu")) (zone (net 0)))'
+    )
+    resolver = FootprintResolver(tmp_path / "lib")
+    monkeypatch.setattr(board_common, "footprint_resolver", lambda: resolver)
+    monkeypatch.setattr(
+        board_sync,
+        "read_schematic_netlist",
+        lambda path: SchematicNetlist({"U1": Component("Sensor:Q", "x")}, {}),
+    )
+    result = call(workspace)
+    assert result["skipped"] == [{"reference": "U1", "reason": board_sync.NOT_PLACEABLE}]
+    assert result["created"] == []
+
+
 def test_batches_are_capped_at_twenty_and_the_rest_is_reported(
     workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -199,9 +220,15 @@ SAMPLE = Path(__file__).parent / "fixtures" / "solus_sample" / "solus_sample.net
 
 def test_kicadxml_is_parsed_into_footprints_values_and_connected_pins() -> None:
     parsed = parse_kicadxml(SAMPLE.read_bytes())
-    assert parsed.components["C1"] == Component("Capacitor_SMD:C_0603_1608Metric", "100nF")
-    assert ("U1", "7") not in parsed.pin_nets  # unconnected-(...) singletons carry no net
+    c1 = parsed.components["C1"]
+    assert (c1.footprint, c1.value) == ("Capacitor_SMD:C_0603_1608Metric", "100nF")
+    # KiCad's own `unconnected-(...)` nets are kept: its schematic parity expects them on the pads
+    assert parsed.pin_nets[("U1", "7")] == "unconnected-(U1-PA1-Pad7)"
     assert parsed.pin_nets[("R1", "2")] and all(parsed.pin_nets.values())
+    assert ("MPN", "CL10B104KB8NNNC") in parsed.components["C1"].fields
+    assert ("Description", "Unpolarized capacitor") in c1.fields
+    assert all(name not in {"Footprint", "Value", "Reference"} for name, _ in c1.fields)
+    assert all(text not in ("", "~") for _, text in c1.fields)
 
 
 @pytest.mark.parametrize(
@@ -221,3 +248,24 @@ def test_kicadxml_is_parsed_into_footprints_values_and_connected_pins() -> None:
 def test_hostile_or_inconsistent_netlists_are_refused(data: bytes) -> None:
     with pytest.raises(DevelopmentError):
         parse_kicadxml(data)
+
+
+def test_symbol_fields_become_hidden_footprint_properties_and_unconnected_pads_are_not_counted(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = netlist()
+    components = {
+        **base.components,
+        "R1": Component("Resistor_SMD:R_0603_1608Metric", "330", (("MPN", "RC0603"),)),
+    }
+    pins = {**base.pin_nets, ("R1", "2"): "unconnected-(R1-Pad2)"}
+    monkeypatch.setattr(
+        board_sync, "read_schematic_netlist", lambda path: SchematicNetlist(components, pins)
+    )
+    result = call(workspace, dry_run=True)
+    row = next(r for r in result["preview"] if r["label"] == "Add footprint R1")
+    assert "1 of 2 pads connected" in row["after"]
+    call(workspace)
+    data = (workspace / BOARD).read_bytes()
+    assert b'(property "MPN" "RC0603"' in b" ".join(data.split())
+    assert footprints(data)["R1"].pads[1].net == "unconnected-(R1-Pad2)"

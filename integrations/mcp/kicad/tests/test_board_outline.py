@@ -70,6 +70,14 @@ def test_commit_writes_the_outline_and_the_holes_at_absolute_positions(workspace
     assert [c["kind"] for c in result["created"]] == ["outline"] + ["footprint"] * 4
 
 
+def test_holes_are_marked_as_not_in_the_schematic(workspace: Path) -> None:
+    """Mounting holes have no schematic symbol: without `board_only` KiCad's schematic parity
+    reports each one as an extra footprint."""
+    set_board_outline(**args())
+    data = b" ".join((workspace / BOARD).read_bytes().split())
+    assert data.count(b"board_only") == 4
+
+
 def test_the_plan_is_deterministic(workspace: Path) -> None:
     first = set_board_outline(**args(), dry_run=True)
     again = set_board_outline(**args(), dry_run=True)
