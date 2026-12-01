@@ -89,6 +89,12 @@ def test_roster_is_exposed_upstream_plus_solus_authored() -> None:
         "add_wire",
         "add_net_label",
         "mark_no_connect",
+        # SOLUSDEV-330: the PCB layout writes, approved in chat 2026-11-30
+        "sync_board_from_schematic",
+        "set_board_outline",
+        "place_footprints",
+        "add_tracks",
+        "add_zone",
     }
     assert not (WRITE_ROSTER & READ_ROSTER)
 
@@ -107,10 +113,14 @@ def test_exposed_upstream_names_exist_in_the_vendored_tree() -> None:
         # SOLUSDEV-321 P5: the two PDF exports SOL's render reads, flagged for ratification too
         "export_schematic_pdf",
         "export_board_pdf",
+        # SOLUSDEV-330: the board DRC and the 3D render, approved in chat 2026-11-30
+        "check_board_drc",
+        "render_board",
     }
     assert "export_netlist" not in UPSTREAM_REGISTERED_TOOLS
     assert "export_spice_netlist" not in UPSTREAM_REGISTERED_TOOLS
     assert not {"export_schematic_pdf", "export_board_pdf"} & UPSTREAM_REGISTERED_TOOLS
+    assert not {"check_board_drc", "render_board"} & UPSTREAM_REGISTERED_TOOLS
 
 
 # --- registration through the trimming registrar ------------------------------
@@ -122,6 +132,7 @@ def test_registered_tool_set_equals_the_full_roster() -> None:
     assert set(fake.tools) == FULL_ROSTER
     # SOLUSDEV-321 P4-T3 and P5: the tools this branch adds, flagged for the humans to ratify
     assert {"export_spice_netlist", "export_schematic_pdf", "export_board_pdf"} <= set(fake.tools)
+    assert {"check_board_drc", "render_board", "add_zone", "add_tracks"} <= set(fake.tools)
 
 
 def test_set_symbol_property_is_registered_and_confirmation_gated() -> None:
@@ -351,6 +362,7 @@ _PROJECT_PATH_TOOLS = (
     "export_spice_netlist",
     "export_schematic_pdf",
     "export_board_pdf",
+    "render_board",
 )
 _SCHEMATIC_PATH_TOOLS = ("analyze_schematic_connections",)
 

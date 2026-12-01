@@ -16,7 +16,9 @@ from solus.development.board_snapshot import run_cli
 from solus.development.models import DevelopmentError
 from solus.export_files import publish_artifact, read_regular_at
 from solus.pdf_export import NO_BOARD_REASON, _board_snapshot, _project_file
+from solus.refusals import refusal_message
 from solus.spice_export import _is_flatpak_adapter
+from solus.trimming import SupportsToolDecorator
 
 RESULT_FORMAT = "png"
 #: The cloud's own bound on a render's image (`bridge/service.py:MAX_TOOL_IMAGE_BYTES`).
@@ -35,7 +37,7 @@ RENDER_CLI_UNAVAILABLE_REASON = (
 RENDER_FLATPAK_REASON = "the Flatpak kicad-cli adapter holds no 3D render"
 RENDER_FAILED_REASON = "kicad-cli 3D render failed, or the image passed 2 MiB at every size"
 
-__all__ = ["NO_BOARD_REASON", "render_board_impl"]
+__all__ = ["NO_BOARD_REASON", "register_board_render", "render_board_impl"]
 
 
 def _result(
@@ -97,3 +99,20 @@ def render_board_impl(project_path: str) -> dict[str, Any]:
         return _result(filename, None, 0, (0, 0), RENDER_FAILED_REASON)
     image, shape = rendered
     return _result(filename, publish_artifact(filename, image), len(image), shape, None)
+
+
+def register_board_render(mcp: SupportsToolDecorator) -> None:
+    """Register `render_board` through the trimming registrar (same hardening as every tool)."""
+
+    @mcp.tool()
+    async def render_board(project_path: str) -> dict[str, Any]:
+        """Render the KiCad project's saved board as a high-quality isometric 3D picture (PNG).
+
+        Zones are refilled on a private copy so the copper shows; the design is never written.
+        Publishes the image (at most 2 MiB) as this call's artifact. Without a native kicad-cli,
+        or without a board, the result carries `degraded: true` and a reason, with no artifact.
+        """
+        try:
+            return render_board_impl(project_path)
+        except DevelopmentError as exc:
+            raise ValueError(refusal_message(exc.reason)) from None

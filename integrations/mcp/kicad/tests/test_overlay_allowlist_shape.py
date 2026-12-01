@@ -41,15 +41,26 @@ def test_allowlist_is_the_complete_draft_in_one_file() -> None:
     names = {tool.name for tool in _parsed().tools}
     assert names == READ_ROSTER | WRITE_ROSTER
     assert {"export_spice_netlist", "export_schematic_pdf", "export_board_pdf"} <= names
+    # SOLUSDEV-330: the PCB layout tools, approved in chat 2026-11-30
+    assert {
+        "sync_board_from_schematic",
+        "set_board_outline",
+        "place_footprints",
+        "add_tracks",
+        "add_zone",
+        "check_board_drc",
+        "render_board",
+    } <= names
 
 
-def test_only_the_pdf_exports_return_an_image() -> None:
+def test_only_the_pdf_exports_and_the_3d_render_return_an_image() -> None:
     """SOLUSDEV-321 P5 (R102, R125): `returns_image` marks the two exports SOL's render reads, and
     no other entry: only their artifact is ever consumed as an image, and the cloud keeps them off
-    the model's tool list. Both stay unconfirmed reads with a reviewable reason."""
+    the model's tool list. Both stay unconfirmed reads with a reviewable reason. SOLUSDEV-330 adds
+    `render_board` (the isometric 3D PNG) on the same terms."""
     by_name = {tool.name: tool for tool in _parsed().tools}
     flagged = {name for name, tool in by_name.items() if tool.returns_image}
-    assert flagged == {"export_schematic_pdf", "export_board_pdf"}
+    assert flagged == {"export_schematic_pdf", "export_board_pdf", "render_board"}
     for name in flagged:
         reason = by_name[name].reason
         assert by_name[name].requires_confirmation is False
@@ -136,3 +147,17 @@ def test_validate_inventory_drops_tools_outside_the_allowlist() -> None:
         allowlist,
     )
     assert {spec.remote_name for spec in specs} == READ_ROSTER
+
+
+def test_board_writes_are_confirmation_gated_and_board_reads_are_not() -> None:
+    """SOLUSDEV-330: every PCB write is previewed and approved; the DRC and the render never
+    write the design."""
+    by_name = {tool.name: tool for tool in _parsed().tools}
+    writes = {"sync_board_from_schematic", "set_board_outline", "place_footprints", "add_tracks",
+              "add_zone"}  # fmt: skip
+    for name in writes:
+        assert by_name[name].requires_confirmation is True, name
+        assert by_name[name].reason, name
+    for name in ("check_board_drc", "render_board"):
+        assert by_name[name].requires_confirmation is False, name
+    assert "approved in chat 2026-11-30 (SOLUSDEV-330)" in ALLOWLIST_YAML.read_text()

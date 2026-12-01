@@ -75,3 +75,27 @@ tools:
   - name: set_symbol_property
     requires_confirmation: true
     reason: mutates a design file on the customer machine (T2b write tool; implemented and registered via solus/registration.py since 0785fa8 — splice guard, workspace confinement, atomic replace)
+  # PCB layout tools — approved in chat 2026-11-30 (SOLUSDEV-330). Every board write is
+  # confirmation-gated and previewed; the two reads never write the design.
+  - name: sync_board_from_schematic
+    requires_confirmation: true
+    reason: adds the reviewed library footprints, with the schematic's pad nets, to the board shown in the before and after preview (add-only; existing footprints are never changed)
+  - name: set_board_outline
+    requires_confirmation: true
+    reason: draws the reviewed board outline rectangle and mounting holes on a board that has none
+  - name: place_footprints
+    requires_confirmation: true
+    reason: moves, rotates and flips the reviewed footprints, keeping their references, values, nets and pad identities
+  - name: add_tracks
+    requires_confirmation: true
+    reason: adds the reviewed same-net copper segments and vias along the displayed route
+  - name: add_zone
+    requires_confirmation: true
+    reason: adds the reviewed copper pour, filled by kicad-cli on a private copy when available
+  - name: check_board_drc
+    requires_confirmation: false
+    reason: runs KiCad's design rules check on a private snapshot of the saved board and returns findings, never writing the design
+  - name: render_board
+    requires_confirmation: false
+    returns_image: true
+    reason: non-destructive isometric 3D PNG of the saved board through the pinned kicad-cli with a fixed argv, rendered from a no-follow private snapshot (zones refilled on the copy) and published as this call's one artifact (at most 2 MiB; the design is never written) for SOL's picture of the board; widens this allowlist, so it needs a human's ratification (integrations/mcp/CLAUDE.md rule 2); approved in chat 2026-11-30 (SOLUSDEV-330)

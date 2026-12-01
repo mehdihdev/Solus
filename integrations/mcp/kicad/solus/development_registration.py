@@ -38,11 +38,49 @@ DESCRIPTIONS = {
     "mark_no_connect": "Mark one intentionally unused observed pin as not connected. Refuses "
     'connected pins. pin is {"reference":"R1","pin_number":"1"}; pin_number must be '
     "a string. Requires the current file fingerprint and approval; dry_run writes nothing.",
+    "sync_board_from_schematic": "Add a real library footprint to the board for each schematic "
+    "symbol that has a Footprint field and is not on the board yet, with pad nets from the "
+    "schematic (unconnected pads get none). Add-only: existing footprints are never changed. New "
+    "parts are staged in a row below the board outline, at most 20 per call (the result's "
+    "remaining count says how many are left; call again). Takes board_path, schematic_path and "
+    "the board's current fingerprint. Requires approval; dry_run writes nothing.",
+    "set_board_outline": "Draw the board outline as one Edge.Cuts rectangle plus 0-4 M2 mounting "
+    "holes (MountingHole:MountingHole_2.2mm_M2, references H1...). "
+    'origin is {"x_mm":100,"y_mm":84} (top-left corner, 0-1000 mm); width_mm and height_mm are '
+    'the size; mounting_holes is [{"x_mm":2,"y_mm":2}] with each hole relative to origin and at '
+    "least 1.1 mm inside every edge. Refuses a board that already has an outline. "
+    "Requires the board's current fingerprint and approval; dry_run writes nothing.",
+    "place_footprints": "Move, rotate and flip existing footprints, at most 20 per call. "
+    'placements is [{"reference":"J1","x_mm":116,"y_mm":88,"rotation_deg":0,"side":"back"}]: '
+    "x_mm/y_mm is the footprint origin in board mm (0-1000), rotation_deg is 0, 90, 180 or 270 "
+    'as KiCad stores it, side is "front" or "back" (back is KiCad\'s exact flip). Reference, '
+    "value, nets and pad identities are kept. Requires the board's current fingerprint and "
+    "approval; dry_run writes nothing.",
+    "add_tracks": "Route copper between two pads of the same net, at most 20 routes per call. "
+    'routes is [{"start":{"reference":"J1","pad":"1"},"end":{"reference":"J2","pad":"1"},'
+    '"waypoints":[{"x_mm":112.5,"y_mm":96,"via":false}],"width_mm":0.2}]. pad must be a '
+    "string. Every segment (pad centre to first waypoint, between waypoints, last waypoint to "
+    'end pad) must be horizontal, vertical or exactly 45 degrees. A waypoint with "via":true '
+    "places a 0.6/0.3 mm via and switches F.Cu/B.Cu there. The route starts on the start pad's "
+    'copper layer (optional "layer":"F.Cu"|"B.Cu" for through-hole pads) and must end on a '
+    "layer the end pad has. width_mm is 0.1-2.0, default 0.2. Requires the board's current "
+    "fingerprint and approval; dry_run writes nothing.",
+    "add_zone": 'Pour copper on one layer. net is an existing net name; layer is "F.Cu" or '
+    '"B.Cu". The zone covers the board outline inset 0.5 mm (clearance 0.25 mm, minimum width '
+    "0.2 mm, thermal reliefs) and is filled with kicad-cli when available. Needs an outline. "
+    "Requires the board's current fingerprint and approval; dry_run writes nothing.",
+    "check_board_drc": "Run KiCad's design rules check on a saved board (zones refilled on a "
+    "private copy; schematic parity when the project has a schematic). Returns error, warning, "
+    "unconnected and parity counts, a bounded violation list and the board's current "
+    "fingerprint. Unavailable checks never count as passing.",
 }
 
 
+_PATH_KEYS = ("schematic_path", "board_path")
+
+
 def _workspace_relative(value: Any) -> Any:
-    """An absolute schematic path inside the workspace, as the relative path the
+    """An absolute schematic or board path inside the workspace, as the relative path the
     tools take. Lexical only: anything else passes through unchanged, so the
     tools' own confinement still refuses it."""
     raw = os.environ.get("SOLUS_MCP_WORKSPACE", "")
@@ -60,8 +98,9 @@ def _workspace_relative(value: Any) -> Any:
 def _guard(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
     @wraps(function)
     def guarded(**kwargs: Any) -> dict[str, Any]:
-        if "schematic_path" in kwargs:
-            kwargs["schematic_path"] = _workspace_relative(kwargs["schematic_path"])
+        for key in _PATH_KEYS:
+            if key in kwargs:
+                kwargs[key] = _workspace_relative(kwargs[key])
         try:
             return function(**kwargs)
         except DevelopmentError as exc:
@@ -77,6 +116,12 @@ def _guard(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, A
 
 
 def register_development_tools(mcp: SupportsToolDecorator) -> None:
+    from solus.development.board_drc import check_board_drc
+    from solus.development.board_outline import set_board_outline
+    from solus.development.board_place import place_footprints
+    from solus.development.board_sync import sync_board_from_schematic
+    from solus.development.board_tracks import add_tracks
+    from solus.development.board_zone import add_zone
     from solus.development.erc import check_erc
     from solus.development.schematic import (
         add_symbol,
@@ -95,5 +140,11 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
         add_wire,
         add_net_label,
         mark_no_connect,
+        sync_board_from_schematic,
+        set_board_outline,
+        place_footprints,
+        add_tracks,
+        add_zone,
+        check_board_drc,
     ):
         mcp.tool(description=DESCRIPTIONS[function.__name__])(_guard(function))
