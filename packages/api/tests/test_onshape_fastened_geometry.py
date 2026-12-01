@@ -72,3 +72,14 @@ def test_common_world_rotation_preserves_alignment_selection():
     result = subject.measure_fastened(value, "first", "second")
     assert result["secondary_axis_alignment"] == "PLUS_X"
     assert result["first_frame"]["x_axis"] == [0, 1, 0]
+
+
+def test_coincident_same_direction_connectors_point_to_flip_not_snap():
+    value = root(0)
+    cs = value["features"][1]["featureData"]["mateConnectorCS"]
+    cs["zAxis"] = [0, 0, 1]
+    cs["yAxis"] = [0, 1, 0]
+    with pytest.raises(ConnectorError) as raised:
+        subject.measure_fastened(value, "first", "second")
+    assert "flip_primary" in str(raised.value)
+    assert "snap" in str(raised.value)  # names snap only to warn it would turn the part over

@@ -28,8 +28,22 @@ def _cross(left: list[float], right: list[float]) -> list[float]:
     ]
 
 
+def _same_facing() -> ConnectorError:
+    return ConnectorError(
+        "config_invalid",
+        "These connectors coincide but their Z axes point the same way. Re-create one of "
+        "them with flip_primary toggled, then fasten; do not snap, which would turn the "
+        "part over",
+    )
+
+
 def _alignment(first: dict[str, list[float]], second: dict[str, list[float]]) -> str:
     z = [-v for v in second["axis"]]
+    if (
+        math.dist(first["origin"], second["origin"]) <= _TOLERANCE
+        and math.dist(first["axis"], second["axis"]) <= _TOLERANCE
+    ):
+        raise _same_facing()
     if (
         math.dist(first["origin"], second["origin"]) > _TOLERANCE
         or math.dist(first["axis"], z) > _TOLERANCE

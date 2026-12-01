@@ -289,3 +289,42 @@ def test_circle_operation_has_state_bound_normal_build_authority() -> None:
     )
     assert tool.requires_complete_preview  # type: ignore[attr-defined]  # set dynamically on the concrete tool
     assert getattr(tool, "_build_authority", None) is not None
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_circle_connector_flip_primary_reaches_payload_and_preview(flip: bool) -> None:
+    from solus_api.connectors.onshape_mates import CircleConnectorArgs, _Mate
+
+    args = CircleConnectorArgs(
+        document_id="a" * 24,
+        element_id="b" * 24,
+        name="Bracket hole",
+        edge_id="circle+/",
+        instance_id="instance+/",
+        flip_primary=flip,
+    )
+    frame = {"origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0]}
+    mate = _Mate(
+        args,
+        "mateConnector",
+        "base",
+        "w" * 24,
+        {"sourceMicroversion": "c" * 24},
+        {"documentMicroversion": "c" * 24},
+        {"frame": frame},
+        {},
+    )
+    flags = {p["parameterId"]: p.get("value") for p in mate.parameters()}
+    rows = {row["label"]: row["after"] for row in mate.preview()}
+
+    assert flags["flipPrimary"] is flip
+    assert rows["Primary axis"] == ("flipped" if flip else "as observed")
+
+
+def test_circle_connector_flip_primary_defaults_off() -> None:
+    from solus_api.connectors.onshape_mates import CircleConnectorArgs
+
+    args = CircleConnectorArgs(
+        document_id="a" * 24, element_id="b" * 24, name="n", edge_id="e", instance_id="i"
+    )
+    assert args.flip_primary is False

@@ -59,6 +59,8 @@ class CircleConnectorArgs(_Args):
     occurrence_path: Annotated[list[TopologyIdentity], Field(min_length=1, max_length=8)] | None = (
         None
     )
+    #: Reverse Z; only after a fastened mate reports both connectors facing the same way.
+    flip_primary: bool = False
 
     @model_validator(mode="after")
     def one_occurrence(self) -> "CircleConnectorArgs":
@@ -523,6 +525,8 @@ class _Mate:
             },
         )
         flags = dict(_FLAGS[self.kind])
+        if isinstance(self.args, CircleConnectorArgs):
+            flags["flipPrimary"] = self.args.flip_primary
         if "offset" in self.selected:
             offset = self.selected["offset"]["applied_offset_m"]
             flags["mateOffsetEnabled"] = offset != 0
@@ -590,6 +594,7 @@ class _Mate:
                 [
                     ("Circle edge", self.args.edge_id),
                     ("Origin", "CENTER of an observed complete circle; no offsets or realignment"),
+                    ("Primary axis", "flipped" if self.args.flip_primary else "as observed"),
                     ("Expected world center (m)", str(self.selected["frame"]["origin"])),
                     ("Expected world primary axis", str(self.selected["frame"]["axis"])),
                 ]
@@ -847,7 +852,9 @@ MATE_OPERATIONS = (
             "Create a CENTER mate connector on a verified complete circular edge of one "
             "part occurrence. Supply exactly one root instance_id or complete occurrence_path "
             "(up to eight segments); all ancestor and donor documents must be tracked. "
-            "No offsets or realignment. Verifies actual world "
+            "No offsets or realignment. Leave flip_primary off: the edge normal does not "
+            "predict the connector's Z. Set it only when create_fastened_mate reports the two "
+            "connectors point the same way. Verifies actual world "
             "center/axis and unchanged occurrence poses. Requires a bound complete preview."
         ),
         params=CircleConnectorArgs.model_json_schema(),
