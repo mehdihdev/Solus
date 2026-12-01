@@ -156,17 +156,21 @@ def add_wire(
 _LABEL_JUSTIFY = {0: "left bottom", 90: "left bottom", 180: "right bottom", 270: "right bottom"}
 
 
-def _outward(data: dict[str, Any], target: Any, point: Point) -> int | None:
-    """The angle that points a pin's label away from its symbol, or None for a
-    wire endpoint. Sheet y grows downward, so a pin above the centre is 90."""
+def _outward(data: dict[str, Any], target: Any) -> int | None:
+    """The angle that points a pin's label away from its symbol, or None for a wire
+    endpoint: opposite the way the pin runs from its connection end into the body."""
     if not isinstance(target, dict) or set(target) != {"pin"}:
         return None
     ref = reference(target["pin"]["reference"])
-    symbol = next(s for s in data["symbols"] if s["reference"] == ref)
-    dx, dy = point.x_mm - symbol["x_mm"], point.y_mm - symbol["y_mm"]
-    if abs(dx) >= abs(dy):
-        return 0 if dx >= 0 else 180
-    return 90 if dy < 0 else 270
+    number = text(target["pin"]["pin_number"], 32)
+    pin = next(
+        p
+        for s in data["symbols"]
+        if s["reference"] == ref
+        for p in s["pins"]
+        if p["number"] == number
+    )
+    return (int(pin["angle"]) + 180) % 360
 
 
 def add_net_label(
@@ -182,7 +186,7 @@ def add_net_label(
     point, label = resolve_anchor(data, anchor)
     text(name, 80)
     angle = rotation(rotation_deg)
-    outward = _outward(data, anchor, point)
+    outward = _outward(data, anchor)
     if outward is not None:
         angle = outward
     if point in _markers(original):

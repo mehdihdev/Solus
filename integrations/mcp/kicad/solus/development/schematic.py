@@ -120,6 +120,8 @@ def _symbol_geometry(root: Node, symbol: Node) -> dict[str, Any]:
                 "electrical_type": pin.electrical_type,
                 "x_mm": point.x_mm,
                 "y_mm": point.y_mm,
+                # The way the pin runs from its connection end into the symbol (CCW degrees).
+                "angle": (pin.angle + angle) % 360,
             }
         )
     if len({pin["number"] for pin in pins}) != len(pins):

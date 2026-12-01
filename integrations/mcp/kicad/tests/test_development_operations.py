@@ -603,3 +603,53 @@ def test_pin_label_points_away_from_its_symbol(
     )
     raw = (tmp_path / "label.kicad_sch").read_bytes()
     assert b'(label "SDA" (at ' + expected in raw
+
+
+TALL_LIBRARY = b"""(kicad_symbol_lib (version 20250114) (generator "test")
+(symbol "Tall" (property "Reference" "J") (property "Value" "Tall")
+(symbol "Tall_1_1" (pin passive line (at -5.08 7.62 0) (name "TOP") (number "1"))
+(pin passive line (at -5.08 -7.62 0) (name "BOTTOM") (number "2"))
+(pin passive line (at 5.08 7.62 180) (name "RIGHT") (number "3")))))"""
+
+
+@pytest.mark.parametrize(
+    "pin,expected",
+    [
+        ("1", b"12.7 12.38 180) (effects (font (size 1.27 1.27)) (justify right bottom))"),
+        ("2", b"12.7 27.62 180) (effects (font (size 1.27 1.27)) (justify right bottom))"),
+        ("3", b"22.86 12.38 0) (effects (font (size 1.27 1.27)) (justify left bottom))"),
+    ],
+)
+def test_pin_label_follows_the_pin_direction_not_its_offset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str, expected: bytes
+) -> None:
+    """A connector's far-off-centre side pins still point sideways: the label must too."""
+    from solus.development import schematic
+    from solus.development.wiring import add_net_label
+
+    libraries = tmp_path / "libraries"
+    libraries.mkdir()
+    (libraries / "Conn.kicad_sym").write_bytes(TALL_LIBRARY)
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(schematic, "installed_library_root", lambda: libraries)
+    result = create_schematic("tall.kicad_sch", "Tall", True)
+    definition = get_symbol_definition("Conn:Tall")
+    result = add_symbol(
+        "tall.kicad_sch",
+        result["after_fingerprint"],
+        "Conn:Tall",
+        definition["library_fingerprint"],
+        "J1",
+        "Tall",
+        {"x_mm": 17.78, "y_mm": 20},
+        0,
+    )
+    add_net_label(
+        "tall.kicad_sch",
+        result["after_fingerprint"],
+        "SIG",
+        {"pin": {"reference": "J1", "pin_number": pin}},
+        0,
+    )
+    raw = (tmp_path / "tall.kicad_sch").read_bytes()
+    assert b'(label "SIG" (at ' + expected in raw
