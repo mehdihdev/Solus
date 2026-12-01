@@ -12,7 +12,13 @@ from xml.etree import ElementTree as ET  # noqa: S405 - DTD/entities refused bef
 from solus.cli_detect import detect_kicad_cli
 from solus.development import board_common
 from solus.development.board_common import natural_key, original_board
-from solus.development.board_inputs import MAX_BATCH, board_reference, coordinate, net_name
+from solus.development.board_inputs import (
+    MAX_BATCH,
+    board_reference,
+    coordinate,
+    net_name,
+    pad_number,
+)
 from solus.development.board_model import footprints, outline_bounds
 from solus.development.board_structural import insert_board_nodes
 from solus.development.commit import read_schematic
@@ -33,10 +39,14 @@ STAGING_GAP_MM = 3.0
 STAGING_MARGIN_MM = 6.0
 STAGING_ROW_LIMIT_MM = 80.0
 DEFAULT_ORIGIN = (20.0, 20.0)
-_MAX_SKIPPED_ROWS = 10
+_MAX_SKIPPED_ROWS = 6
+_MAX_UNMATCHED_ROWS = 4
+_MAX_UNMATCHED_SHOWN = 10
 NO_FOOTPRINT = "no footprint assigned"
 NOT_INSTALLED = "footprint not found in the installed libraries"
-NOT_ANNOTATED = "reference is not annotated"
+NOT_ANNOTATED = (
+    "reference is not usable on a board (a letter first, then letters, digits or underscore)"
+)
 NOT_PLACEABLE = "footprint holds content this tool cannot place safely (for example a keepout zone)"
 
 
@@ -165,6 +175,21 @@ def _stage(
     return positions
 
 
+def _unmatched_pins(netlist: SchematicNetlist, reference: str, pads: list[str]) -> list[str]:
+    """Connected schematic pins of `reference` the footprint has no pad for (safe-looking pin
+    names only, so no free-form design text reaches a card)."""
+    known = set(pads)
+    found = []
+    for ref, pin in sorted(netlist.pin_nets):
+        if ref != reference or pin in known:
+            continue
+        try:
+            found.append(pad_number(pin))
+        except DevelopmentError:
+            continue
+    return found[:_MAX_UNMATCHED_SHOWN]
+
+
 def _shown(reference: str) -> str:
     """A reference that is safe to show; anything else is a fixed placeholder (card labels and
     results carry no free-form design text)."""
@@ -223,6 +248,7 @@ def sync_board_from_schematic(
                  "references": [reference for reference, _c, _d in batch]}  # fmt: skip
     positions = _stage([d for _r, _c, d in batch], _staging_origin(original))
     nodes, created, rows = [], [], []
+    unmatched: dict[str, list[str]] = {}
     for (reference, component, definition), (x, y) in zip(batch, positions, strict=True):
         nets = {
             number: netlist.pin_nets[(reference, number)]
@@ -249,6 +275,9 @@ def sync_board_from_schematic(
             if number in nets and not nets[number].startswith(_UNCONNECTED)
         )
         created.append({"kind": "footprint", "reference": reference, "uuid": identity})
+        missing = _unmatched_pins(netlist, reference, definition.pad_numbers)
+        if missing:
+            unmatched[reference] = missing
         rows.append(
             {
                 "label": f"Add footprint {reference}",
@@ -264,8 +293,19 @@ def sync_board_from_schematic(
     if len(skipped) > _MAX_SKIPPED_ROWS:
         extra = len(skipped) - _MAX_SKIPPED_ROWS
         rows.append({"label": "Skipped", "before": None, "after": f"{extra} more"})
+    for reference, pins in list(unmatched.items())[:_MAX_UNMATCHED_ROWS]:
+        rows.append(
+            {
+                "label": f"No matching pad {reference}",
+                "before": None,
+                "after": f"schematic pins {', '.join(pins)} have no pad on {reference}",
+            }
+        )
+    if len(unmatched) > _MAX_UNMATCHED_ROWS:
+        extra = len(unmatched) - _MAX_UNMATCHED_ROWS
+        rows.append({"label": "No matching pad", "before": None, "after": f"{extra} more parts"})
     if rest:
         rows.append({"label": "Remaining", "before": None, "after": f"{len(rest)} more; run again"})
     proposed = insert_board_nodes(original, nodes) if nodes else original
     result = finish(MutationPlan.build(path, original, proposed, operation, rows), dry_run, created)
-    return {**result, "skipped": skipped, "remaining": len(rest)}
+    return {**result, "skipped": skipped, "remaining": len(rest), "unmatched_pins": unmatched}

@@ -111,7 +111,7 @@ SCRIPT = """on run argv
 								repeat 25 times
 									delay 0.2
 									if (name of window 1 of targetProc) is wanted then
-										my frameParts(targetProc)
+										my frameParts(targetProc, editorTitle)
 										return "ok"
 									end if
 								end repeat
@@ -131,16 +131,17 @@ SCRIPT = """on run argv
 	end tell
 end run
 
--- A reload resets the view to the whole page; frame the parts so the change stays in view.
--- Best effort: the write has already landed, so a missing menu item is not an error.
-on frameParts(targetProc)
+-- A reload resets the view; frame the design so the change stays in view (view-only, one item
+-- per editor). Best effort: the write has already landed, so a missing menu item is not an error.
+on frameParts(targetProc, editorTitle)
 	tell application "System Events"
 		try
 			delay 0.3
-			click menu item "Zoom to All Objects" of menu "View" of menu bar 1 of targetProc
-		end try
-		try
-			click menu item "Zoom to Fit" of menu "View" of menu bar 1 of targetProc
+			if editorTitle is "PCB Editor" then
+				click menu item "Zoom to Fit" of menu "View" of menu bar 1 of targetProc
+			else
+				click menu item "Zoom to All Objects" of menu "View" of menu bar 1 of targetProc
+			end if
 		end try
 	end tell
 end frameParts

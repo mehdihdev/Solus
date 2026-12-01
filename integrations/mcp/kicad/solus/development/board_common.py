@@ -3,6 +3,7 @@
 import re
 from collections.abc import Iterable
 
+from solus.development.board_structural import require_current_format
 from solus.development.commit import read_board
 from solus.development.common import workspace
 from solus.development.footprint_library import FootprintResolver, installed_footprint_root
@@ -26,6 +27,7 @@ def original_board(path: object, expected_fingerprint: object) -> tuple[str, byt
     data = read_board(workspace(), relative)
     if fingerprint(data) != expected_fingerprint:
         raise DevelopmentError("stale_plan")
+    require_current_format(data)
     return relative, data
 
 

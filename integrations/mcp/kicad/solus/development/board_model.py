@@ -94,6 +94,8 @@ def _pad(pad: Node, x: float, y: float, rotation: float) -> PadView:
     sin, cos = math.sin(turn), math.cos(turn)
     layers = children(pad, "layers")
     nets = children(pad, "net")
+    if nets and len(nets[0].children) > 2:  # legacy `(net 1 "GND")`: a code, not a name
+        raise DevelopmentError("unsupported_board_version")
     sizes = children(pad, "size")
     size = (_numbers(sizes[0], 2)[0], _numbers(sizes[0], 2)[1]) if sizes else (0.0, 0.0)
     return PadView(

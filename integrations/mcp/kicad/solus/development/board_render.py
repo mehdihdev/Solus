@@ -15,11 +15,11 @@ from typing import Any
 from solus.cli_detect import detect_kicad_cli
 from solus.development.board_snapshot import run_cli
 from solus.development.models import DevelopmentError
-from solus.development.structural import children
+from solus.development.structural import head
 from solus.export_files import publish_artifact, read_regular_at
 from solus.pdf_export import NO_BOARD_REASON, _board_snapshot, _project_file
 from solus.spice_export import _is_flatpak_adapter
-from solus.write.sexpr import SExprSyntaxError, parse
+from solus.write.sexpr import Node, SExprSyntaxError, TokenKind, parse
 
 RESULT_FORMAT = "png"
 #: The cloud's own bound on a render's image (`bridge/service.py:MAX_TOOL_IMAGE_BYTES`).
@@ -55,23 +55,36 @@ def _is_pinned_model(path: str | None) -> bool:
     )
 
 
+def _model_path(model: Node) -> str | None:
+    return model.children[1].value if len(model.children) > 1 else None
+
+
+def _foreign_model_spans(root: Node) -> list[tuple[int, int]]:
+    """Outermost non-pinned `model` nodes at any depth (footprints, legacy modules, anything)."""
+    spans: list[tuple[int, int]] = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        for child in node.children:
+            if child.kind is not TokenKind.LPAREN:
+                continue
+            if head(child) == "model":
+                if not _is_pinned_model(_model_path(child)):
+                    spans.append((child.start, child.end))
+            else:
+                stack.append(child)
+    return sorted(spans)
+
+
 def strip_foreign_models(data: bytes) -> bytes:
-    """The private board copy without any footprint 3D model kicad-cli could load from outside
-    KiCad's pinned library (another team's files, ${HOME}, an environment variable)."""
+    """The private board copy without any 3D model kicad-cli could load from outside KiCad's
+    pinned library (another team's files, ${HOME}, an environment variable), wherever the node
+    sits; the result is re-scanned and refused if any foreign model remains."""
     try:
-        root = parse(data)
-    except (SExprSyntaxError, UnicodeError) as exc:
-        raise DevelopmentError("guard_failed") from exc
-    spans = sorted(
-        (model.start, model.end)
-        for footprint in children(root, "footprint")
-        for model in children(footprint, "model")
-        if not _is_pinned_model(model.children[1].value if len(model.children) > 1 else None)
-    )
-    for start, end in reversed(spans):
-        data = data[:start] + data[end:]
-    try:
-        parse(data)
+        for start, end in reversed(_foreign_model_spans(parse(data))):
+            data = data[:start] + data[end:]
+        if _foreign_model_spans(parse(data)):
+            raise DevelopmentError("guard_failed")
     except (SExprSyntaxError, UnicodeError) as exc:
         raise DevelopmentError("guard_failed") from exc
     return data

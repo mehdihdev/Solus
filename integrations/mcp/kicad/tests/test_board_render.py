@@ -266,3 +266,38 @@ def test_a_board_that_cannot_be_parsed_is_refused_before_the_cli_runs(
     with pytest.raises(DevelopmentError):
         render_board_impl(str(project[1]))
     assert not record.exists()
+
+
+def test_models_are_stripped_at_any_depth_including_legacy_modules() -> None:
+    from solus.development.board_render import strip_foreign_models
+
+    data = (
+        b"(kicad_pcb (version 20260206)\n"
+        b'\t(footprint "A" (layer "F.Cu") (group "g" (model "/etc/x.step")))\n'
+        b'\t(other (nested (model "${HOME}/y.step")))\n'
+        b'\t(module "B" (layer F.Cu) (model /abs/legacy.wrl (at (xyz 0 0 0))))\n'
+        b'\t(module "C" (model ${KICAD10_3DMODEL_DIR}/Lib.3dshapes/ok.step))\n'
+        b'\t(model "/top/level.step")\n)\n'
+    )
+    out = strip_foreign_models(data)
+    for gone in (b"/etc/x.step", b"${HOME}", b"/abs/legacy.wrl", b"/top/level.step"):
+        assert gone not in out
+    assert b"${KICAD10_3DMODEL_DIR}/Lib.3dshapes/ok.step" in out
+    assert out.count(b"(model") == 1
+
+
+def test_a_surviving_foreign_model_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from solus.development import board_render
+    from solus.development.models import DevelopmentError
+
+    real = board_render._foreign_model_spans
+    calls: list[int] = []
+
+    def misses_the_first_time(root: Any) -> list[tuple[int, int]]:
+        calls.append(1)
+        return [] if len(calls) == 1 else real(root)
+
+    monkeypatch.setattr(board_render, "_foreign_model_spans", misses_the_first_time)
+    with pytest.raises(DevelopmentError) as raised:
+        board_render.strip_foreign_models(b'(kicad_pcb (module "B" (model "/etc/x.step")))')
+    assert raised.value.reason == "guard_failed"

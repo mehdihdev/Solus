@@ -269,3 +269,23 @@ def test_symbol_fields_become_hidden_footprint_properties_and_unconnected_pads_a
     data = (workspace / BOARD).read_bytes()
     assert b'(property "MPN" "RC0603"' in b" ".join(data.split())
     assert footprints(data)["R1"].pads[1].net == "unconnected-(R1-Pad2)"
+
+
+def test_schematic_pins_with_no_matching_pad_are_listed_in_the_preview(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = netlist()
+    pins = {**base.pin_nets, ("R1", "3"): "X", ("R1", "A"): "Y", ("R1", "bad pin\n"): "Z"}
+    monkeypatch.setattr(
+        board_sync, "read_schematic_netlist", lambda path: SchematicNetlist(base.components, pins)
+    )
+    result = call(workspace, dry_run=True)
+    row = next(r for r in result["preview"] if r["label"] == "No matching pad R1")
+    assert "3" in str(row["after"]) and "A" in str(row["after"]) and "bad pin" not in str(row)
+    assert result["unmatched_pins"] == {"R1": ["3", "A"]}
+    assert len(result["preview"]) <= 36
+
+
+def test_an_unusable_reference_message_is_accurate(workspace: Path) -> None:
+    assert "annotated" not in board_sync.NOT_ANNOTATED
+    assert "letter" in board_sync.NOT_ANNOTATED

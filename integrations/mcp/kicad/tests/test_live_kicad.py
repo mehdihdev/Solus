@@ -386,13 +386,30 @@ def test_factory_is_off_outside_macos(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_revert_frames_the_parts_after_the_reload_without_failing_the_write() -> None:
-    """A reload resets KiCad to the whole page, where a new symbol or label is a few
-    pixels wide. After a confirmed reload the script zooms to all objects so the change
-    stays in view; a missing menu item must never turn a landed write into an error."""
+    """A reload resets KiCad's view. After a confirmed reload the script zooms; a missing menu
+    item must never turn a landed write into an error."""
     script = live_kicad.SCRIPT
     reloaded = script.index("if (name of window 1 of targetProc) is wanted then")
     after = script[reloaded : script.index('error "reload_unconfirmed"')]
-    assert "my frameParts(targetProc)" in after
-    handler = script[script.index("on frameParts(targetProc)") :]
-    assert 'menu item "Zoom to All Objects" of menu "View"' in handler
-    assert handler.index("try") < handler.index("Zoom to All Objects") < handler.index("end try")
+    assert "my frameParts(targetProc, editorTitle)" in after
+    handler = script[script.index("on frameParts(targetProc, editorTitle)") :]
+    handler = handler[: handler.index("end frameParts")]
+    assert handler.index("try") < handler.index("Zoom to") < handler.index("end try")
+    assert handler.count("try") == 2  # one `try` and its `end try`
+
+
+def test_each_editor_clicks_only_its_own_zoom_item() -> None:
+    """View-only, per editor (ADR-040): the Schematic Editor path never reaches "Zoom to Fit"
+    and the PCB Editor path never reaches "Zoom to All Objects"; no click is unconditional."""
+    script = live_kicad.SCRIPT
+    handler = script[script.index("on frameParts(targetProc, editorTitle)") :]
+    handler = handler[: handler.index("end frameParts")]
+    board_branch, _, schematic_branch = handler.partition("else")
+    assert 'if editorTitle is "PCB Editor" then' in board_branch
+    assert 'menu item "Zoom to Fit" of menu "View"' in board_branch
+    assert "Zoom to All Objects" not in board_branch
+    assert 'menu item "Zoom to All Objects" of menu "View"' in schematic_branch
+    assert "Zoom to Fit" not in schematic_branch
+    assert script.count('menu item "Zoom to Fit"') == 1
+    assert script.count('menu item "Zoom to All Objects"') == 1
+    assert script.count("click menu item") - script.count('click menu item "Save"') <= 2

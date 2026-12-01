@@ -15,7 +15,7 @@ from solus.development.board_model import (
     point_of,
     required_child,
 )
-from solus.development.board_structural import board_document
+from solus.development.board_structural import require_current_format
 from solus.development.commit import read_board
 from solus.development.common import workspace
 from solus.development.models import DevelopmentError, fingerprint
@@ -55,6 +55,8 @@ def _net(node: Node, cap: _Strings) -> str | None:
     found = children(node, "net")
     if len(found) > 1:
         raise DevelopmentError("guard_failed")
+    if found and len(found[0].children) > 2:
+        raise DevelopmentError("unsupported_board_version")
     return cap(value(found[0])) if found and found[0].children[1:] else None
 
 
@@ -142,7 +144,7 @@ def get_board_geometry(board_path: str, reference: str | None = None) -> dict[st
     relative = valid_board_path(board_path)
     wanted = None if reference is None else board_reference(reference)
     data = read_board(workspace().resolve(), relative)
-    root = board_document(data)
+    root = require_current_format(data)
     views = footprints(data)
     if wanted is not None:
         if wanted not in views:

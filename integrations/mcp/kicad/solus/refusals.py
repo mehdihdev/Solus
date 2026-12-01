@@ -29,6 +29,8 @@ REFUSAL_EXPLANATIONS = {
     "property_not_found": "the symbol has no property with that name",
     "reference_not_found": "no symbol or footprint with that reference exists in the design",
     "stale_plan": "the design or library changed since it was read; read it again and retry",
+    "unsupported_board_version": "the board file is older than KiCad 10's format; open it in "
+    "KiCad 10 and save it, then retry",
     "unsupported_symbol": "the symbol or schematic uses a construct this tool cannot edit "
     "safely (multi-unit symbol, or an embedded definition that differs from the installed library)",
     "unsupported_value": "an argument has an unsupported value or format",

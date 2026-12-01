@@ -20,6 +20,25 @@ _MAX_REPLACEMENTS = 64
 _MAX_INSERTIONS = 1024
 
 
+#: The first board format this tool accepts: 20260206, the version KiCad 10.0.1 writes. It is the
+#: only KiCad 10 version observed; it is also the format that names nets inline, `(net "GND")`,
+#: where older boards carry a net table and `(net 1 "GND")`. Nothing earlier is read or written.
+MIN_BOARD_VERSION = 20260206
+
+
+def require_current_format(data: bytes) -> Node:
+    """The parsed board, refused with a stable reason unless it is in KiCad 10's format."""
+    root = board_document(data)
+    versions = children(root, "version")
+    try:
+        version = int(value(versions[0])) if len(versions) == 1 else 0
+    except ValueError:
+        version = 0
+    if version < MIN_BOARD_VERSION:
+        raise DevelopmentError("unsupported_board_version")
+    return root
+
+
 def footprint_reference(footprint: Node) -> str | None:
     """The KiCad 10 Reference property, or the legacy `(fp_text reference ...)`."""
     for prop in children(footprint, "property"):
