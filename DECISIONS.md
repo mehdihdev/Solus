@@ -1330,6 +1330,8 @@ verification), annual allowance 2,500, quiet period 90 s.
 
 **ADR-040 amendment 2 (2026-11-30, SOLUSDEV-330; approved in-chat against the concrete text below):** The handshake also covers an open KiCad board. For a `.kicad_pcb` in the workspace whose editor lock exists, the fork may run the same save → write → Revert → re-save steps against the window titled exactly "<board> — PCB Editor" in the `kicad` or `pcbnew` process. The Revert confirmation must name the exact board path. Vocabulary, argv passing, frontmost checks, the Accessibility requirement, preview disclosure, refusals, strict stale checks and the macOS-only scope are unchanged from §1–7 and the first amendment. Moving board edits to KiCad's IPC API is a separate future decision.
 
+**ADR-040 amendment 3 (2026-12-01, SOLUSDEV-330; approved in-chat against the concrete text below):** After a confirmed reload, the fork may click the editor's View zoom-to-fit item (Schematic Editor: "Zoom to All Objects"; PCB Editor: its zoom-to-fit item) so the change stays in view. View only, no edit; a missing item never fails the write. §2's vocabulary otherwise stands.
+
 ## ADR-041: SOL drives desktop tools through a gated pointer and keyboard loop
 
 **Status:** Accepted (2026-10-24, SOLUSDEV-319 follow-up; approved in-chat against the concrete text below). Supersedes ADR-040 §2 only.
