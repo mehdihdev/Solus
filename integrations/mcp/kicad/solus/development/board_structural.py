@@ -133,12 +133,15 @@ def replace_board_nodes(original: bytes, replacements: Mapping[str, bytes]) -> b
 def _verify_replacements(
     original: bytes, result: bytes, spans: list[tuple[int, int, bytes]]
 ) -> None:
-    recovered, shift = result, 0
+    # Putting each original span back (last first) must recover every original byte.
+    positions, shift = [], 0
     for start, end, new in spans:
-        at = start + shift
+        positions.append(start + shift)
+        shift += len(new) - (end - start)
+    recovered = result
+    for (start, end, new), at in reversed(list(zip(spans, positions, strict=True))):
         if recovered[at : at + len(new)] != new:
             raise DevelopmentError("guard_failed")
         recovered = recovered[:at] + original[start:end] + recovered[at + len(new) :]
-        shift += len(new) - (end - start)
     if recovered != original:
         raise DevelopmentError("guard_failed")

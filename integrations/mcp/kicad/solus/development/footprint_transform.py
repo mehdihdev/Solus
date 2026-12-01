@@ -443,3 +443,20 @@ def embed_footprint(
 
 def _identity(value: str) -> str:
     return identity(value)
+
+
+def pad_extent(definition: FootprintDefinition) -> tuple[float, float, float, float]:
+    """(min_x, max_x, min_y, max_y) over the library footprint's pads, in its own frame."""
+    xs: list[float] = []
+    ys: list[float] = []
+    for item in parse_tree(definition.data)[2:]:
+        if _head(item) != "pad":
+            continue
+        at, size = _child(item, "at"), _child(item, "size")
+        if at is None or size is None or len(at) < 3 or len(size) < 3:
+            continue
+        x, y = float(_decimal(at[1])), float(_decimal(at[2]))
+        half_w, half_h = float(_decimal(size[1])) / 2, float(_decimal(size[2])) / 2
+        xs += [x - half_w, x + half_w]
+        ys += [y - half_h, y + half_h]
+    return (min(xs), max(xs), min(ys), max(ys)) if xs else (-1.0, 1.0, -1.0, 1.0)

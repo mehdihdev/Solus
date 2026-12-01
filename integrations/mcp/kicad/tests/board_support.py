@@ -50,3 +50,60 @@ def footprint(
 
 def board_with(*parts: str) -> bytes:
     return (HEADER + "".join(parts) + ")\n").encode()
+
+
+def _library_footprint(name: str, pads: list[tuple[str, float, float, str]], attr: str) -> str:
+    """A KiCad 10 library footprint (no uuids, as the installed libraries are)."""
+    body = "".join(
+        f'\t(pad "{number}" {kind} (at {x} {y}) (size 0.8 0.9)'
+        f' (layers "F.Cu" "F.Mask" "F.Paste"))\n'
+        if kind != "np_thru_hole"
+        else f'\t(pad "" np_thru_hole circle (at {x} {y}) (size 2.2 2.2) (drill 2.2)'
+        ' (layers "*.Cu" "*.Mask"))\n'
+        for number, x, y, kind in pads
+    )
+    return (
+        f'(footprint "{name}"\n\t(version 20260206)\n\t(generator "test")\n\t(layer "F.Cu")\n'
+        f'\t(descr "test {name}")\n'
+        f'\t(property "Reference" "REF**" (at 0 -1.4 0) (layer "F.SilkS")'
+        f" (effects (font (size 1 1) (thickness 0.15))))\n"
+        f'\t(property "Value" "{name}" (at 0 1.4 0) (layer "F.Fab")'
+        f" (effects (font (size 1 1) (thickness 0.15))))\n"
+        f"\t(attr {attr})\n"
+        f'\t(fp_line (start -1 -1) (end 1 -1) (stroke (width 0.1) (type solid)) (layer "F.Fab"))\n'
+        f"{body}\t(embedded_fonts no)\n)\n"
+    )
+
+
+def write_library(root: Path) -> Path:
+    """Fake installed footprint libraries with the parts of the camera adapter."""
+    two: list[tuple[str, float, float, str]] = [
+        ("1", -0.825, 0.0, "smd roundrect"),
+        ("2", 0.825, 0.0, "smd roundrect"),
+    ]
+    parts: dict[str, dict[str, tuple[list[tuple[str, float, float, str]], str]]] = {
+        "Resistor_SMD": {"R_0603_1608Metric": (two, "smd")},
+        "Capacitor_SMD": {"C_0603_1608Metric": (two, "smd")},
+        "LED_SMD": {"LED_0603_1608Metric": (two, "smd")},
+        "MountingHole": {
+            "MountingHole_2.2mm_M2": ([("", 0, 0, "np_thru_hole")], "exclude_from_bom")
+        },
+        "Connector_FFC-FPC": {
+            "Hirose_FH12-22S-0.5SH_1x22-1MP_P0.50mm_Horizontal": (
+                [(str(n), -5.25 + 0.5 * (n - 1), -1.85, "smd rect") for n in range(1, 23)]
+                + [("MP", -7.15, 1.4, "smd rect"), ("MP", 7.15, 1.4, "smd rect")],
+                "smd",
+            ),
+            "TE_1-84953-5_1x15-1MP_P1.0mm_Horizontal": (
+                [(str(n), -7.0 + (n - 1), 1.85, "smd rect") for n in range(1, 16)]
+                + [("MP", -9.0, -1.4, "smd rect"), ("MP", 9.0, -1.4, "smd rect")],
+                "smd",
+            ),
+        },
+    }
+    for library, footprints in parts.items():
+        directory = root / f"{library}.pretty"
+        directory.mkdir(parents=True)
+        for name, (pads, attr) in footprints.items():
+            (directory / f"{name}.kicad_mod").write_text(_library_footprint(name, pads, attr))
+    return root
