@@ -21,7 +21,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 
-from solus.development.commit import commit_plan, editor_lock_present, read_schematic
+from solus.development.commit import commit_plan, editor_lock_present, read_design
 from solus.development.models import DevelopmentError, fingerprint
 from solus.development.plan import MutationPlan
 
@@ -48,18 +48,25 @@ KNOWN_REASONS = frozenset(
 )
 SAVE_WRITE_LIMIT_S = 3.0
 
-#: argv: (verb in {available, save, revert}, sheet stem, absolute sheet path).
-#: Matches only the KiCad 10 window titled exactly "<stem> — Schematic Editor"
-#: ("*" prefix = unsaved), and refuses when more than one window matches.
+#: argv: (verb in {available, save, revert}, sheet stem, absolute path[, "board"]).
+#: Matches only the KiCad 10 window titled exactly "<stem> — Schematic Editor" (or, with the
+#: fixed fourth value "board" - ADR-040 amendment 2 - "<stem> — PCB Editor"; "*" prefix =
+#: unsaved), and refuses when more than one window matches.
 SCRIPT = """on run argv
 	-- Names avoid System Events terms ("action", "sheet") that shadow variables.
 	set verb to item 1 of argv
-	set wanted to (item 2 of argv) & " " & (character id 8212) & " Schematic Editor"
+	set editorTitle to "Schematic Editor"
+	set procNames to {"kicad", "eeschema"}
+	if (count of argv) > 3 and (item 4 of argv) is "board" then
+		set editorTitle to "PCB Editor"
+		set procNames to {"kicad", "pcbnew"}
+	end if
+	set wanted to (item 2 of argv) & " " & (character id 8212) & " " & editorTitle
 	set prompt to "Revert '" & (item 3 of argv) & "'"
 	tell application "System Events"
 		set found to {}
 		set targetProc to missing value
-		repeat with procRef in {"kicad", "eeschema"}
+		repeat with procRef in procNames
 			set procName to contents of procRef
 			if exists process procName then
 				repeat with w in (windows of process procName)
@@ -132,6 +139,9 @@ on frameParts(targetProc)
 			delay 0.3
 			click menu item "Zoom to All Objects" of menu "View" of menu bar 1 of targetProc
 		end try
+		try
+			click menu item "Zoom to Fit" of menu "View" of menu bar 1 of targetProc
+		end try
 	end tell
 end frameParts
 
@@ -173,12 +183,22 @@ def _run(argv: list[str], timeout: float) -> tuple[int, str]:
     return done.returncode, (done.stdout + done.stderr).decode(errors="replace")
 
 
+EDITOR_KINDS = frozenset({"schematic", "board"})
+
+
 class OsascriptEditor:
-    def __init__(self, runner: Runner = _run) -> None:
+    def __init__(self, runner: Runner = _run, kind: str = "schematic") -> None:
+        if kind not in EDITOR_KINDS:
+            raise ValueError("unknown editor kind")
         self._runner = runner
+        self._kind = kind
 
     def _step(self, verb: str, sheet: str, path: str) -> None:
-        code, output = self._runner([OSASCRIPT, "-e", SCRIPT, verb, sheet, path], STEP_TIMEOUT_S)
+        # The editor kind is one of two fixed words passed as an argv value, never interpolated.
+        argv = [OSASCRIPT, "-e", SCRIPT, verb, sheet, path]
+        code, output = self._runner(
+            argv + (["board"] if self._kind == "board" else []), STEP_TIMEOUT_S
+        )
         if code == 0:
             return
         match = _ERROR.search(output)
@@ -207,6 +227,15 @@ def default_live_editor() -> LiveEditor | None:
 def live_editor() -> LiveEditor | None:
     """Indirection the tests replace; production uses the osascript driver."""
     return default_live_editor()
+
+
+def default_live_board_editor() -> LiveEditor | None:
+    return OsascriptEditor(kind="board") if sys.platform == "darwin" else None
+
+
+def live_board_editor() -> LiveEditor | None:
+    """The PCB Editor driver (ADR-040 amendment 2); the tests replace this too."""
+    return default_live_board_editor()
 
 
 def _stamp(path: str) -> tuple[int, int, int]:
@@ -243,6 +272,11 @@ PREVIEW_NOTE = (
     "This sheet is open in KiCad: Solus will save it in KiCad (saving any in-progress "
     "work), apply this change, then use File → Revert to reload it. The sheet's undo "
     "history in KiCad resets."
+)
+BOARD_PREVIEW_NOTE = (
+    "This board is open in the KiCad PCB Editor: Solus will save it in KiCad (saving any "
+    "in-progress work), apply this change, then use File → Revert to reload it. The board's "
+    "undo history in KiCad resets."
 )
 RESAVE_FAILED_NOTE = (
     "KiCad shows the change, but did not re-save it in its own format; the next live "
@@ -282,7 +316,7 @@ def open_sheet_editor(root: Path, relative: str) -> LiveEditor | None:
     when the sheet is open but no driver can reach its window. None = not open."""
     if not editor_lock_present(root, relative):
         return None
-    editor = live_editor()
+    editor = live_board_editor() if relative.endswith(".kicad_pcb") else live_editor()
     if editor is None or not editor.available(_sheet(relative), str(root / relative)):
         raise DevelopmentError("open_in_editor")
     return editor
@@ -299,7 +333,7 @@ def live_commit(root: Path, plan: MutationPlan, editor: LiveEditor) -> dict[str,
         raise DevelopmentError("open_in_editor") from exc
     if not saved:  # the click was swallowed: KiCad still holds unsaved state
         raise DevelopmentError("open_in_editor")
-    wait_until_settled(lambda: read_schematic(root, plan.path))
+    wait_until_settled(lambda: read_design(root, plan.path))
     commit_plan(root, plan, editor_saved=True)
     try:
         editor.revert(sheet, path)
@@ -331,7 +365,7 @@ def _resave(root: Path, plan: MutationPlan, editor: LiveEditor) -> dict[str, Any
         }
 
     def read() -> bytes:
-        return read_schematic(root, plan.path)
+        return read_design(root, plan.path)
 
     wait_until_settled(read)
     return {**result, "after_fingerprint": fingerprint(read())}

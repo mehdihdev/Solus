@@ -28,7 +28,7 @@ def validate_fingerprint(value: Any) -> str:
     return value
 
 
-def schematic_path(value: Any) -> str:
+def _relative_design_path(value: Any, suffixes: tuple[str, ...]) -> str:
     if (
         not isinstance(value, str)
         or not value
@@ -37,10 +37,23 @@ def schematic_path(value: Any) -> str:
         or ":" in value
         or any(ord(c) < 32 for c in value)
         or any(part in ("", ".", "..") for part in value.split("/"))
-        or not value.endswith(".kicad_sch")
+        or not value.endswith(suffixes)
     ):
         raise DevelopmentError("path_escapes_workspace")
     return value
+
+
+def schematic_path(value: Any) -> str:
+    return _relative_design_path(value, (".kicad_sch",))
+
+
+def board_path(value: Any) -> str:
+    return _relative_design_path(value, (".kicad_pcb",))
+
+
+def design_path(value: Any) -> str:
+    """A workspace-relative sheet or board path (the shared file-publication boundary)."""
+    return _relative_design_path(value, (".kicad_sch", ".kicad_pcb"))
 
 
 @dataclass(frozen=True)

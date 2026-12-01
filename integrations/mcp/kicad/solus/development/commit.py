@@ -12,6 +12,8 @@ from pathlib import Path
 from solus.development.models import (
     MAX_SCHEMATIC_BYTES,
     DevelopmentError,
+    board_path,
+    design_path,
     fingerprint,
     schematic_path,
 )
@@ -23,7 +25,7 @@ _LOCK = threading.RLock()
 
 @contextmanager
 def parent_directory(root: Path, relative: str) -> Iterator[tuple[int, str]]:
-    parts = schematic_path(relative).split("/")
+    parts = design_path(relative).split("/")
     descriptors = []
     try:
         if not root.is_absolute() or root.resolve() != root:
@@ -55,12 +57,25 @@ def read_at(directory: int, name: str) -> bytes | None:
     return data
 
 
-def read_schematic(root: Path, relative: str) -> bytes:
+def _read_design(root: Path, relative: str) -> bytes:
     with parent_directory(root, relative) as (directory, name):
         data = read_at(directory, name)
         if data is None:
             raise DevelopmentError("path_escapes_workspace")
         return data
+
+
+def read_schematic(root: Path, relative: str) -> bytes:
+    return _read_design(root, schematic_path(relative))
+
+
+def read_board(root: Path, relative: str) -> bytes:
+    return _read_design(root, board_path(relative))
+
+
+def read_design(root: Path, relative: str) -> bytes:
+    """A sheet or a board, by its validated suffix."""
+    return _read_design(root, design_path(relative))
 
 
 def commit_plan(root: Path, plan: MutationPlan, *, editor_saved: bool = False) -> str:

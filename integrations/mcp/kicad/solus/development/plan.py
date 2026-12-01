@@ -5,7 +5,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from solus.development.models import DevelopmentError, fingerprint, schematic_path
+from solus.development.board_structural import board_document
+from solus.development.models import DevelopmentError, design_path, fingerprint
 from solus.development.structural import document
 
 
@@ -26,12 +27,13 @@ class MutationPlan:
         operation: dict[str, Any],
         changes: list[dict[str, Any]],
     ) -> "MutationPlan":
-        schematic_path(path)
+        design_path(path)
         if len(path) > 400:
             raise DevelopmentError("file_too_large")
-        document(proposed)
+        parse_design = board_document if path.endswith(".kicad_pcb") else document
+        parse_design(proposed)
         if original is not None:
-            document(original)
+            parse_design(original)
         try:
             encoded = json.dumps(
                 operation, sort_keys=True, separators=(",", ":"), allow_nan=False
@@ -65,13 +67,17 @@ class MutationPlan:
         )
         return str(uuid.uuid5(uuid.NAMESPACE_URL, "solus:kicad:" + identity))
 
+    @property
+    def file_label(self) -> str:
+        return "Board" if self.path.endswith(".kicad_pcb") else "Schematic"
+
     def preview(self) -> list[dict[str, str | None]]:
         return [
             {"label": label, "before": before, "after": after}
             for label, before, after in self.changes
         ] + [
             {
-                "label": "Schematic",
+                "label": self.file_label,
                 "before": self.path if self.original is not None else None,
                 "after": self.path,
             },
