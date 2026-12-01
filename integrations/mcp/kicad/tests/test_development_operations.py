@@ -554,3 +554,52 @@ def test_a_40_pin_header_places_and_its_card_still_lists_every_pin(
         assert f"P{n} (passive)" in shown
     assert len(preview["preview"]) <= 36
     assert all(len(str(row["after"])) <= 400 for row in preview["preview"])
+
+
+def _rotated_resistor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, angle: int) -> str:
+    from solus.development import schematic
+
+    libraries = tmp_path / "libraries"
+    libraries.mkdir()
+    (libraries / "Device.kicad_sym").write_bytes(LIBRARY)
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(schematic, "installed_library_root", lambda: libraries)
+    result = create_schematic("label.kicad_sch", "Label test", True)
+    definition = get_symbol_definition("Device:R")
+    result = add_symbol(
+        "label.kicad_sch",
+        result["after_fingerprint"],
+        "Device:R",
+        definition["library_fingerprint"],
+        "R1",
+        "10k",
+        {"x_mm": 20, "y_mm": 20},
+        angle,
+    )
+    return str(result["after_fingerprint"])
+
+
+@pytest.mark.parametrize(
+    "symbol_angle,pin,expected",
+    [
+        (0, "1", b"20 16.19 90) (effects (font (size 1.27 1.27)) (justify left bottom))"),
+        (0, "2", b"20 23.81 270) (effects (font (size 1.27 1.27)) (justify right bottom))"),
+        (90, "1", b"16.19 20 180) (effects (font (size 1.27 1.27)) (justify right bottom))"),
+        (90, "2", b"23.81 20 0) (effects (font (size 1.27 1.27)) (justify left bottom))"),
+    ],
+)
+def test_pin_label_points_away_from_its_symbol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symbol_angle: int, pin: str, expected: bytes
+) -> None:
+    from solus.development.wiring import add_net_label
+
+    fingerprint_now = _rotated_resistor(tmp_path, monkeypatch, symbol_angle)
+    add_net_label(
+        "label.kicad_sch",
+        fingerprint_now,
+        "SDA",
+        {"pin": {"reference": "R1", "pin_number": pin}},
+        0,
+    )
+    raw = (tmp_path / "label.kicad_sch").read_bytes()
+    assert b'(label "SDA" (at ' + expected in raw

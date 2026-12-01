@@ -151,6 +151,24 @@ def add_wire(
     return finish(plan, dry_run, created)
 
 
+#: KiCad's saved justification for a local label at each angle: the text runs
+#: away from its anchor in the label's direction.
+_LABEL_JUSTIFY = {0: "left bottom", 90: "left bottom", 180: "right bottom", 270: "right bottom"}
+
+
+def _outward(data: dict[str, Any], target: Any, point: Point) -> int | None:
+    """The angle that points a pin's label away from its symbol, or None for a
+    wire endpoint. Sheet y grows downward, so a pin above the centre is 90."""
+    if not isinstance(target, dict) or set(target) != {"pin"}:
+        return None
+    ref = reference(target["pin"]["reference"])
+    symbol = next(s for s in data["symbols"] if s["reference"] == ref)
+    dx, dy = point.x_mm - symbol["x_mm"], point.y_mm - symbol["y_mm"]
+    if abs(dx) >= abs(dy):
+        return 0 if dx >= 0 else 180
+    return 90 if dy < 0 else 270
+
+
 def add_net_label(
     schematic_path: str,
     expected_fingerprint: str,
@@ -164,6 +182,9 @@ def add_net_label(
     point, label = resolve_anchor(data, anchor)
     text(name, 80)
     angle = rotation(rotation_deg)
+    outward = _outward(data, anchor, point)
+    if outward is not None:
+        angle = outward
     if point in _markers(original):
         raise DevelopmentError("invalid_geometry")
     present = [entry for entry in data["labels"] if Point.from_saved(entry["at"]) == point]
@@ -181,7 +202,8 @@ def add_net_label(
         + quoted(name)
         + (
             f" (at {format_point(point)} {angle}) "
-            f'(effects (font (size 1.27 1.27)) (justify left bottom)) (uuid "{identity}"))'
+            f"(effects (font (size 1.27 1.27)) (justify {_LABEL_JUSTIFY[angle]})) "
+            f'(uuid "{identity}"))'
         ).encode()
     )
     proposed = original if present else insert_nodes(original, root_nodes=[node])

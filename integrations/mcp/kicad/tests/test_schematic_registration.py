@@ -105,3 +105,38 @@ def test_add_symbol_description_states_the_exact_placement_shape() -> None:
     assert '{"x_mm":' in text and '"y_mm":' in text
     assert "rotation_deg" in text
     assert "1.27" in text, "placements off the connection grid fail ERC with off-grid pins"
+
+
+def test_absolute_path_inside_the_workspace_is_accepted_as_relative(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    (tmp_path / "boards").mkdir()
+    server = FakeMCP()
+    register_allowlisted_tools(server)
+    result = server.tools["create_schematic"](
+        schematic_path=str(tmp_path / "boards" / "robot.kicad_sch"),
+        title="Robot",
+        expected_absent=True,
+        dry_run=True,
+    )
+    assert result["schematic_path"] == "boards/robot.kicad_sch"
+
+
+@pytest.mark.parametrize(
+    "outside",
+    ["/etc/robot.kicad_sch", "{root}/../robot.kicad_sch", "{root}-other/robot.kicad_sch"],
+)
+def test_absolute_path_outside_the_workspace_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: str
+) -> None:
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    server = FakeMCP()
+    register_allowlisted_tools(server)
+    with pytest.raises(ValueError, match="path_escapes_workspace"):
+        server.tools["create_schematic"](
+            schematic_path=outside.format(root=tmp_path),
+            title="Robot",
+            expected_absent=True,
+            dry_run=True,
+        )

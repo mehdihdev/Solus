@@ -1,7 +1,9 @@
 """Register only the owned schematic operations, with protocol-level refusals."""
 
+import os
 from collections.abc import Callable
 from functools import wraps
+from pathlib import PurePosixPath
 from typing import Any
 
 from solus.development.models import DevelopmentError
@@ -30,7 +32,8 @@ DESCRIPTIONS = {
     "add_net_label": "Add a net label at an observed pin or wire endpoint. Use the current file "
     'fingerprint. anchor is {"pin":{"reference":"R1","pin_number":"1"}} or '
     '{"wire_uuid":"observed UUID","endpoint":0}; endpoint is integer 0 or 1 and '
-    "pin_number must be a string. "
+    "pin_number must be a string. On a pin the label points away from its symbol; "
+    "rotation_deg sets the direction only at a wire endpoint. "
     "Requires approval; dry_run writes nothing.",
     "mark_no_connect": "Mark one intentionally unused observed pin as not connected. Refuses "
     'connected pins. pin is {"reference":"R1","pin_number":"1"}; pin_number must be '
@@ -38,9 +41,27 @@ DESCRIPTIONS = {
 }
 
 
+def _workspace_relative(value: Any) -> Any:
+    """An absolute schematic path inside the workspace, as the relative path the
+    tools take. Lexical only: anything else passes through unchanged, so the
+    tools' own confinement still refuses it."""
+    raw = os.environ.get("SOLUS_MCP_WORKSPACE", "")
+    if not isinstance(value, str) or not value.startswith("/") or not raw:
+        return value
+    path = PurePosixPath(value)
+    if ".." in path.parts:
+        return value
+    for root in {PurePosixPath(raw), PurePosixPath(os.path.realpath(raw))}:
+        if path.is_relative_to(root) and path != root:
+            return path.relative_to(root).as_posix()
+    return value
+
+
 def _guard(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
     @wraps(function)
     def guarded(**kwargs: Any) -> dict[str, Any]:
+        if "schematic_path" in kwargs:
+            kwargs["schematic_path"] = _workspace_relative(kwargs["schematic_path"])
         try:
             return function(**kwargs)
         except DevelopmentError as exc:
