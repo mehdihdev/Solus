@@ -290,7 +290,12 @@ async def test_reused_call_identity_and_changed_descriptor_cannot_reauthorize():
     assert not (await dispatch(ToolCall(tool=call.tool, args={"n": 3}))).ok
 
 
-@pytest.mark.parametrize("name", ["kicad.add_wire", "kicad.set_symbol_property"])
+# SOLUSDEV-330: the board writes run like the sheet's in Build mode when the board is closed
+# (no approval row); a board open in KiCad keeps its card (ratified in chat 2026-12-01).
+@pytest.mark.parametrize(
+    "name",
+    ["kicad.add_wire", "kicad.set_symbol_property", "kicad.place_footprints", "kicad.add_tracks"],
+)
 async def test_bridge_requires_exact_owned_schema_and_concrete_implementation(monkeypatch, name):
     import hashlib
     import json

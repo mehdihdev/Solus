@@ -59,7 +59,9 @@ _BRIDGE_SCHEMAS = {
     "kicad.add_wire": "5e6e4a48cc7945f30ca4e991d6957455bf12b97cfa3369bd084819f4f8711b3a",
     "kicad.add_net_label": "a33b8244417c825119c92bbf85cb2ef83dd4063af4eeb948ff2cc57dc3b50b49",
     "kicad.mark_no_connect": "17ad67f23274702a4adf46d6a03f140a7465c8fa448dfd4d79f379be357bff81",
-    # SOLUSDEV-330 board writes (ADR-040 amendment 2), hashed from the fork's advertised schemas
+    # SOLUSDEV-330 board writes (ADR-040 amendment 2), hashed from the fork's advertised schemas.
+    # Ratified in chat 2026-12-01: like the sheet writes, Build runs them without a card when the
+    # board is closed; an open board's preview asks for approval, so it keeps its card.
     "kicad.sync_board_from_schematic": (
         "14d987d1b241f3df608319ed21b6bfe430d5ab542885a25fc36d980dacc66eb6"
     ),
