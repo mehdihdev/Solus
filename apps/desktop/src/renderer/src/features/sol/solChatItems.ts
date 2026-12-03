@@ -178,7 +178,13 @@ export function applyEvent(patch: Patch, event: SolStreamEvent): void {
       )
       return
     case 'message':
-      patch((m) => ({ ...m, content: event.content, citations: event.citations, pending: false }))
+      patch((m) => ({
+        ...m,
+        content: event.content,
+        citations: event.citations,
+        citationLabels: event.citationLabels ?? {},
+        pending: false
+      }))
       return
     case 'error':
       patch((m) => ({ ...m, pending: false, error: event.message }))

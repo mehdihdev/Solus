@@ -19,6 +19,7 @@ fixed Solus line instead of an empty message (P7 fix 1, M4) — never model text
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING, Final
 
@@ -47,6 +48,27 @@ def with_anchor_citations(context: Context) -> Context:
         for a in context.scoped_anchors()
     )
     return context.model_copy(update={"sections": (*context.sections, *served)})
+
+
+#: The longest name a citation label carries; a synced name is connector text, so it is bounded.
+LABEL_CHARS: Final = 80
+_CONTROL: Final = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def citation_labels(cited: Sequence[str], context: Context) -> dict[str, str]:
+    """SOLUSDEV-330: each kept `[entity:<id>]` → that entity's graph name, read from the same
+    project-scoped pull that served the token (`Context.scoped_names`). Any other token — a
+    finding, a `.solus` entry, an id the pull never returned — gets no label."""
+    names = dict(context.scoped_names)
+    served = {f"[entity:{anchor.id}]": anchor.id for anchor in context.scoped_anchors()}
+    labels: dict[str, str] = {}
+    for token in cited:
+        entity = served.get(token)
+        name = names.get(entity) if entity is not None else None
+        label = " ".join(_CONTROL.sub(" ", name).split())[:LABEL_CHARS] if name else ""
+        if label:
+            labels[token] = label
+    return labels
 
 
 def reply_parts(

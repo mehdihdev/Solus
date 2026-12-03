@@ -1296,9 +1296,12 @@ copied from this field by Solus code, never from model arguments. Emits `sol.fro
 - `tool_result` — the W0-04 `ToolResult` envelope (`{"call_id","ok","value"|"error"}`)
 - `tool_confirmation` — `{"confirmation_id","tool","args","summary","preview","card"}` a call the
   gate parked (CTR-03, `docs/contracts/action-gate.md`); `card` is SOLUSDEV-326's, below
-- `message` — `{"role":"assistant","content":"…","citations":["…"]}` the finished reply;
+- `message` — `{"role":"assistant","content":"…","citations":["…"],"citation_labels":{"[entity:<id>]":"<graph name>"}}` the finished reply (`citation_labels`, SOLUSDEV-330: the graph name of each kept `[entity:<id>]`, from the same project-scoped pull that verified it, ≤ 80 chars; other tokens carry none);
   `citations` is the SOL-02 structured provenance surface (verified by Solus code — renderers
-  show it in a dedicated region, never linkified, display-capped, never parsed from prose)
+  show it in a dedicated region, never linkified, display-capped, never parsed from prose).
+  SOLUSDEV-330: a renderer may show a token that IS in `citations` as its label's pill where the
+  prose writes it (the prose only marks the place; the pill's text and target come from this
+  frame), and drops from the prose any citation-shaped token that is not
 - `error` — `{"code","message"}` a generic, author-safe failure (never a traceback, §7)
 - `done` — `{"conversation_id","turn_id"}` terminal marker
 

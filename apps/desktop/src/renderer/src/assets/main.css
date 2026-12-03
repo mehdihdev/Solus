@@ -776,6 +776,47 @@ body {
     transition: none;
   }
 }
+/* SOLUSDEV-330: a verified citation, named, where the reply writes it. */
+.sol-cite-pill {
+  display: inline-block;
+  margin: 0 2px;
+  padding: 0 7px;
+  border: 1px solid var(--bd);
+  border-radius: 999px;
+  background: var(--sur2);
+  color: var(--tx);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 18px;
+  vertical-align: 1px;
+}
+button.sol-cite-pill {
+  cursor: pointer;
+}
+button.sol-cite-pill:hover,
+button.sol-cite-pill:focus-visible {
+  outline: none;
+  border-color: var(--acc);
+}
+.sol-sources-toggle {
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--mut);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  cursor: pointer;
+}
+.sol-sources-toggle::after {
+  content: ' ›';
+}
+.sol-sources-toggle[aria-expanded='true']::after {
+  content: ' ⌄';
+}
+.sol-sources-toggle:hover,
+.sol-sources-toggle:focus-visible {
+  color: var(--tx);
+}
 .sol-artifact-keep {
   background: transparent;
   border: none;

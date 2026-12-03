@@ -129,7 +129,14 @@ export type SolStreamEvent =
   | { type: 'reasoning'; reasoning: ReasoningInfo }
   /** SOLUSDEV-326: a piece of SOL's thought summary (masked and bounded by the server). */
   | { type: 'thinking'; text: string }
-  | { type: 'message'; role: string; content: string; citations: string[] }
+  | {
+      type: 'message'
+      role: string
+      content: string
+      citations: string[]
+      /** SOLUSDEV-330: a kept token's graph name (server-verified); absent keys get none. */
+      citationLabels?: Readonly<Record<string, string>>
+    }
   | { type: 'error'; code: string; message: string }
   | { type: 'done'; conversationId: string; turnId: string }
 
@@ -393,7 +400,11 @@ const VALIDATORS: Record<string, (d: Fields) => SolStreamEvent | null> = {
   message: (d) => {
     if (!str(d.role) || !str(d.content)) return null
     if (!Array.isArray(d.citations) || !d.citations.every(str)) return null
-    return { type: 'message', role: d.role, content: d.content, citations: d.citations }
+    const labels = labelsFor(d.citations, d.citation_labels)
+    const message = { type: 'message' as const, role: d.role, content: d.content }
+    return Object.keys(labels).length
+      ? { ...message, citations: d.citations, citationLabels: labels }
+      : { ...message, citations: d.citations }
   },
   error: (d) =>
     str(d.code) && str(d.message) ? { type: 'error', code: d.code, message: d.message } : null,
@@ -444,4 +455,20 @@ export function createSolStreamParser(): SolStreamParser {
       return events
     }
   }
+}
+
+/** The most of a citation label the chat shows (the server bounds it too). */
+export const MAX_CITATION_LABEL = 80
+
+/** SOLUSDEV-330: the frame's `citation_labels`, kept only for tokens in its `citations` and only
+ *  as bounded plain strings; anything else is dropped, never trusted. */
+function labelsFor(citations: readonly string[], raw: unknown): Record<string, string> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const kept: Record<string, string> = {}
+  for (const [token, label] of Object.entries(raw as Record<string, unknown>)) {
+    if (citations.includes(token) && str(label) && label && label.length <= MAX_CITATION_LABEL) {
+      kept[token] = label
+    }
+  }
+  return kept
 }

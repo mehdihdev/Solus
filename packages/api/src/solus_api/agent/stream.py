@@ -335,15 +335,25 @@ class AgentEvent(BaseModel):
 
     @classmethod
     def message(
-        cls, content: str, role: str = "assistant", citations: tuple[str, ...] = ()
+        cls,
+        content: str,
+        role: str = "assistant",
+        citations: tuple[str, ...] = (),
+        citation_labels: Mapping[str, str] | None = None,
     ) -> Self:
         """`citations` is the AUTHORITATIVE provenance surface (SOL-02): verified
         by Solus code, carried as structured data so model prose can never
         impersonate it. Renderers show it in a region model text cannot reach,
-        never linkified, display-capped."""
+        never linkified, display-capped. `citation_labels` (SOLUSDEV-330) names
+        the verified entity tokens by their graph names (`citations.citation_labels`)."""
         return cls(
             type=AgentEventType.MESSAGE,
-            data={"role": role, "content": content, "citations": list(citations)},
+            data={
+                "role": role,
+                "content": content,
+                "citations": list(citations),
+                "citation_labels": dict(citation_labels or {}),
+            },
         )
 
     @classmethod

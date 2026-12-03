@@ -1598,7 +1598,9 @@ def _terminal_reply(
         )
     if not completion.tool_calls:
         prose, cited = citations.reply_parts(completion.text, context, waiting=waiting)
-        return AgentEvent.message(prose, citations=cited)
+        return AgentEvent.message(
+            prose, citations=cited, citation_labels=citations.citation_labels(cited, context)
+        )
     return None
 
 
@@ -2136,7 +2138,9 @@ class LlmRunner:
 
         final = (completion.text if completion else "") or _ROUND_LIMIT
         prose, cited = citations.reply_parts(final, context)
-        yield AgentEvent.message(prose, citations=cited)
+        yield AgentEvent.message(
+            prose, citations=cited, citation_labels=citations.citation_labels(cited, context)
+        )
 
     async def _with_screen_read(
         self,

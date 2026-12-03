@@ -10,7 +10,7 @@
 // - model text renders as markdown through SolMarkdown, which emits React
 //   elements only (no HTML injection path — raw HTML is skipped, links are
 //   inert, images dropped; pinned by Markdown.test.tsx).
-import { Fragment, memo, useCallback, useMemo, useRef } from 'react'
+import { Fragment, memo, useCallback, useMemo, useRef, useState } from 'react'
 import { Mono } from '../../components/ui/Mono'
 import { SolusLogo } from '../../components/ui/SolusLogo'
 import { DomainDot } from './domainDot'
@@ -39,6 +39,7 @@ import { Composer, type ComposerSend } from './Composer'
 import { PillPanel } from './PillPanel'
 import { newestPendingCommand, PillTakeover, useTakeoverFocusReturn } from './PillTakeover'
 import { SolMarkdown } from './Markdown'
+import type { CitePills } from './citeText'
 import { ASK_WHAT_IS_THIS, RegionCard } from './RegionCard'
 import type { PendingConfirmation } from '../../lib/api/solStream'
 import type { SolScreenshot } from './solApi'
@@ -121,51 +122,90 @@ const CHIP: React.CSSProperties = {
   padding: '2px 8px'
 }
 
-/** Provenance chips (design template): the raw `[connector:ref]` token, a domain dot when
+/** The reply's prose, with each verified, named citation as a pill in place (SOLUSDEV-330). */
+function ReplyText({
+  item,
+  onFocusEntity
+}: {
+  item: ChatItem
+  onFocusEntity?: (target: CitationTarget) => void
+}): React.JSX.Element {
+  const pills = useMemo<CitePills>(
+    () => ({
+      citations: item.citations,
+      labels: item.citationLabels ?? {},
+      onFocus: onFocusEntity
+        ? (token: string) => {
+            const target = citationTarget(token)
+            if (target) onFocusEntity(target)
+          }
+        : undefined
+    }),
+    [item.citations, item.citationLabels, onFocusEntity]
+  )
+  return <SolMarkdown content={item.content} pills={pills} />
+}
+
+/** Provenance chips (design template), behind a quiet "N sources" toggle: each token's graph name
+ *  when the message named it, else the raw `[connector:ref]` token; a domain dot when
  *  the connector maps to one, and — on the page, for `[entity:id]`, `[finding:id]` and
  *  `[solus:section:id]` (SOLUSDEV-321 P7) — a jump to the surface it names. */
 function CitationsView({
   citations,
+  labels,
   page,
   onFocusEntity
 }: {
   citations: readonly string[]
+  labels?: Readonly<Record<string, string>>
   page: boolean
   onFocusEntity?: (target: CitationTarget) => void
 }): React.JSX.Element | null {
+  const [open, setOpen] = useState(false)
   if (citations.length === 0) return null
+  const count = `${citations.length} ${citations.length === 1 ? 'source' : 'sources'}`
   return (
     <div
       data-testid="citations-region"
       style={{ marginTop: 8, borderTop: page ? 0 : '1px solid var(--bd)', paddingTop: 6 }}
     >
-      {!page && <Mono size={9}>CITATIONS</Mono>}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-        {citations.slice(0, MAX_CITATIONS).map((token, i) => {
-          const target = onFocusEntity ? citationTarget(token) : null
-          const body = (
-            <>
-              <DomainDot d={citationDomain(token)} size={5} />
-              {capCitation(token)}
-            </>
-          )
-          return target ? (
-            <button
-              key={`${token}-${i}`}
-              type="button"
-              className="interactive"
-              style={{ ...CHIP, cursor: 'pointer' }}
-              onClick={() => onFocusEntity?.(target)}
-            >
-              {body}
-            </button>
-          ) : (
-            <span key={`${token}-${i}`} style={CHIP}>
-              {body}
-            </span>
-          )
-        })}
-      </div>
+      {/* SOLUSDEV-330: tucked away until asked for; the names already sit in the prose. */}
+      <button
+        type="button"
+        className="sol-sources-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((was) => !was)}
+      >
+        {count}
+      </button>
+      {open && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+          {citations.slice(0, MAX_CITATIONS).map((token, i) => {
+            const target = onFocusEntity ? citationTarget(token) : null
+            const body = (
+              <>
+                <DomainDot d={citationDomain(token)} size={5} />
+                {labels?.[token] ?? capCitation(token)}
+              </>
+            )
+            return target ? (
+              <button
+                key={`${token}-${i}`}
+                type="button"
+                className="interactive"
+                style={{ ...CHIP, cursor: 'pointer' }}
+                onClick={() => onFocusEntity?.(target)}
+              >
+                {body}
+              </button>
+            ) : (
+              <span key={`${token}-${i}`} style={CHIP}>
+                {body}
+              </span>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }
@@ -300,7 +340,11 @@ const MessageRow = memo(function MessageRow({
       <ArtifactsView artifacts={item.artifacts ?? []} projectId={projectId} onFile={onFile} />
       {/* SOLUSDEV-317 §10.1: Build-mode commands that ran without a card. */}
       <AutoRunsView runs={item.autoRuns} />
-      {item.content ? <SolMarkdown content={item.content} /> : <WaitingNote item={item} />}
+      {item.content ? (
+        <ReplyText item={item} onFocusEntity={onFocusEntity} />
+      ) : (
+        <WaitingNote item={item} />
+      )}
       <BudgetNotice budget={item.budgetReached} />
       {item.error && <div style={{ ...MUTED, color: 'var(--err)' }}>{item.error}</div>}
       <AnswerSourceBadge answer={item.answerSource} />
@@ -321,7 +365,12 @@ const MessageRow = memo(function MessageRow({
       {/* Space for the citations is held while the reply streams, so their
           arrival with the closing `message` frame extends nothing above. */}
       <div style={{ minHeight: item.pending ? CITATIONS_RESERVE_PX : undefined }}>
-        <CitationsView citations={item.citations} page={page} onFocusEntity={onFocusEntity} />
+        <CitationsView
+          citations={item.citations}
+          labels={item.citationLabels}
+          page={page}
+          onFocusEntity={onFocusEntity}
+        />
       </div>
     </>
   )

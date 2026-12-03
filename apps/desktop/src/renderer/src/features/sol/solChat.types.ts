@@ -40,6 +40,8 @@ export interface ChatItem extends ReasonedItem {
   content: string
   /** SOL-02: structured provenance from the message event — never parsed from prose. */
   citations: readonly string[]
+  /** SOLUSDEV-330: a kept token's graph name, from the same message event. */
+  citationLabels?: Readonly<Record<string, string>>
   trace: readonly TraceEntry[]
   pending: boolean
   /** Author-safe failure text (backend error frame or a local transport note). */
