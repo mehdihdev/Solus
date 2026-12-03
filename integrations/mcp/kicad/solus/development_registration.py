@@ -82,6 +82,12 @@ DESCRIPTIONS = {
     "copy and only models from KiCad's own 3D library are drawn; the design is never written. "
     "Publishes the image (at most 2 MiB) as this call's artifact. Without a native kicad-cli, "
     "or without a board, the result carries degraded: true and a reason, with no artifact.",
+    "export_board_glb": "Export the KiCad project's saved board as a binary glTF (GLB) 3D model "
+    "for an orbit viewer. project_path is the project's .kicad_pro. Zones are refilled on a "
+    "private copy and only models from KiCad's own 3D library are included; the design is never "
+    "written. Publishes the model (at most 8 MiB) as this call's artifact. Without a native "
+    "kicad-cli, or without a board, the result carries degraded: true and a reason, with no "
+    "artifact.",
     "check_board_drc": "Run KiCad's design rules check on a saved board (zones refilled on a "
     "private copy; schematic parity when the project has a schematic). Returns error, warning, "
     "unconnected and parity counts, a bounded violation list and the board's current "
@@ -134,6 +140,7 @@ def _guard(
 def register_development_tools(mcp: SupportsToolDecorator) -> None:
     from solus.development.board_drc import check_board_drc
     from solus.development.board_geometry import get_board_geometry
+    from solus.development.board_glb import export_board_glb_impl
     from solus.development.board_outline import set_board_outline
     from solus.development.board_place import place_footprints
     from solus.development.board_render import render_board_impl
@@ -154,6 +161,11 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
 
     # The render takes the project's absolute .kicad_pro path as given (confined by the registrar).
     mcp.tool(description=DESCRIPTIONS["render_board"])(_guard(render_board, path_keys=()))
+
+    def export_board_glb(project_path: str) -> dict[str, Any]:
+        return export_board_glb_impl(project_path)
+
+    mcp.tool(description=DESCRIPTIONS["export_board_glb"])(_guard(export_board_glb, path_keys=()))
 
     for function in (
         get_symbol_definition,

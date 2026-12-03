@@ -870,3 +870,49 @@ handshake run; ratify the allowlist additions; re-sign PROVENANCE.md.
 ### Sign-off
 
 None — PENDING re-review by both developers (record the result in PROVENANCE.md).
+
+## 2026-12-02 — export_board_glb (SOLUSDEV-330) — PENDING re-review
+
+> **STATUS: PENDING human re-review by BOTH developers.** A new Solus-authored read tool, a new
+> kicad-cli operation and an allowlist widening are re-review triggers. Nothing here is signed —
+> signing is a human-only act. Drafted by the agent at the humans' request (2026-12-02).
+
+### What changed and why
+
+SOL's chat opens an orbit viewer (three.js) of the routed board. `export_board_glb` hands the
+companion's board to the cloud as binary glTF, uploaded as this call's one artifact exactly as
+`render_board` uploads its PNG. All code is Solus-authored (`solus/development/board_glb.py`);
+`upstream/` is untouched. Read-only: the design is never written.
+
+- **Argument:** `project_path` only (the project's `.kicad_pro`), validated as `render_board`'s;
+  registered strict behind `_guard`; errors carry fixed refusal text, never design text.
+- **Snapshot:** the saved board is read no-follow into a private copy outside the workspace
+  (`_board_snapshot`); a symlinked board is refused.
+- **Model strip:** `strip_foreign_models` runs on the copy; only `${KICADn_3DMODEL_DIR}` models
+  survive, the result is re-scanned and refused if a foreign model remains.
+- **argv (fixed, no shell, pinned binary):** `pcb drc --format json --refill-zones --save-board`
+  (copy only, 60 s) then `pcb export glb --subst-models --include-tracks --include-pads
+  --include-zones --include-silkscreen --include-soldermask -o <copy dir>/board.glb <copy>` (60 s).
+- **Size and header checks:** the output is read through a no-follow directory descriptor, capped
+  at 8 MiB (the cloud's artifact upload bound), and must carry `glTF`, version 2 and a length
+  field equal to the file size; anything
+  else is `degraded: true` with a fixed reason and nothing is published.
+- **Allowlist:** `export_board_glb` added, `requires_confirmation: false`, new `returns_model: true`
+  flag (approved in chat 2026-12-02). The cloud `AllowedTool` model gained `returns_model`, and
+  the cloud re-checks the GLB header and the 8 MiB bound itself (`bridge.service.consume_tool_model`)
+  before anything reads the bytes; such a tool is never offered to the model.
+
+### Re-review triggers — HIT
+
+- Allowlist widened by one entry (new flag); new kicad-cli operation `pcb export glb`.
+
+### Evidence
+
+`tests/test_board_glb.py` (argv, header/size rejection with no artifact, foreign-model strip,
+design byte-identical, symlink refusal, degraded postures), roster and registration pins, and an
+opt-in real kicad-cli check in `test_board_real_kicad.py`. **PENDING(human):** ratify the
+allowlist entry; re-sign PROVENANCE.md.
+
+### Sign-off
+
+None — PENDING re-review by both developers (record the result in PROVENANCE.md).

@@ -99,6 +99,10 @@ tools:
     requires_confirmation: false
     returns_image: true
     reason: non-destructive isometric 3D PNG of the saved board through the pinned kicad-cli with a fixed argv, rendered from a no-follow private snapshot (zones refilled on the copy) and published as this call's one artifact (at most 2 MiB; the design is never written) for SOL's picture of the board; widens this allowlist, so it needs a human's ratification (integrations/mcp/CLAUDE.md rule 2); approved in chat 2026-11-30 (SOLUSDEV-330)
+  - name: export_board_glb
+    requires_confirmation: false
+    returns_model: true
+    reason: non-destructive binary glTF (GLB) 3D export of the saved board through the pinned kicad-cli with a fixed argv, exported from a no-follow private snapshot (zones refilled and non-library 3D models stripped on the copy), header-checked and published as this call's one artifact (at most 8 MiB; the design is never written) for SOL's orbit viewer of the board; widens this allowlist, so it needs a human's ratification (integrations/mcp/CLAUDE.md rule 2); approved in chat 2026-12-02 (SOLUSDEV-330)
   # approved in chat 2026-12-01 (SOLUSDEV-330)
   - name: get_board_geometry
     requires_confirmation: false

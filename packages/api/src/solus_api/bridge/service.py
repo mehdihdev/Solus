@@ -11,6 +11,7 @@ import base64
 import binascii
 import io
 import logging
+import struct
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -63,6 +64,12 @@ ARTIFACT_FETCH_TIMEOUT_SECONDS = 300.0
 MAX_TOOL_IMAGE_BYTES: Final = 2 * 1024 * 1024
 MAX_IMAGE_SIDE: Final = 4096
 PDF_MEDIA_TYPE: Final = "application/pdf"
+#: SOLUSDEV-330: the most a `returns_model` export (the board as GLB) may be: the artifact store's
+#: default upload bound, so a model the upload could refuse is never asked for.
+MAX_TOOL_MODEL_BYTES: Final = 8 * 1024 * 1024
+#: What a companion may call a GLB: its registered type, or the fallback when its platform has none.
+GLB_MEDIA_TYPES: Final = frozenset({"model/gltf-binary", "application/octet-stream"})
+_GLB_HEADER: Final = struct.Struct("<4sII")
 _PDF_MAGIC: Final = b"%PDF-"
 #: The decoder's name for each type the gate admits: an image is opened only as what its bytes are.
 PIL_FORMATS: Final = MappingProxyType({"image/png": "PNG", "image/jpeg": "JPEG"})
@@ -179,6 +186,65 @@ async def consume_tool_image(
         logger.warning("bridge tool %s artifact missing, expired or not this call's", name)
         return None
     return _checked_tool_image(name, data, claimed)
+
+
+async def consume_tool_model(
+    session: AsyncSession,
+    store: "ArtifactStore",
+    *,
+    spec: BridgeToolSpec,
+    result: ToolResult,
+    project_id: uuid.UUID,
+    team_id: uuid.UUID,
+    user_id: uuid.UUID,
+    ttl_seconds: int,
+) -> bytes | None:
+    """SOLUSDEV-330: the one artifact a `returns_model` tool uploaded for this call, read once
+    (`consume_tool_artifact`'s anti-forgery conditions) and checked, or None. The bytes must be at
+    most `MAX_TOOL_MODEL_BYTES` and a GLB by their own header (`is_glb`), whatever type the
+    companion claimed within `GLB_MEDIA_TYPES`. Only types and sizes are logged, never bytes."""
+    name = spec.descriptor.name
+    value = result.value if result.ok else None
+    if not spec.returns_model or value is None:
+        return None
+    try:
+        ref = ArtifactRef.model_validate(value.get("artifact_ref"))
+    except ValidationError:
+        logger.warning("bridge tool %s returned no usable artifact_ref", name)
+        return None
+    if ref.size_bytes is not None and ref.size_bytes > MAX_TOOL_MODEL_BYTES:
+        logger.warning("bridge tool %s model dropped: it claims %d bytes", name, ref.size_bytes)
+        return None
+    try:
+        data, claimed = await consume_tool_artifact(
+            session,
+            store,
+            project_id=project_id,
+            team_id=team_id,
+            artifact_id=ref.artifact_id,
+            requester_id=user_id,
+            source_tool=name,
+            tool_call_id=result.call_id,
+            ttl_seconds=ttl_seconds,
+        )
+    except APIError:
+        logger.warning("bridge tool %s artifact missing, expired or not this call's", name)
+        return None
+    plausible = len(data) <= MAX_TOOL_MODEL_BYTES and claimed.lower() in GLB_MEDIA_TYPES
+    if not plausible or not is_glb(data):
+        logger.warning(
+            "bridge tool %s model refused: claimed %.64s, %d bytes", name, claimed, len(data)
+        )
+        return None
+    return data
+
+
+def is_glb(data: bytes) -> bool:
+    """A binary glTF by its header: magic `glTF`, version 2, a stated length equal to the bytes."""
+    if len(data) < _GLB_HEADER.size:
+        return False
+    magic, version, length = _GLB_HEADER.unpack_from(data)
+    return bool(magic == b"glTF" and version == 2 and length == len(data))
 
 
 def _checked_tool_image(tool: str, data: bytes, claimed: str) -> ToolImage | None:

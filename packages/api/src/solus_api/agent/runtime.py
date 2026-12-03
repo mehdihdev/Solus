@@ -746,8 +746,11 @@ def _internal_only(spec: "BridgeToolSpec") -> bool:
     # that wrapper's internal dispatch, never as a model-visible fallback.
     # The separate general machine.read_file remains confirmation-gated.
     # SOLUSDEV-321 P5 (D2, R125): a `returns_image` export is reached only through
-    # `render_view`, which consumes and checks its one artifact; never the model.
-    return spec.descriptor.name == "machine.read_code_file" or spec.returns_image
+    # `render_view`, which consumes and checks its one artifact; never the model. SOLUSDEV-330:
+    # a `returns_model` export likewise, through the board model route.
+    return (
+        spec.descriptor.name == "machine.read_code_file" or spec.returns_image or spec.returns_model
+    )
 
 
 def _register_bridge_tools(

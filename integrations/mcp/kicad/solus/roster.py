@@ -34,7 +34,8 @@ EXPOSED_UPSTREAM_TOOLS: frozenset[str] = frozenset(
 # solus/pdf_export.py) widen an existing allowlist: drafted in-branch and flagged for the
 # humans to ratify (integrations/mcp/CLAUDE.md rule 2). The PCB layout tools (SOLUSDEV-330: the
 # five board writes in WRITE_ROSTER plus `check_board_drc` and `render_board`) were approved in
-# chat 2026-11-30; `get_board_geometry` was approved in chat 2026-12-01 (SOLUSDEV-330).
+# chat 2026-11-30; `get_board_geometry` was approved in chat 2026-12-01 and
+# `export_board_glb` in chat 2026-12-02 (SOLUSDEV-330).
 SOLUS_AUTHORED_TOOLS: frozenset[str] = frozenset(
     {
         "export_netlist",
@@ -46,6 +47,7 @@ SOLUS_AUTHORED_TOOLS: frozenset[str] = frozenset(
         "export_board_pdf",
         "check_board_drc",
         "render_board",
+        "export_board_glb",
         "get_board_geometry",
     }
 )

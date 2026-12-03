@@ -14,6 +14,7 @@ from board_support import EMPTY_BOARD  # isort: skip
 from test_overlay_support import FORK  # noqa: F401  # isort: skip
 from solus.cli_detect import detect_kicad_cli
 from solus.development.board_drc import check_board_drc
+from solus.development.board_glb import export_board_glb_impl
 from solus.development.board_model import footprints
 from solus.development.board_outline import set_board_outline
 from solus.development.board_place import place_footprints
@@ -109,3 +110,7 @@ def test_a_small_board_is_laid_out_checked_and_rendered(workspace: Path) -> None
     assert image["degraded"] is False and image["bytes"] > 10_000
     published = ws / image["artifact_path"]
     assert published.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    model = export_board_glb_impl(str(ws / "solus_sample.kicad_pro"))
+    assert model["degraded"] is False and model["bytes"] > 1_000, model["reason"]
+    assert (ws / model["artifact_path"]).read_bytes().startswith(b"glTF")

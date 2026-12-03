@@ -50,6 +50,7 @@ def test_allowlist_is_the_complete_draft_in_one_file() -> None:
         "add_zone",
         "check_board_drc",
         "render_board",
+        "export_board_glb",
         "get_board_geometry",
     } <= names
 
@@ -68,6 +69,20 @@ def test_only_the_pdf_exports_and_the_3d_render_return_an_image() -> None:
         assert reason is not None and "ratification" in reason
     specs = validate_inventory(_hello(sorted(by_name)), load_allowlist(MCP_ROOT))
     assert {spec.remote_name for spec in specs if spec.returns_image} == flagged
+
+
+def test_only_the_board_glb_export_returns_a_model() -> None:
+    """SOLUSDEV-330: `returns_model` marks the one export whose artifact is a GLB the orbit
+    viewer loads; it is an unconfirmed, ratified-reason read like `render_board`."""
+    entries = {
+        entry["name"]: entry for entry in yaml.safe_load(ALLOWLIST_YAML.read_text())["tools"]
+    }
+    assert {name for name, entry in entries.items() if entry.get("returns_model")} == {
+        "export_board_glb"
+    }
+    entry = entries["export_board_glb"]
+    assert entry["requires_confirmation"] is False and "returns_image" not in entry
+    assert entry["reason"].endswith("approved in chat 2026-12-02 (SOLUSDEV-330)")
 
 
 def test_read_roster_entries_are_unconfirmed_reads_with_reasons() -> None:

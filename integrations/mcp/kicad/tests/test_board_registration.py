@@ -23,7 +23,7 @@ BOARD_WRITES = {
     "add_tracks",
     "add_zone",
 }
-BOARD_READS = {"check_board_drc", "render_board", "get_board_geometry"}
+BOARD_READS = {"check_board_drc", "render_board", "export_board_glb", "get_board_geometry"}
 BOARD = "adapter.kicad_pcb"
 
 
@@ -155,9 +155,10 @@ def test_registered_geometry_read_returns_the_fingerprint_without_writing(worksp
         server.tools["get_board_geometry"](board_path="../x.kicad_pcb")
 
 
+@pytest.mark.parametrize("tool", ["render_board", "export_board_glb"])
 @pytest.mark.parametrize("extra", [{"unexpected": True}, {"project_path": 5}])
 async def test_render_board_is_strict_like_the_other_owned_tools(
-    workspace: Path, extra: dict[str, Any]
+    workspace: Path, extra: dict[str, Any], tool: str
 ) -> None:
     from mcp.server.fastmcp import FastMCP
 
@@ -165,7 +166,7 @@ async def test_render_board_is_strict_like_the_other_owned_tools(
     register_allowlisted_tools(server)
     arguments: dict[str, Any] = {"project_path": str(workspace / "x.kicad_pro"), **extra}
     with pytest.raises(ToolError):
-        await server.call_tool("render_board", arguments)
+        await server.call_tool(tool, arguments)
 
 
 def test_render_board_errors_never_carry_design_paths(workspace: Path) -> None:

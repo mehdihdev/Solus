@@ -877,6 +877,24 @@ async def test_a_tool_that_returns_an_image_is_never_model_visible(engine: Async
     assert "code.list_files" in names and "code.export_sheet" not in names
 
 
+async def test_a_tool_that_returns_a_model_is_never_model_visible(engine: AsyncEngine) -> None:
+    """SOLUSDEV-330: a `returns_model` export (the board as GLB) is reached only through the board
+    model route, which consumes and checks its one artifact. The model never calls it."""
+    from dataclasses import replace
+
+    flagged = replace(_machine_spec("export_model"), returns_model=True)
+    bridge, scope = _bridge_with(flagged, _machine_spec("list_files"))
+    registry = build_sol_registry(
+        async_sessionmaker(engine, expire_on_commit=False),
+        scope[2],
+        bridge=bridge,
+        user_id=scope[0],
+        team_id=scope[1],
+    )
+    names = _names(registry)
+    assert "code.list_files" in names and "code.export_model" not in names
+
+
 async def test_link_environment_appears_only_with_the_machine_read_on_the_bridge(
     app: FastAPI, engine: AsyncEngine
 ) -> None:
