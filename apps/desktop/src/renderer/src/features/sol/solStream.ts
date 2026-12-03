@@ -462,7 +462,7 @@ export const MAX_CITATION_LABEL = 80
 
 /** SOLUSDEV-330: the frame's `citation_labels`, kept only for tokens in its `citations` and only
  *  as bounded plain strings; anything else is dropped, never trusted. */
-function labelsFor(citations: readonly string[], raw: unknown): Record<string, string> {
+export function labelsFor(citations: readonly string[], raw: unknown): Record<string, string> {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
   const kept: Record<string, string> = {}
   for (const [token, label] of Object.entries(raw as Record<string, unknown>)) {
