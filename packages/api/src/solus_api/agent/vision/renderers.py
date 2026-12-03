@@ -36,10 +36,12 @@ from solus_api.agent.vision import body_key
 from solus_api.agent.vision.render_annotate import MAX_LABELS, Box
 from solus_api.bridge.service import (
     MAX_TOOL_IMAGE_BYTES,
+    MAX_TOOL_MODEL_BYTES,
     PDF_MEDIA_TYPE,
     ImageRefusedError,
     checked_image,
     consume_tool_image,
+    consume_tool_model,
     dispatch,
 )
 from solus_api.connectors.contracts import Capability, ConnectorError
@@ -122,6 +124,8 @@ class RenderPlan:
     scene_artifact: uuid.UUID | None = None
     bindings: Mapping[str, str] = field(default_factory=dict)
     source_id: uuid.UUID | None = None
+    #: SOLUSDEV-330: the companion export of this source's 3D model, when its connector names one.
+    model_tool: str | None = None
 
     @property
     def sheets(self) -> bool:
@@ -222,13 +226,16 @@ class Renderers:
         ):
             return None
         provider = source.type.value
-        tools = getattr(self.connectors.create(provider), "render_tools", None)
+        connector = self.connectors.create(provider)
+        tools = getattr(connector, "render_tools", None)
+        model_tool = getattr(connector, "model_tool", None)
         return RenderPlan(
             renderer=provider,
             revision=f"{provider}:{digest(source.cursor)}",
             labelled=(subject,),
             tools=dict(tools) if isinstance(tools, Mapping) else {},
             source_id=source.id,
+            model_tool=model_tool if isinstance(model_tool, str) else None,
         )
 
     async def _drawing_source(self, session: AsyncSession, subject: EntityRead) -> Source | None:
@@ -362,6 +369,42 @@ class Renderers:
             raise RenderRefusedError("the companion's export was not a usable picture")
         png = await _first_page(image.data) if image.media_type == PDF_MEDIA_TYPE else image.data
         return Render(_gated(png), {})
+
+    async def board_model(self, plan: RenderPlan) -> bytes:
+        """SOLUSDEV-330: the subject's source as binary glTF, exported by this person's own
+        companion and read once through `consume_tool_model`, or `RenderRefusedError`."""
+        if plan.model_tool is None:
+            raise RenderRefusedError("this source has no 3D model")
+        cap = self.artifact_max_bytes
+        if cap is not None and cap < MAX_TOOL_MODEL_BYTES:
+            raise RenderRefusedError(
+                f"the artifact store accepts {cap} bytes, less than a model may need"
+            )
+        live = self.bridge.get(self.user_id, self.team_id, self.project_id) if self.bridge else None
+        if live is None:
+            raise RenderRefusedError("no companion is connected to export the board")
+        spec = next((s for s in live.inventory if s.descriptor.name == plan.model_tool), None)
+        if spec is None or not spec.returns_model:
+            raise RenderRefusedError(f"the connected companion does not offer {plan.model_tool}")
+        source, _ = await self._loaded_source(plan.source_id)
+        path = source.config.get("project_path") if isinstance(source.config, dict) else None
+        if not isinstance(path, str) or not path:
+            raise RenderRefusedError("this source names no project path to export")
+        result = await self._export(live, plan.model_tool, path)
+        async with self.sessions() as db:
+            model = await consume_tool_model(
+                db,
+                self.artifact_store,
+                spec=spec,
+                result=result,
+                project_id=self.project_id,
+                team_id=self.team_id,
+                user_id=self.user_id,
+                ttl_seconds=self.artifact_ttl_seconds,
+            )
+        if model is None:
+            raise RenderRefusedError("the companion's export was not a usable 3D model")
+        return model
 
     async def _export(self, live: BridgeSession, tool: str, path: str) -> ToolResult:
         try:

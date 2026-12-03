@@ -156,6 +156,7 @@ RENDER_VIEW_DESCRIPTOR: Final = ToolDescriptor(
             "findings": {"type": "array", "items": {"type": "string"}},
             "reason": {"type": "string"},
             "artifact_id": {"type": "string", "format": "uuid"},
+            "model_entity_id": {"type": "string", "format": "uuid"},
         },
         "required": ["rendered"],
     },
@@ -238,6 +239,7 @@ class _RenderViewTool:
             result = _looked_result(looked, plan, view, cached=False, findings=findings)
         if args.get("show") is True:
             result.update(await self._shown(looked.png, subject, view, plan.renderer))
+            result.update(model_reference(plan, view, subject.id))
         return result
 
     async def _subject_and_plan(self, raw: object) -> tuple[EntityRead, RenderPlan | None]:
@@ -308,6 +310,14 @@ class _RenderViewTool:
             "title": f"{subject.name} ({view.view_id})"[:TITLE_CHARS],
             "summary": f"A labelled {view.view_id} render by the {renderer} renderer.",
         }
+
+
+def model_reference(plan: RenderPlan, view: ViewSpec, subject: uuid.UUID) -> dict[str, str]:
+    """SOLUSDEV-330: a 3D board look whose source names a model export carries the subject's id,
+    so the chat card can open the orbit viewer (`routers/board_models.py`); any other look none."""
+    if view.kind != "board3d" or plan.model_tool is None:
+        return {}
+    return {"model_entity_id": str(subject)}
 
 
 def register_render_view_tool(

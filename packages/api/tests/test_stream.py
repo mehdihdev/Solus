@@ -108,6 +108,18 @@ def test_artifact_event_carries_the_reference_never_bytes() -> None:
     assert event.data == ref
 
 
+def test_a_render_artifact_forwards_only_a_well_formed_model_entity_id() -> None:
+    """SOLUSDEV-330: a 3D board look names the entity whose model the viewer may ask for."""
+    entity = "01a239b0-4f81-7edd-8e92-a450a419c916"
+    value = {"artifact_id": "a", "uri": "/u", "media_type": "image/png", "model_entity_id": entity}
+    event = AgentEvent.artifact_from_result("render_view", ToolResult.success("c1", value))
+    assert event is not None and event.data["model_entity_id"] == entity
+    for bad in ("not-a-uuid", 7, None):
+        odd = {**value, "model_entity_id": bad}
+        event = AgentEvent.artifact_from_result("render_view", ToolResult.success("c1", odd))
+        assert event is not None and "model_entity_id" not in event.data
+
+
 def test_artifact_from_result_keys_on_the_allowlisted_tool_and_the_shape() -> None:
     value = {
         "artifact_id": "019f9a00-0000-7000-8000-000000000001",

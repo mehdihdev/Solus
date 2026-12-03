@@ -11,6 +11,7 @@ ingested-content strings ride as DATA in `data`, never as control instructions.
 
 import enum
 import json
+import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal, Self
 
@@ -92,6 +93,16 @@ AnswerSource = Literal["graph"]
 #: `render_view` carries one only when the person asked to see the render (SOLUSDEV-321 P5).
 ARTIFACT_TOOLS: frozenset[str] = frozenset({"make_diagram", "render_view"})
 _ARTIFACT_KEYS = ("artifact_id", "uri", "media_type")
+
+
+def _is_uuid(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 class AgentEvent(BaseModel):
@@ -219,12 +230,15 @@ class AgentEvent(BaseModel):
             return None
         if not all(isinstance(value.get(k), str) for k in _ARTIFACT_KEYS):
             return None
+        model = value.get("model_entity_id")
         return cls.artifact(
             {
                 **{k: value[k] for k in _ARTIFACT_KEYS},
                 "title": str(value.get("title") or ""),
                 "source_tool": tool,
                 "summary": str(value.get("summary") or ""),
+                # SOLUSDEV-330: the entity whose 3D model the chat's viewer may ask for.
+                **({"model_entity_id": model} if _is_uuid(model) else {}),
             }
         )
 

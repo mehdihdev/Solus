@@ -261,6 +261,7 @@ async def test_show_puts_the_picture_in_the_chat_as_an_artifact_reference(
     assert value["media_type"] == "image/png" and value["uri"].endswith("/content")
     assert value["title"] and value["summary"]
     assert not any(isinstance(item, bytes) for item in value.values())  # a reference, no pixels
+    assert "model_entity_id" not in value  # a scene look offers no board model
     async with scope.maker() as db:
         artifact = await db.get(Artifact, uuid.UUID(value["artifact_id"]))
     assert artifact is not None and artifact.project_id == scope.project_id
@@ -484,3 +485,21 @@ def test_choose_view_reads_the_view_from_the_question(
     question: str, sheets: bool, view: ViewSpec
 ) -> None:
     assert choose_view(question, sheets=sheets) == view
+
+
+def test_only_a_3d_board_look_whose_source_exports_a_model_names_it() -> None:
+    """SOLUSDEV-330: the chat card opens the orbit viewer only for a board3d look whose source
+    names a model export; the id is the subject's, never anything the model wrote."""
+    from solus_api.agent.vision.render_view import model_reference
+    from solus_api.agent.vision.renderers import RenderPlan
+
+    subject = uuid.uuid4()
+    plan = RenderPlan(renderer="kicad", revision="r", labelled=(), model_tool="kicad.export")
+    assert model_reference(plan, ViewSpec("board3d"), subject) == {"model_entity_id": str(subject)}
+    assert model_reference(plan, ViewSpec("board"), subject) == {}
+    assert (
+        model_reference(
+            RenderPlan(renderer="kicad", revision="r", labelled=()), ViewSpec("board3d"), subject
+        )
+        == {}
+    )
