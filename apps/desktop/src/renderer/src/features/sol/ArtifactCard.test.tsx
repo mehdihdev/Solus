@@ -1,6 +1,7 @@
 // SOLUSDEV-252 S5: a tool's artifact in the transcript — bytes fetched WITH the
-// bearer and shown from an object URL (an <img>, so nothing inside an SVG can
+// bearer and shown from a data: URL (an <img>, so nothing inside an SVG can
 // run; the markup never touches the DOM), then "File this to…?" into .solus.
+// SOLUSDEV-330: data:, not blob: — the renderer CSP's img-src allows data: only.
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as solApi from './solApi'
@@ -20,13 +21,6 @@ const SVG: ChatArtifact = {
   filedTo: null
 }
 
-// jsdom has neither; stubbed for the file (React's unmount cleanup runs after
-// afterEach, so they must outlive each test).
-const createObjectURL = vi.fn(() => 'blob:sol/a1')
-const revokeObjectURL = vi.fn()
-URL.createObjectURL = createObjectURL
-URL.revokeObjectURL = revokeObjectURL
-
 beforeEach(() => {
   vi.clearAllMocks()
   fetchArtifactBlob.mockResolvedValue(
@@ -36,16 +30,27 @@ beforeEach(() => {
   )
 })
 describe('ArtifactCard', () => {
-  it('fetches an image through the API client and shows it from an object URL', async () => {
-    const { unmount } = render(<ArtifactCard projectId="p1" artifact={SVG} onFile={vi.fn()} />)
+  it('fetches an image through the API client and shows it from a data: URL the CSP allows', async () => {
+    render(<ArtifactCard projectId="p1" artifact={SVG} onFile={vi.fn()} />)
     const img = await screen.findByRole('img', { name: 'Power tree' })
-    expect(img).toHaveAttribute('src', 'blob:sol/a1')
+    expect(img.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/)
     expect(fetchArtifactBlob).toHaveBeenCalledWith('p1', 'a1')
-    // The SVG text is a Blob, never markup in the document.
+    // The SVG text is image bytes, never markup in the document.
     expect(document.querySelector('svg')).toBeNull()
     expect(document.querySelector('script')).toBeNull()
-    unmount()
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:sol/a1')
+  })
+
+  it('labels untyped bytes with the artifact media type so the image still decodes', async () => {
+    fetchArtifactBlob.mockResolvedValue(new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])]))
+    render(
+      <ArtifactCard
+        projectId="p1"
+        artifact={{ ...SVG, mediaType: 'image/png', title: 'Board' }}
+        onFile={vi.fn()}
+      />
+    )
+    const img = await screen.findByRole('img', { name: 'Board' })
+    expect(img.getAttribute('src')).toBe('data:image/png;base64,iVBORw==')
   })
 
   it('renders other media as a file chip without fetching the bytes', () => {

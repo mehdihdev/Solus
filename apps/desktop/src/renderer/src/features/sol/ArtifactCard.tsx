@@ -1,8 +1,9 @@
 // SOLUSDEV-252 S5: a tool's artifact in the assistant row, after the trace.
 //
 // Bytes need the bearer (artifacts.md §4), so an `<img src={uri}>` would 401 —
-// the card fetches through solApi, wraps the Blob in an object URL and shows it
-// as an <img>. An <img> cannot run scripts inside an SVG, and the SVG text is
+// the card fetches through solApi, reads the Blob into a data: URL and shows it
+// as an <img> (SOLUSDEV-330: not an object URL — the renderer CSP's img-src
+// allows data: and never blob:). An <img> cannot run scripts inside an SVG, and the SVG text is
 // never injected into the DOM (CLAUDE.md §7: model/tool output is untrusted).
 // Titles and summaries render as React text nodes only.
 //
@@ -26,27 +27,35 @@ const LABELS = SOLUS_SECTIONS.map((s) => SECTION_LABELS[s])
 const sectionOf = (label: string): SolusSection =>
   SOLUS_SECTIONS[LABELS.indexOf(label)] ?? 'documentation'
 
-/** The object URL for an image artifact: null while loading, the URL, or false
- *  when the bytes could not be fetched. Revoked on unmount. */
+/** The bytes as a data: URL typed by the artifact's own media type (a response
+ *  without a usable Content-Type would otherwise not decode as an image). */
+function dataUrlOf(blob: Blob, mediaType: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () =>
+      typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('unread'))
+    reader.onerror = () => reject(reader.error ?? new Error('unread'))
+    reader.readAsDataURL(new Blob([blob], { type: mediaType }))
+  })
+}
+
+/** The data: URL for an image artifact: null while loading, the URL, or false
+ *  when the bytes could not be fetched. */
 function useArtifactUrl(projectId: string, artifact: ChatArtifact): string | null | false {
   const [url, setUrl] = useState<string | null | false>(null)
-  const isImage = artifact.mediaType.startsWith('image/')
+  const { mediaType } = artifact
+  const isImage = mediaType.startsWith('image/')
   useEffect(() => {
     if (!isImage) return
-    let objectUrl: string | null = null
     let live = true
     fetchArtifactBlob(projectId, artifact.artifactId)
-      .then((blob) => {
-        if (!live) return
-        objectUrl = URL.createObjectURL(blob)
-        setUrl(objectUrl)
-      })
+      .then((blob) => dataUrlOf(blob, mediaType))
+      .then((dataUrl) => live && setUrl(dataUrl))
       .catch(() => live && setUrl(false))
     return () => {
       live = false
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [projectId, artifact.artifactId, isImage])
+  }, [projectId, artifact.artifactId, isImage, mediaType])
   return isImage ? url : false
 }
 
