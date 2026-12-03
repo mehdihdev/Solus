@@ -85,6 +85,9 @@ function ArtifactBody({
   return <img className="sol-artifact-img" src={url} alt={artifact.title} />
 }
 
+/** Arrow keys and the step each moves the menu focus. */
+const MENU_STEPS: Readonly<Record<string, number>> = { ArrowDown: 1, ArrowUp: -1 }
+
 /** The section menu under File: focus starts on the first item, arrows move
  *  (wrapping), Escape or a click outside closes it and hands focus back. */
 function FileMenu({
@@ -105,16 +108,18 @@ function FileMenu({
     return () => document.removeEventListener('mousedown', outside)
   }, [onClose])
   const move = (event: React.KeyboardEvent<HTMLButtonElement>, index: number): void => {
-    const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
     if (event.key === 'Escape') {
       event.preventDefault()
       onClose(true)
-    } else if (step !== 0) {
-      event.preventDefault()
-      const items = menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
-      const count = items?.length ?? 0
-      if (count) items?.[(index + step + count) % count]?.focus()
+      return
     }
+    const step = MENU_STEPS[event.key]
+    if (step === undefined) return
+    event.preventDefault()
+    const items = [
+      ...(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
+    ]
+    items[(index + step + items.length) % items.length]?.focus()
   }
   return (
     <div ref={menu} role="menu" aria-label="File to" className="sol-file-menu popover-in">
