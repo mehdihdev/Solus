@@ -37,6 +37,16 @@
         "dev:api"
       ],
       "port": 8000
+    },
+    {
+      "name": "dev-all-cdp",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "REMOTE_DEBUGGING_PORT=9333",
+        "pnpm",
+        "dev:all"
+      ],
+      "port": 8000
     }
   ]
 }
