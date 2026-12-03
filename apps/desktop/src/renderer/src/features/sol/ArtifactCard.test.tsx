@@ -2,6 +2,7 @@
 // bearer and shown from a data: URL (an <img>, so nothing inside an SVG can
 // run; the markup never touches the DOM), then "File this to…?" into .solus.
 // SOLUSDEV-330: data:, not blob: — the renderer CSP's img-src allows data: only.
+// Filing is File → a small menu of the writable sections (no prompt line or strip).
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as solApi from './solApi'
@@ -74,30 +75,70 @@ describe('ArtifactCard', () => {
     expect(screen.queryByRole('img')).toBeNull()
   })
 
-  it('files to the chosen section and shows the filed label; the row cannot file twice', async () => {
-    const onFile = vi.fn(async () => {})
+  it('offers File and Keep in chat only — no prompt line and no section strip', () => {
+    render(<ArtifactCard projectId="p1" artifact={SVG} onFile={vi.fn()} />)
+    expect(screen.queryByText(/file this to/i)).toBeNull()
+    expect(screen.queryByRole('radiogroup')).toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.getByRole('button', { name: 'File' })).toHaveAttribute('aria-haspopup', 'menu')
+    expect(screen.getByRole('button', { name: 'Keep in chat' })).toBeInTheDocument()
+  })
+
+  it('File opens a menu of the writable sections, each saying what it holds', () => {
+    render(<ArtifactCard projectId="p1" artifact={SVG} onFile={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'File' }))
+    const items = screen.getAllByRole('menuitem')
+    expect(items.map((i) => i.querySelector('.sol-file-name')?.textContent)).toEqual([
+      'Goals',
+      'Constraints',
+      'Documentation',
+      'Error logging',
+      'Environment'
+    ])
+    // Members and History are views SOL fills itself; nothing can be filed there.
+    expect(screen.queryByRole('menuitem', { name: /members|history/i })).toBeNull()
+    expect(items[1]).toHaveTextContent(/rules, compliance, style and budgets/i)
+    expect(screen.getByRole('button', { name: 'File' })).toHaveAttribute('aria-expanded', 'true')
+    expect(items[0]).toHaveFocus()
+  })
+
+  it('picking a section files there at once and closes the menu', async () => {
+    const onFile = vi.fn(async () => undefined)
     const { rerender } = render(<ArtifactCard projectId="p1" artifact={SVG} onFile={onFile} />)
-    // Documentation is the default; the segmented control lists the seven sections.
-    expect(screen.getAllByRole('radio')).toHaveLength(7)
-    expect(screen.getByRole('radio', { name: 'Documentation' })).toHaveAttribute(
-      'aria-checked',
-      'true'
-    )
     fireEvent.click(screen.getByRole('button', { name: 'File' }))
-    await waitFor(() => expect(onFile).toHaveBeenCalledWith('documentation'))
-    fireEvent.click(screen.getByRole('radio', { name: 'Environment' }))
-    fireEvent.click(screen.getByRole('button', { name: 'File' }))
-    await waitFor(() => expect(onFile).toHaveBeenLastCalledWith('environment'))
+    fireEvent.click(screen.getByRole('menuitem', { name: /environment/i }))
+    await waitFor(() => expect(onFile).toHaveBeenCalledWith('environment'))
+    expect(screen.queryByRole('menu')).toBeNull()
     // The host marks the store item filed; the card renders that, not local state.
     rerender(
-      <ArtifactCard
-        projectId="p1"
-        artifact={{ ...SVG, filedTo: 'documentation' }}
-        onFile={onFile}
-      />
+      <ArtifactCard projectId="p1" artifact={{ ...SVG, filedTo: 'environment' }} onFile={onFile} />
     )
-    expect(screen.getByText('Filed to Documentation')).toBeInTheDocument()
+    expect(screen.getByText('Filed to Environment')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'File' })).toBeNull()
+  })
+
+  it('arrow keys move through the menu; Escape closes it and returns focus to File', () => {
+    render(<ArtifactCard projectId="p1" artifact={SVG} onFile={vi.fn()} />)
+    const file = screen.getByRole('button', { name: 'File' })
+    fireEvent.click(file)
+    const items = screen.getAllByRole('menuitem')
+    fireEvent.keyDown(items[0], { key: 'ArrowDown' })
+    expect(items[1]).toHaveFocus()
+    fireEvent.keyDown(items[1], { key: 'ArrowUp' })
+    fireEvent.keyDown(items[0], { key: 'ArrowUp' })
+    expect(items[4]).toHaveFocus() // wraps
+    fireEvent.keyDown(items[4], { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(file).toHaveFocus()
+  })
+
+  it('a click outside closes the menu without filing', () => {
+    const onFile = vi.fn()
+    render(<ArtifactCard projectId="p1" artifact={SVG} onFile={onFile} />)
+    fireEvent.click(screen.getByRole('button', { name: 'File' }))
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(onFile).not.toHaveBeenCalled()
   })
 
   it('shows the API error inline and keeps the row live when filing fails', async () => {
@@ -106,6 +147,7 @@ describe('ArtifactCard', () => {
     })
     render(<ArtifactCard projectId="p1" artifact={SVG} onFile={onFile} />)
     fireEvent.click(screen.getByRole('button', { name: 'File' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /documentation/i }))
     expect(await screen.findByText('That artifact has expired.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'File' })).toBeEnabled()
   })

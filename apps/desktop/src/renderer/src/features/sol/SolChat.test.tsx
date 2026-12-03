@@ -494,7 +494,7 @@ describe('SolChat artifacts and machine failures (SOLUSDEV-252 S5)', () => {
     sendMessage('draw the power tree')
     const card = await screen.findByLabelText('Artifact: Power tree')
     expect(within(card).getByRole('button', { name: 'File' })).toBeInTheDocument()
-    expect(within(card).getByRole('radio', { name: 'Documentation' })).toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: 'Keep in chat' })).toBeInTheDocument()
   })
 
   it('shows a failed machine.* step in the trace as the error, not as ok', async () => {

@@ -7,12 +7,13 @@
 // never injected into the DOM (CLAUDE.md §7: model/tool output is untrusted).
 // Titles and summaries render as React text nodes only.
 //
-// Filing ("File this to…?") is idempotent by construction: `filedTo` lives on
-// the store item, so a remount or a second click cannot create a second entry.
-import { useEffect, useState } from 'react'
-import { Segmented } from '../../components/ui/Segmented'
+// Filing is File → a small menu of the sections a person can write to, each
+// saying what it holds; picking one files at once. It is idempotent by
+// construction: `filedTo` lives on the store item, so a remount or a second
+// click cannot create a second entry.
+import { useEffect, useRef, useState } from 'react'
 import { SECTION_LABELS } from '../graph/useSolusConfig'
-import { SOLUS_SECTIONS, type SolusSection } from '../../lib/api/resources'
+import { SOLUS_WRITABLE_SECTIONS, type SolusSection } from '../../lib/api/resources'
 import { fetchArtifactBlob } from './solApi'
 import type { ChatArtifact } from './solChatStore'
 
@@ -23,9 +24,14 @@ export interface ArtifactCardProps {
   readonly onFile: (section: SolusSection) => Promise<void>
 }
 
-const LABELS = SOLUS_SECTIONS.map((s) => SECTION_LABELS[s])
-const sectionOf = (label: string): SolusSection =>
-  SOLUS_SECTIONS[LABELS.indexOf(label)] ?? 'documentation'
+/** What each writable section holds, in the words the menu shows under its name. */
+const SECTION_HINTS: Readonly<Partial<Record<SolusSection, string>>> = {
+  goals: 'What this project sets out to do',
+  constraints: 'Rules, compliance, style and budgets',
+  documentation: 'Datasheets, guides, references and decisions',
+  errors: 'Faults seen and how they were fixed',
+  environment: 'Hardware, software and machine setup'
+}
 
 /** The bytes as a data: URL typed by the artifact's own media type (a response
  *  without a usable Content-Type would otherwise not decode as an image). */
@@ -79,19 +85,75 @@ function ArtifactBody({
   return <img className="sol-artifact-img" src={url} alt={artifact.title} />
 }
 
+/** The section menu under File: focus starts on the first item, arrows move
+ *  (wrapping), Escape or a click outside closes it and hands focus back. */
+function FileMenu({
+  onPick,
+  onClose
+}: {
+  onPick: (section: SolusSection) => void
+  onClose: (refocus: boolean) => void
+}): React.JSX.Element {
+  const menu = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    menu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
+    const outside = (event: MouseEvent): void => {
+      const wrap = menu.current?.parentElement
+      if (wrap && !wrap.contains(event.target as Node)) onClose(false)
+    }
+    document.addEventListener('mousedown', outside)
+    return () => document.removeEventListener('mousedown', outside)
+  }, [onClose])
+  const move = (event: React.KeyboardEvent<HTMLButtonElement>, index: number): void => {
+    const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      onClose(true)
+    } else if (step !== 0) {
+      event.preventDefault()
+      const items = menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+      const count = items?.length ?? 0
+      if (count) items?.[(index + step + count) % count]?.focus()
+    }
+  }
+  return (
+    <div ref={menu} role="menu" aria-label="File to" className="sol-file-menu popover-in">
+      {SOLUS_WRITABLE_SECTIONS.map((section, index) => (
+        <button
+          key={section}
+          type="button"
+          role="menuitem"
+          className="sol-file-item"
+          onKeyDown={(event) => move(event, index)}
+          onClick={() => onPick(section)}
+        >
+          <span className="sol-file-name">{SECTION_LABELS[section]}</span>
+          <span className="sol-file-hint">{SECTION_HINTS[section]}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function FileRow({
   artifact,
   onFile
 }: Pick<ArtifactCardProps, 'artifact' | 'onFile'>): React.JSX.Element | null {
-  const [section, setSection] = useState<SolusSection>('documentation')
+  const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [kept, setKept] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const close = useRef((refocus: boolean): void => {
+    setOpen(false)
+    if (refocus) trigger.current?.focus()
+  }).current
   if (artifact.filedTo !== null) {
     return <div className="sol-artifact-note">Filed to {SECTION_LABELS[artifact.filedTo]}</div>
   }
   if (kept) return null
-  const file = async (): Promise<void> => {
+  const file = async (section: SolusSection): Promise<void> => {
+    setOpen(false)
     setBusy(true)
     setError(null)
     try {
@@ -104,17 +166,21 @@ function FileRow({
   }
   return (
     <div className="sol-artifact-file">
-      <span className="sol-artifact-note">File this to…?</span>
-      <Segmented
-        size="sm"
-        ariaLabel="Section"
-        options={LABELS}
-        value={SECTION_LABELS[section]}
-        onChange={(label) => setSection(sectionOf(label))}
-      />
-      <button type="button" className="sol-region-ask" disabled={busy} onClick={() => void file()}>
-        {busy ? 'Filing…' : 'File'}
-      </button>
+      <div className="sol-file-wrap">
+        <button
+          ref={trigger}
+          type="button"
+          className="sol-region-ask sol-file-trigger"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          disabled={busy}
+          onClick={() => setOpen((was) => !was)}
+        >
+          {busy ? 'Filing…' : 'File'}
+          <span className="sol-file-caret" aria-hidden="true" />
+        </button>
+        {open && <FileMenu onPick={(section) => void file(section)} onClose={close} />}
+      </div>
       <button type="button" className="sol-artifact-keep" onClick={() => setKept(true)}>
         Keep in chat
       </button>

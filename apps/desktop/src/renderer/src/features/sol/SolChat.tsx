@@ -83,7 +83,7 @@ function WaitingNote({ item }: { item: ChatItem }): React.JSX.Element | null {
   ) : null
 }
 
-/** SOLUSDEV-252 S5: what a tool produced, each with its "File this to…?" row. */
+/** SOLUSDEV-252 S5: what a tool produced, each with its File / Keep in chat row. */
 function ArtifactsView({
   artifacts,
   projectId,
