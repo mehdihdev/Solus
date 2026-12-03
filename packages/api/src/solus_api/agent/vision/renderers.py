@@ -48,7 +48,14 @@ from solus_api.graph import kinds
 from solus_api.graph.neighborhood import load_neighborhood, to_graph_context
 from solus_api.graph.read_scope import GraphReadScope, current_scope
 from solus_api.livebench.scene.service import digest
-from solus_api.models import AccountConnection, GraphEdge, GraphEntity, Source
+from solus_api.models import (
+    AccountConnection,
+    GraphEdge,
+    GraphEntity,
+    Source,
+    SourceStatus,
+    SourceType,
+)
 from solus_api.services.artifacts import fetch_artifact_bytes
 from solus_api.simulation.sim_capability import SimulationFailedError, SimulationRefusedError
 
@@ -75,6 +82,10 @@ REASON_CHARS: Final = 200
 _TARGET_JOINT: Final = re.compile(r"[A-Za-z0-9_\-]{1,128}")
 
 type ViewKind = Literal["face", "bounds", "iso", "sheet", "board", "board3d"]
+
+#: A folder scan's tool-project kinds, by the source type whose `project_path` link names the
+#: project's file: the scanned project draws through that source (SOLUSDEV-330, live).
+_SCANNED_PROJECTS: Final[Mapping[str, SourceType]] = {"kicad_project": SourceType.KICAD}
 
 
 class RenderRefusedError(Exception):
@@ -200,15 +211,7 @@ class Renderers:
     async def _source_plan(self, session: AsyncSession, subject: EntityRead) -> RenderPlan | None:
         if self.connectors is None:
             return None
-        source = await session.scalar(
-            select(Source)
-            .join(GraphEntity, GraphEntity.source_id == Source.id)
-            .where(
-                GraphEntity.id == subject.id,
-                GraphEntity.project_id == self.project_id,
-                Source.project_id == self.project_id,
-            )
-        )
+        source = await self._drawing_source(session, subject)
         if source is None or source.type.value not in self.connectors.providers_of(
             Capability.RENDER
         ):
@@ -222,6 +225,60 @@ class Renderers:
             tools=dict(tools) if isinstance(tools, Mapping) else {},
             source_id=source.id,
         )
+
+    async def _drawing_source(self, session: AsyncSession, subject: EntityRead) -> Source | None:
+        """The subject's own source; for a folder scan's tool project, this project's source of
+        that tool whose project link is the scanned project's file (none when no link matches)."""
+        own = await session.scalar(
+            select(Source)
+            .join(GraphEntity, GraphEntity.source_id == Source.id)
+            .where(
+                GraphEntity.id == subject.id,
+                GraphEntity.project_id == self.project_id,
+                Source.project_id == self.project_id,
+            )
+        )
+        linked = _SCANNED_PROJECTS.get(subject.kind)
+        if own is None or linked is None or own.type != SourceType.LOCAL:
+            return own
+        project_file = subject.attrs.get("project_file")
+        if not isinstance(project_file, str) or not project_file:
+            return None
+        if await self._scanned_more_than_once(session, subject.kind, project_file):
+            return None  # a link names a relative path only: it cannot say whose board this is
+        candidates = await session.scalars(
+            select(Source)
+            .where(
+                Source.project_id == self.project_id,
+                Source.type == linked,
+                Source.status != SourceStatus.DISCONNECTED,
+                Source.revision_base_source_id.is_(None),
+            )
+            .order_by(Source.created_at, Source.id)
+        )
+        return next(
+            (
+                s
+                for s in candidates
+                if isinstance(s.config, dict) and s.config.get("project_path") == project_file
+            ),
+            None,
+        )
+
+    async def _scanned_more_than_once(
+        self, session: AsyncSession, kind: str, project_file: str
+    ) -> bool:
+        """Whether more than one scanned folder in this project holds `project_file`."""
+        scanned = await session.scalars(
+            select(GraphEntity.attrs).where(
+                GraphEntity.project_id == self.project_id,
+                GraphEntity.kind == kind,
+                GraphEntity.source_connector == SourceType.LOCAL.value,
+                GraphEntity.deleted_at.is_(None),
+            )
+        )
+        same = [a for a in scanned if isinstance(a, dict) and a.get("project_file") == project_file]
+        return len(same) > 1
 
     async def _scene_picture(self, plan: RenderPlan, view: ViewSpec) -> Render:
         offscreen = _offscreen()

@@ -409,6 +409,80 @@ async def test_nothing_draws_an_entity_without_a_scene_or_a_render_source(
         assert await drawer.plan(db, await _entity_read(scope, from_code)) is None
 
 
+async def test_a_scanned_kicad_project_draws_through_the_source_linked_to_its_project_file(
+    engine: AsyncEngine, tmp_path: Path
+) -> None:
+    """Live (SOLUSDEV-330): "the camera-adapter board" resolved to the folder scan's
+    `kicad_project`, which no connector renders. It draws through the KiCad source whose project
+    link is that `.kicad_pro`, and only that one."""
+    scope = await _render_scope(engine, tmp_path)
+    local = await _source(scope, SourceType.LOCAL, config={})
+    scanned = await _sourced(
+        scope, local, "kicad_project", "cam", path="cam", project_file="cam/cam.kicad_pro"
+    )
+    await _source(scope, SourceType.KICAD, config={"project_path": "other/other.kicad_pro"})
+    linked = await _source(scope, SourceType.KICAD, config={"project_path": "cam/cam.kicad_pro"})
+    drawer = _renderers(scope)
+
+    async with scope.maker() as db:
+        plan = await drawer.plan(db, await _entity_read(scope, scanned))
+
+    assert plan is not None and (plan.renderer, plan.source_id) == ("kicad", linked.id)
+    assert plan.labelled[0].id == scanned and plan.tools["board3d"] == "kicad.render_board"
+
+
+async def test_a_scanned_project_without_a_linked_source_still_draws_nothing(
+    engine: AsyncEngine, tmp_path: Path
+) -> None:
+    scope = await _render_scope(engine, tmp_path)
+    local = await _source(scope, SourceType.LOCAL, config={})
+    unlinked = await _sourced(
+        scope, local, "kicad_project", "cam", project_file="cam/cam.kicad_pro"
+    )
+    code = await _sourced(scope, local, "python_code", "py", project_file="cam/cam.kicad_pro")
+    odd = await _sourced(scope, local, "kicad_project", "odd", project_file=["not", "a", "path"])
+    await _source(scope, SourceType.KICAD, config={"project_path": "else/else.kicad_pro"})
+    drawer = _renderers(scope)
+
+    async with scope.maker() as db:
+        for entity in (unlinked, code, odd):
+            assert await drawer.plan(db, await _entity_read(scope, entity)) is None
+
+
+async def test_a_scanned_project_never_draws_through_another_projects_kicad_source(
+    engine: AsyncEngine, tmp_path: Path
+) -> None:
+    """Tenant isolation (CLAUDE.md §7): another team's project linking the same relative path
+    never draws this project's scanned board."""
+    ours = await _render_scope(engine, tmp_path / "ours")
+    theirs = await _render_scope(engine, tmp_path / "theirs")
+    local = await _source(ours, SourceType.LOCAL, config={})
+    scanned = await _sourced(ours, local, "kicad_project", "cam", project_file="cam/cam.kicad_pro")
+    await _source(theirs, SourceType.KICAD, config={"project_path": "cam/cam.kicad_pro"})
+    drawer = _renderers(ours)
+
+    async with ours.maker() as db:
+        assert await drawer.plan(db, await _entity_read(ours, scanned)) is None
+
+
+async def test_a_path_two_scanned_folders_share_is_never_guessed(
+    engine: AsyncEngine, tmp_path: Path
+) -> None:
+    """Review: a link names a relative path only. When two scanned folders both hold it, the link
+    cannot say whose board it is, so neither draws through it (empty beats the wrong board)."""
+    scope = await _render_scope(engine, tmp_path)
+    first = await _source(scope, SourceType.LOCAL, config={})
+    second = await _source(scope, SourceType.LOCAL, config={})
+    a = await _sourced(scope, first, "kicad_project", "cam", project_file="cam/cam.kicad_pro")
+    b = await _sourced(scope, second, "kicad_project", "cam", project_file="cam/cam.kicad_pro")
+    await _source(scope, SourceType.KICAD, config={"project_path": "cam/cam.kicad_pro"})
+    drawer = _renderers(scope)
+
+    async with scope.maker() as db:
+        for entity in (a, b):
+            assert await drawer.plan(db, await _entity_read(scope, entity)) is None
+
+
 def _bridge_with(
     scope: _RenderScope,
     *,
