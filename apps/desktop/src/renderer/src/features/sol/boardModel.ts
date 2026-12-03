@@ -24,3 +24,21 @@ export function isGlb(buffer: ArrayBuffer): boolean {
 export function modelUrl(url: string): string {
   return url.startsWith('data:') || url.startsWith('blob:') ? url : 'data:,'
 }
+
+const JSON_CHUNK = 0x4e4f534a // 'JSON' read little-endian
+
+/** Whether the GLB's JSON declares images (or cannot be read): a texture can decode to a bitmap
+ *  far larger than its bytes, and KiCad's board export carries none, so such a model is refused. */
+export function glbHasImages(buffer: ArrayBuffer): boolean {
+  try {
+    const view = new DataView(buffer)
+    const length = view.getUint32(HEADER_BYTES, true)
+    if (view.getUint32(HEADER_BYTES + 4, true) !== JSON_CHUNK) return true
+    const text = new TextDecoder().decode(new Uint8Array(buffer, HEADER_BYTES + 8, length))
+    const json: unknown = JSON.parse(text)
+    const images = (json as { images?: unknown } | null)?.images
+    return Array.isArray(images) ? images.length > 0 : images !== undefined
+  } catch {
+    return true
+  }
+}

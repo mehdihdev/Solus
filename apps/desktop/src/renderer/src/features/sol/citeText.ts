@@ -8,12 +8,17 @@ import { createContext } from 'react'
 
 /** The server's citation token shape (`agent/reason.py:_CITATION_RE`). */
 const TOKEN = /\[[A-Za-z0-9._/#:-]+:[A-Za-z0-9._/#:-]+\](?!\()/g
-/** The link scheme a pill rides through markdown on; `<index>` into the frame's `citations`. */
-export const CITE_SCHEME = 'solus-cite:'
+/** The link scheme a pill rides through markdown on; `<index>` into the frame's `citations`. Its
+ *  per-session nonce means model prose cannot write it, however it escapes the characters. */
+export const CITE_SCHEME = `solus-cite-${Array.from(
+  crypto.getRandomValues(new Uint8Array(8)),
+  (b) => b.toString(16).padStart(2, '0')
+).join('')}:`
+const MODEL_SCHEME = 'solus-cite:'
 
 /** `text` with markdown's punctuation escaped, so a synced name is only ever literal text. */
 function literal(text: string): string {
-  return text.replace(/[\\`*_{}[\]()#+\-.!|<>~]/g, (c) => `\\${c}`)
+  return text.replace(/[\\`*_{}[\]()#+\-.!|<>~&]/g, (c) => `\\${c}`)
 }
 
 /** `content` with each named, verified token as a pill link and every other token removed. */
@@ -22,7 +27,7 @@ export function markCitations(
   citations: readonly string[],
   labels: Readonly<Record<string, string>>
 ): string {
-  const defused = content.split(CITE_SCHEME).join('solus-cite-')
+  const defused = content.split(MODEL_SCHEME).join('solus-cite-')
   return defused
     .replace(TOKEN, (token) => {
       const index = citations.indexOf(token)
@@ -37,8 +42,8 @@ export function markCitations(
 /** The `citations` index a pill link names, or null for any other href. */
 export function citeIndex(href: string | undefined): number | null {
   if (!href?.startsWith(CITE_SCHEME)) return null
-  const index = Number(href.slice(CITE_SCHEME.length))
-  return Number.isInteger(index) && index >= 0 ? index : null
+  const suffix = href.slice(CITE_SCHEME.length)
+  return /^\d{1,4}$/.test(suffix) ? Number(suffix) : null
 }
 
 /** SOLUSDEV-330: the reply's verified citations and their graph names, and where a pill leads. */

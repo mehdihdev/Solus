@@ -183,10 +183,14 @@ describe('ArtifactCard', () => {
 
   it('a 3D board render opens the orbit viewer on the model its companion exports', async () => {
     const board = { ...SVG, mediaType: 'image/png', title: 'camera-adapter', modelEntityId: 'e1' }
-    const glb = new Uint8Array(20)
+    const glb = new Uint8Array(24).fill(0x20)
+    const view = new DataView(glb.buffer)
     glb.set(new TextEncoder().encode('glTF'))
-    new DataView(glb.buffer).setUint32(4, 2, true)
-    new DataView(glb.buffer).setUint32(8, 20, true)
+    view.setUint32(4, 2, true)
+    view.setUint32(8, 24, true)
+    view.setUint32(12, 4, true) // a 4-byte JSON chunk: {}
+    view.setUint32(16, 0x4e4f534a, true)
+    glb.set(new TextEncoder().encode('{}'), 20)
     requestBoardModel.mockResolvedValue({ artifactId: 'm1' })
     fetchArtifactBlob.mockImplementation(async (_p, id) =>
       id === 'm1' ? new Blob([glb]) : new Blob([new Uint8Array([1])], { type: 'image/png' })
@@ -196,7 +200,7 @@ describe('ArtifactCard', () => {
     expect(screen.getByRole('dialog', { name: 'camera-adapter' })).toHaveTextContent(
       /exporting the board/i
     )
-    expect(await screen.findByTestId('board-model')).toHaveTextContent('20')
+    expect(await screen.findByTestId('board-model')).toHaveTextContent('24')
     expect(requestBoardModel).toHaveBeenCalledWith('p1', 'e1')
   })
 

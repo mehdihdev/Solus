@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { BoardModelView } from './BoardModelView'
-import { MAX_MODEL_BYTES, isGlb } from './boardModel'
+import { MAX_MODEL_BYTES, glbHasImages, isGlb } from './boardModel'
 import { fetchArtifactBlob, requestBoardModel } from './solApi'
 import type { ChatArtifact } from './solChatStore'
 
@@ -35,7 +35,7 @@ function useBoardModel(projectId: string, entityId: string): ModelState {
       .then((model) => {
         if (!live) return
         setState(
-          isGlb(model)
+          isGlb(model) && !glbHasImages(model)
             ? { kind: 'ready', model }
             : { kind: 'error', message: 'The exported board was not a readable 3D model.' }
         )

@@ -233,7 +233,7 @@ async def consume_tool_model(
     plausible = len(data) <= MAX_TOOL_MODEL_BYTES and claimed.lower() in GLB_MEDIA_TYPES
     if not plausible or not is_glb(data):
         logger.warning(
-            "bridge tool %s model refused: claimed %.64s, %d bytes", name, claimed, len(data)
+            "bridge tool %s model refused: claimed %r, %d bytes", name, claimed[:64], len(data)
         )
         return None
     return data

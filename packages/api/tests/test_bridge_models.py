@@ -95,3 +95,18 @@ def test_the_allowlist_carries_returns_model_and_it_never_implies_an_image() -> 
     entry = AllowedTool.model_validate({"name": "export_board_glb", "returns_model": True})
     assert entry.returns_model and not entry.returns_image
     assert AllowedTool.model_validate({"name": "x"}).returns_model is False
+
+
+async def test_a_claimed_type_is_logged_escaped_never_as_raw_lines(
+    engine: AsyncEngine, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review (SOLUSDEV-330): the claimed media type is companion text; a newline in it must not
+    forge a log line."""
+    import logging
+
+    scope = await _tool_scope(engine, tmp_path)
+    ref = await _uploaded(scope, b"not a glb", "model/x\nFAKE", call_id="c-log")
+    with caplog.at_level(logging.WARNING, logger="solus.bridge.service"):
+        assert await _consume(scope, ref, call_id="c-log") is None
+    logged = [r.getMessage() for r in caplog.records if "model refused" in r.getMessage()]
+    assert logged and all("\n" not in line for line in logged)

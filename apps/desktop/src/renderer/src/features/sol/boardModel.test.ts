@@ -1,6 +1,6 @@
 // SOLUSDEV-330: the orbit viewer parses a board model in memory; these are its gates.
 import { describe, expect, it } from 'vitest'
-import { MAX_MODEL_BYTES, isGlb, modelUrl } from './boardModel'
+import { MAX_MODEL_BYTES, glbHasImages, isGlb, modelUrl } from './boardModel'
 
 function glb(version = 2, magic = 'glTF', extra = 0): ArrayBuffer {
   const bytes = new Uint8Array(20 + extra)
@@ -36,5 +36,32 @@ describe('modelUrl', () => {
     for (const outside of ['https://evil.test/x.bin', 'file:///etc/passwd', 'textures/a.png']) {
       expect(modelUrl(outside)).toBe('data:,')
     }
+  })
+})
+
+function glbWith(json: object): ArrayBuffer {
+  const text = new TextEncoder().encode(JSON.stringify(json))
+  const padded = new Uint8Array(Math.ceil(text.length / 4) * 4).fill(0x20)
+  padded.set(text)
+  const total = 12 + 8 + padded.length
+  const bytes = new Uint8Array(total)
+  const view = new DataView(bytes.buffer)
+  bytes.set(new TextEncoder().encode('glTF'), 0)
+  view.setUint32(4, 2, true)
+  view.setUint32(8, total, true)
+  view.setUint32(12, padded.length, true)
+  view.setUint32(16, 0x4e4f534a, true) // 'JSON'
+  bytes.set(padded, 20)
+  return bytes.buffer
+}
+
+describe('glbHasImages', () => {
+  it('flags a model that embeds images (a texture could decode to a huge bitmap)', () => {
+    expect(glbHasImages(glbWith({ asset: { version: '2.0' } }))).toBe(false)
+    expect(glbHasImages(glbWith({ images: [{ uri: 'data:image/png;base64,AA' }] }))).toBe(true)
+  })
+
+  it('treats an unreadable JSON chunk as unsafe', () => {
+    expect(glbHasImages(glb())).toBe(true)
   })
 })
