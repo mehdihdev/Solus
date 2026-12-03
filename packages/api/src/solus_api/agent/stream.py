@@ -404,8 +404,10 @@ def persisted_answer(event: AgentEvent, so_far: Mapping[str, Any] | None = None)
         return {"research_sources": dict(event.data)}
     if event.type is AgentEventType.MESSAGE:
         # SOLUSDEV-330: the reply's verified citations and their graph names, for the reload.
+        # A reply that cites nothing keeps what the `answer_source` frame stored.
+        cited = list(event.data.get("citations") or [])
         return {
-            "citations": list(event.data.get("citations") or []),
+            **({"citations": cited} if cited else {}),
             "citation_labels": dict(event.data.get("citation_labels") or {}),
         }
     if event.type is AgentEventType.ARTIFACT:

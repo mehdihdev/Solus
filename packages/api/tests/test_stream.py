@@ -348,6 +348,8 @@ def test_persisted_answer_reads_only_the_answer_frames() -> None:
         "citations": ["[entity:x]"],
         "citation_labels": {"[entity:x]": "camera-adapter"},
     }
+    # A reply that cites nothing never clears what the answer_source frame stored.
+    assert persisted_answer(AgentEvent.message("hi")) == {"citation_labels": {}}
 
 
 def test_each_artifact_frame_appends_to_the_turns_artifacts_up_to_a_cap() -> None:
