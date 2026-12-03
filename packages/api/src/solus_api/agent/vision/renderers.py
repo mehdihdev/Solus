@@ -43,6 +43,7 @@ from solus_api.bridge.service import (
     dispatch,
 )
 from solus_api.connectors.contracts import Capability, ConnectorError
+from solus_api.connectors.local_folder import PROJECT_KINDS
 from solus_api.core.errors import APIError
 from solus_api.graph import kinds
 from solus_api.graph.neighborhood import load_neighborhood, to_graph_context
@@ -83,9 +84,13 @@ _TARGET_JOINT: Final = re.compile(r"[A-Za-z0-9_\-]{1,128}")
 
 type ViewKind = Literal["face", "bounds", "iso", "sheet", "board", "board3d"]
 
-#: A folder scan's tool-project kinds, by the source type whose `project_path` link names the
-#: project's file: the scanned project draws through that source (SOLUSDEV-330, live).
-_SCANNED_PROJECTS: Final[Mapping[str, SourceType]] = {"kicad_project": SourceType.KICAD}
+#: A folder scan's tool-project kinds, by the source type of the same tool, whose `project_path`
+#: link names the project's file: the scanned project draws through that source (SOLUSDEV-330).
+_SCANNED_PROJECTS: Final[Mapping[str, SourceType]] = {
+    kind: SourceType(tool)
+    for tool, kind in PROJECT_KINDS.items()
+    if tool in {member.value for member in SourceType}
+}
 
 
 class RenderRefusedError(Exception):
