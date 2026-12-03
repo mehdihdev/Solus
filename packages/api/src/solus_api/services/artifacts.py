@@ -50,11 +50,20 @@ def validate_media_type(value: str | None) -> str:
     return value
 
 
+#: SOLUSDEV-330: the pictures SOL shows in the chat. A reopened chat shows them again, so they live
+#: `CHAT_PICTURE_TTL_SECONDS` rather than the hand-off TTL; every other artifact is unchanged.
+CHAT_PICTURE_TOOLS: Final = frozenset({"render_view", "make_diagram"})
+CHAT_PICTURE_TTL_SECONDS: Final = 60 * 24 * 3600
+
+
 def validate_source_tool(value: str | None) -> str | None:
     if value is None:
         return None
     if len(value) > MAX_SOURCE_TOOL_LEN:
         raise _validation_error(f"source_tool must be at most {MAX_SOURCE_TOOL_LEN} characters")
+    if value in CHAT_PICTURE_TOOLS:
+        # SOLUSDEV-330: the chat-picture lifetime is the server's own tools' alone.
+        raise _validation_error("source_tool names a tool reserved to Solus")
     return value
 
 
@@ -115,12 +124,6 @@ async def create_artifact(
     session.add(artifact)
     await session.flush()
     return artifact
-
-
-#: SOLUSDEV-330: the pictures SOL shows in the chat. A reopened chat shows them again, so they live
-#: `CHAT_PICTURE_TTL_SECONDS` rather than the hand-off TTL; every other artifact is unchanged.
-CHAT_PICTURE_TOOLS: Final = frozenset({"render_view", "make_diagram"})
-CHAT_PICTURE_TTL_SECONDS: Final = 60 * 24 * 3600
 
 
 def _is_chat_picture(artifact: Artifact) -> bool:

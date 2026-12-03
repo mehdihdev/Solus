@@ -193,3 +193,19 @@ async def test_a_sol_chat_picture_lives_sixty_days_and_a_handoff_still_one_hour(
     assert [await status(a) for a in (render, diagram, stale, handoff)] == [200, 200, 404, 404]
     assert await sweep_expired_artifacts(db, store, ttl_seconds=3600) == 3
     assert [await status(a) for a in (render, diagram)] == [200, 200]
+
+
+async def test_an_upload_cannot_claim_a_chat_picture_tool_to_outlive_the_handoff_ttl(
+    client: AsyncClient, alice_headers: dict[str, str]
+) -> None:
+    """Review (SOLUSDEV-330): `source_tool` is client text on the upload route; the chat-picture
+    names are reserved for the server's own tools, so no upload earns the 60-day lifetime."""
+    project_id = await _project(client, alice_headers)
+    for name in ("render_view", "make_diagram"):
+        resp = await client.post(
+            f"/api/v1/projects/{project_id}/artifacts",
+            data={"media_type": "image/png", "source_tool": name},
+            files={"file": ("x.png", io.BytesIO(b"\x89PNG\r\n\x1a\n"), "image/png")},
+            headers=alice_headers,
+        )
+        assert resp.status_code == 422, resp.text

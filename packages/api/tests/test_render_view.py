@@ -43,7 +43,7 @@ from solus_api.core.errors import APIError
 from solus_api.graph import kinds
 from solus_api.models import Artifact, Domain, GraphEntity, SourceType
 from solus_api.orchestration import gateway
-from solus_api.services.artifacts import fetch_artifact_bytes
+from solus_api.services.artifacts import CHAT_PICTURE_TTL_SECONDS, fetch_artifact_bytes
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 from test_renderers import (
@@ -283,7 +283,8 @@ async def test_every_show_stores_a_fresh_artifact_even_for_a_cached_look(
     async with scope.maker() as db:
         shown = await db.get(Artifact, first_id)
         assert shown is not None
-        shown.created_at = shown.created_at - timedelta(seconds=2 * TTL)  # past its TTL
+        # past its TTL: a chat picture's own (SOLUSDEV-330, 60 days), not the hand-off one
+        shown.created_at = shown.created_at - timedelta(seconds=CHAT_PICTURE_TTL_SECONDS + TTL)
         await db.commit()
 
     again = await _ask_in_turn(registry, _turn_budget(), **args)
