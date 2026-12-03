@@ -380,6 +380,15 @@ def test_script_is_a_fixed_vocabulary() -> None:
         assert f'error "{guard}"' in script
 
 
+def test_front_check_waits_for_a_lagging_activation_before_refusing() -> None:
+    """Live: right after an Approve click in Solus the PCB Editor came forward too late for a
+    single check. The guard polls a bounded number of times, then still refuses."""
+    script = live_kicad.SCRIPT
+    guard = script[script.index("on ensureFront") : script.index("end ensureFront")]
+    assert "repeat 10 times" in guard and "delay 0.2" in guard
+    assert guard.rstrip().endswith('error "not_frontmost"\n\tend tell'.rstrip())
+
+
 def test_factory_is_off_outside_macos(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     assert live_kicad.default_live_editor() is None

@@ -146,11 +146,19 @@ on frameParts(targetProc, editorTitle)
 	end tell
 end frameParts
 
+-- Activation from a background process can lag the click that started it (seen live with the
+-- PCB Editor right after an Approve click in Solus): poll for up to ~2 s before refusing.
 on ensureFront(targetProc, wanted)
 	tell application "System Events"
-		if not (frontmost of targetProc) then error "not_frontmost"
-		set t to name of window 1 of targetProc
-		if t is not wanted and t is not ("*" & wanted) then error "not_frontmost"
+		repeat 10 times
+			if frontmost of targetProc then
+				set t to name of window 1 of targetProc
+				if t is wanted or t is ("*" & wanted) then return
+			end if
+			set frontmost of targetProc to true
+			delay 0.2
+		end repeat
+		error "not_frontmost"
 	end tell
 end ensureFront
 """
