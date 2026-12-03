@@ -14,6 +14,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { SECTION_LABELS } from '../graph/useSolusConfig'
 import { SOLUS_WRITABLE_SECTIONS, type SolusSection } from '../../lib/api/resources'
+import { ArtifactViewer } from './ArtifactViewer'
 import { fetchArtifactBlob } from './solApi'
 import type { ChatArtifact } from './solChatStore'
 
@@ -83,6 +84,48 @@ function ArtifactBody({
   if (url === null) return <div className="sol-artifact-note">loading…</div>
   if (url === false) return <div className="sol-artifact-note">Couldn’t load this image.</div>
   return <img className="sol-artifact-img" src={url} alt={artifact.title} />
+}
+
+/** The card's picture as the way into the viewer (SOLUSDEV-330); focus returns here on close. */
+function OpenablePicture({
+  projectId,
+  artifact,
+  url
+}: {
+  projectId: string
+  artifact: ChatArtifact
+  url: string
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const label = artifact.modelEntityId
+    ? `Open ${artifact.title} in 3D`
+    : `Enlarge ${artifact.title}`
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className="sol-artifact-open"
+        aria-label={label}
+        data-hint={artifact.modelEntityId ? 'Open in 3D' : 'Enlarge'}
+        onClick={() => setOpen(true)}
+      >
+        <img className="sol-artifact-img" src={url} alt={artifact.title} />
+      </button>
+      {open && (
+        <ArtifactViewer
+          projectId={projectId}
+          artifact={artifact}
+          imageUrl={url}
+          onClose={() => {
+            setOpen(false)
+            trigger.current?.focus()
+          }}
+        />
+      )}
+    </>
+  )
 }
 
 /** Arrow keys and the step each moves the menu focus. */
@@ -206,7 +249,11 @@ export function ArtifactCard({
       className="sol-artifact-card"
       aria-label={`Artifact: ${artifact.title}`}
     >
-      <ArtifactBody artifact={artifact} url={url} />
+      {typeof url === 'string' ? (
+        <OpenablePicture projectId={projectId} artifact={artifact} url={url} />
+      ) : (
+        <ArtifactBody artifact={artifact} url={url} />
+      )}
       {artifact.summary && <div className="sol-artifact-note">{artifact.summary}</div>}
       <FileRow artifact={artifact} onFile={onFile} />
     </section>

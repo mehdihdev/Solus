@@ -85,13 +85,19 @@ export interface SolArtifact {
   readonly title: string
   readonly sourceTool: string | null
   readonly summary: string | null
+  /** SOLUSDEV-330: a 3D board render names the entity whose model the orbit viewer may ask for. */
+  readonly modelEntityId?: string
 }
+
+/** A canonical UUID: the only shape a model entity id may take on the wire. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const optionalText = (value: unknown): string | null => (typeof value === 'string' ? value : null)
 
 /** Read an `artifact` event's payload, or null when it cannot name its bytes. */
 export function toSolArtifact(event: SolEvent): SolArtifact | null {
   const { artifact_id: id, uri, media_type: mediaType, title, source_tool, summary } = event.data
+  const model = event.data.model_entity_id
   if (typeof id !== 'string' || typeof uri !== 'string' || typeof mediaType !== 'string') {
     return null
   }
@@ -102,7 +108,8 @@ export function toSolArtifact(event: SolEvent): SolArtifact | null {
     mediaType,
     title: optionalText(title) ?? sourceTool ?? 'Artifact',
     sourceTool,
-    summary: optionalText(summary)
+    summary: optionalText(summary),
+    ...(typeof model === 'string' && UUID.test(model) ? { modelEntityId: model } : {})
   }
 }
 

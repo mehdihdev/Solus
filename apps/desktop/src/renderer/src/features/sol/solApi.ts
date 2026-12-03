@@ -63,6 +63,21 @@ export function createSolConversation(
   )
 }
 
+/** SOLUSDEV-330: ask the caller's own companion to export `entityId`'s board as a 3D model
+ *  (docs/api/kicad-development.md, "Board 3D model"); the reply names the stored artifact. A
+ *  refusal is the envelope error, whose message says why. */
+export async function requestBoardModel(
+  projectId: string,
+  entityId: string,
+  client: ApiClient = api
+): Promise<{ artifactId: string }> {
+  const ref = await client.request<{ artifact_id: string }>(
+    `/projects/${encodeURIComponent(projectId)}/entities/${encodeURIComponent(entityId)}/board-model`,
+    { method: 'POST', body: {} }
+  )
+  return { artifactId: ref.artifact_id }
+}
+
 /** The caller's conversations for the project, newest first (SOLUSDEV-233). */
 export function listSolConversations(
   projectId: string,

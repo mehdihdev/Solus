@@ -9,8 +9,15 @@ import * as solApi from './solApi'
 import { ArtifactCard } from './ArtifactCard'
 import type { ChatArtifact } from './solChatStore'
 
-vi.mock('./solApi', () => ({ fetchArtifactBlob: vi.fn() }))
+vi.mock('./solApi', () => ({ fetchArtifactBlob: vi.fn(), requestBoardModel: vi.fn() }))
 const fetchArtifactBlob = vi.mocked(solApi.fetchArtifactBlob)
+const requestBoardModel = vi.mocked(solApi.requestBoardModel)
+// The three.js view itself is BoardModelView's own test; here it is a marker.
+vi.mock('./BoardModelView', () => ({
+  BoardModelView: ({ model }: { model: ArrayBuffer }) => (
+    <div data-testid="board-model">{model.byteLength}</div>
+  )
+}))
 
 const SVG: ChatArtifact = {
   artifactId: 'a1',
@@ -160,6 +167,46 @@ describe('ArtifactCard', () => {
     expect(screen.queryByRole('button', { name: 'File' })).toBeNull()
     expect(screen.queryByRole('radiogroup')).toBeNull()
     expect(await screen.findByRole('img', { name: 'Power tree' })).toBeInTheDocument()
+  })
+
+  it('clicking a picture opens a pan-and-zoom view; Escape closes it and refocuses the picture', async () => {
+    render(<ArtifactCard projectId="p1" artifact={SVG} onFile={vi.fn()} />)
+    const open = await screen.findByRole('button', { name: 'Enlarge Power tree' })
+    fireEvent.click(open)
+    const dialog = screen.getByRole('dialog', { name: 'Power tree' })
+    expect(dialog).toContainElement(screen.getAllByRole('img', { name: 'Power tree' })[1])
+    expect(requestBoardModel).not.toHaveBeenCalled()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(open).toHaveFocus()
+  })
+
+  it('a 3D board render opens the orbit viewer on the model its companion exports', async () => {
+    const board = { ...SVG, mediaType: 'image/png', title: 'camera-adapter', modelEntityId: 'e1' }
+    const glb = new Uint8Array(20)
+    glb.set(new TextEncoder().encode('glTF'))
+    new DataView(glb.buffer).setUint32(4, 2, true)
+    new DataView(glb.buffer).setUint32(8, 20, true)
+    requestBoardModel.mockResolvedValue({ artifactId: 'm1' })
+    fetchArtifactBlob.mockImplementation(async (_p, id) =>
+      id === 'm1' ? new Blob([glb]) : new Blob([new Uint8Array([1])], { type: 'image/png' })
+    )
+    render(<ArtifactCard projectId="p1" artifact={board} onFile={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open camera-adapter in 3D' }))
+    expect(screen.getByRole('dialog', { name: 'camera-adapter' })).toHaveTextContent(
+      /exporting the board/i
+    )
+    expect(await screen.findByTestId('board-model')).toHaveTextContent('20')
+    expect(requestBoardModel).toHaveBeenCalledWith('p1', 'e1')
+  })
+
+  it('says why when the board model cannot be had', async () => {
+    const board = { ...SVG, mediaType: 'image/png', title: 'camera-adapter', modelEntityId: 'e1' }
+    requestBoardModel.mockRejectedValue(new Error('No 3D model right now: no companion'))
+    render(<ArtifactCard projectId="p1" artifact={board} onFile={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open camera-adapter in 3D' }))
+    expect(await screen.findByText('No 3D model right now: no companion')).toBeInTheDocument()
+    expect(screen.queryByTestId('board-model')).toBeNull()
   })
 
   it('renders an untrusted title as text, never markup', () => {
