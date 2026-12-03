@@ -968,7 +968,7 @@ async def _run_and_persist(
         try:
             async with asyncio.timeout(limits.timeout_seconds):
                 async for event in _bounded_events(stream, limits.timeout_seconds):
-                    answered = {**answered, **persisted_answer(event)}
+                    answered = {**answered, **persisted_answer(event, answered)}
                     if not transcript.record(event, limits.tool_calls):
                         aborted = "loop_limit"
                         break
