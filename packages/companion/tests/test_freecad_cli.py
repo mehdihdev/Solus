@@ -181,7 +181,12 @@ def test_main_dispatches_the_freecad_command_before_any_startup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[list[str]] = []
-    monkeypatch.setattr(cli, "main", lambda argv: seen.append(list(argv)) or 0)
+
+    def fake_main(argv: list[str]) -> int:
+        seen.append(list(argv))
+        return 0
+
+    monkeypatch.setattr(cli, "main", fake_main)
     monkeypatch.setattr(sys, "argv", ["solus-companion", "freecad", "addon", "status"])
     assert companion_main() == 0
     assert seen == [["freecad", "addon", "status"]]
