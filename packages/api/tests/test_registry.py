@@ -196,7 +196,7 @@ def test_the_scoped_freecad_factory_uses_the_freecad_acquirer_in_the_same_scope(
     )
 
     assert isinstance(scoped, RenderingFreecadConnector)
-    acquirer: Any = scoped._acquirer  # type: ignore[attr-defined]
+    acquirer: Any = scoped._acquirer
     assert isinstance(acquirer, FreecadExportAcquirer)
     assert asked == ["freecad.export_document"]
     assert (acquirer._project_id, acquirer._team_id, acquirer._acting_user_id) == (  # noqa: SLF001

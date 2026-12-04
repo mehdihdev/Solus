@@ -127,8 +127,8 @@ class RenderPlan:
     source_id: uuid.UUID | None = None
     #: SOLUSDEV-330: the companion export of this source's 3D model, when its connector names one.
     model_tool: str | None = None
-    #: How this source's connector builds the companion call for a view, when it is not KiCad's
-    #: `{project_path}` (FreeCAD names an open document and a camera): `(source config, view
+    #: How this source's connector builds the companion call for a view, when it is not the default
+    #: `{project_path}` (a source may name an open document and a camera): `(source config, view
     #: kind, side) -> arguments`, None when the source cannot be drawn.
     arguments: RenderArguments | None = None
 
