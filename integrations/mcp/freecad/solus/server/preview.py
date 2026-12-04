@@ -1,0 +1,122 @@
+"""Result rows for the approval card, rendered by the fork from numbers only.
+
+The add-on returns metrics and fixed-vocabulary warnings; the text the human reads is composed
+here from templates (docs/api/freecad-development.md s6), so add-on or design text never reaches
+the card unescaped.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping
+from typing import Any, Final
+
+from ..ops.models import MAX_ROWS
+from ..ops.rows import Row, append_rows, clean_text, format_number
+from .errors import FreeCADToolError
+
+NAME_LIMIT: Final = 40
+MAX_LISTED_PAIRS: Final = 3
+_WARNING: Final = re.compile(r"^([a-z_]{1,40})(?::([a-z][a-z0-9_]{0,31}))?$")
+_FIXED_WARNINGS: Final = {
+    "interference_present": "Warning: the result has interfering solids",
+    "overwrites_existing_file": "Warning: overwrites an existing file",
+}
+
+
+def _bad() -> FreeCADToolError:
+    return FreeCADToolError("op_failed", {"reason": "bad_reply"})
+
+
+def _number(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise _bad()
+    return float(value)
+
+
+def _name(value: Any) -> str:
+    return clean_text(value if isinstance(value, str) else "?", NAME_LIMIT)
+
+
+def _pairs_text(interference: Mapping[str, Any]) -> str:
+    count = interference.get("count")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise _bad()
+    if count == 0:
+        return "Interference: none"
+    pairs = interference.get("pairs")
+    listed = [p for p in pairs if isinstance(p, Mapping)] if isinstance(pairs, list) else []
+    shown = [
+        f"{_name(p.get('a'))} / {_name(p.get('b'))}, "
+        f"{format_number(_number(p.get('volume_mm3')))} mm^3"
+        for p in listed[:MAX_LISTED_PAIRS]
+    ]
+    noun = "pair" if count == 1 else "pairs"
+    more = "; ..." if count > len(shown) else ""
+    return f"Interference: {count} {noun} ({'; '.join(shown)}{more})"
+
+
+def _sketch_rows(sketches: Any) -> list[tuple[str, str]]:
+    if not isinstance(sketches, list):
+        return []
+    rows: list[tuple[str, str]] = []
+    for sketch in sketches:
+        if not isinstance(sketch, Mapping):
+            raise _bad()
+        label = f"Sketch {_name(sketch.get('id'))}"
+        if sketch.get("fully_constrained") is True:
+            rows.append(("result", f"{label}: fully constrained"))
+        else:
+            dof = sketch.get("dof")
+            left = f"{dof} degrees of freedom left" if isinstance(dof, int) else "not constrained"
+            rows.append(("result", f"{label}: {left}"))
+    return rows
+
+
+def _warning_rows(warnings: Any) -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    for item in warnings if isinstance(warnings, list) else []:
+        match = _WARNING.match(item) if isinstance(item, str) else None
+        if match is None:
+            continue
+        code, subject = match.groups()
+        if code in _FIXED_WARNINGS and subject is None:
+            rows.append(("warning", _FIXED_WARNINGS[code]))
+        elif code == "sketch_underconstrained" and subject:
+            rows.append(("warning", f"Warning: sketch {subject} is not fully constrained"))
+    return rows
+
+
+def result_rows(metrics: Any, warnings: Any) -> list[tuple[str, str]]:
+    """Bounding box, volume, interference, sketches, then warnings."""
+    if not isinstance(metrics, Mapping):
+        raise _bad()
+    rows: list[tuple[str, str]] = []
+    bbox = metrics.get("bbox_mm")
+    if isinstance(bbox, Mapping) and isinstance(bbox.get("size"), list):
+        sizes = [format_number(_number(v)) for v in bbox["size"]]
+        rows.append(("result", f"Bounding box {' x '.join(sizes)} mm"))
+    if metrics.get("volume_mm3") is not None:
+        rows.append(("result", f"Volume {format_number(_number(metrics['volume_mm3']))} mm^3"))
+    interference = metrics.get("interference")
+    if isinstance(interference, Mapping):
+        rows.append(("result", _pairs_text(interference)))
+    return [*rows, *_sketch_rows(metrics.get("sketches")), *_warning_rows(warnings)]
+
+
+def card_rows(plan_rows: tuple[Row, ...], metrics: Any, warnings: Any) -> tuple[Row, ...]:
+    """Plan rows plus result rows within the 40-row cap; many sketches collapse to one summary
+    row rather than being cut (a plan too big to review in full does not run)."""
+    extra = result_rows(metrics, warnings)
+    if len(plan_rows) + len(extra) > MAX_ROWS:
+        sketches = [r for r in extra if r[1].startswith("Sketch ")]
+        loose = sum("fully constrained" not in text for _kind, text in sketches)
+        summary = ("result", f"Sketches: {len(sketches)} total, {loose} not fully constrained")
+        extra = [r for r in extra if r not in sketches]
+        extra.insert(min(3, len(extra)), summary)
+    return append_rows(plan_rows, extra)
+
+
+def row_dicts(rows: tuple[Row, ...]) -> list[dict[str, Any]]:
+    return [{"n": row.n, "kind": row.kind, "text": row.text} for row in rows]
