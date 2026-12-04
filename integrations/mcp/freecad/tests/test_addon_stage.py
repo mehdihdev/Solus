@@ -91,3 +91,22 @@ def test_the_staged_package_loads_by_path_and_imports_its_own_ops(
     assert service.build_methods(service.AddonInfo(freecad_version="26.3", gui=False))
     assert ops_models.SCHEMA_VERSION == 1
     assert sys.path == path_before
+
+
+def test_committed_manifest_matches_the_staged_tree() -> None:
+    committed = json.loads(build_addon.MANIFEST_PATH.read_text(encoding="utf-8"))
+
+    assert committed == build_addon.staged_hashes(), (
+        "addon-manifest.json is stale: run `python integrations/mcp/freecad/solus/addon/"
+        "build_addon.py --write-manifest`"
+    )
+
+
+def test_write_manifest_round_trips(tmp_path: Path) -> None:
+    target = tmp_path / "m.json"
+
+    written = build_addon.write_manifest(target)
+
+    assert json.loads(target.read_text(encoding="utf-8")) == written
+    assert "Init.py" in written and "ops/models.py" in written
+    assert all(len(h) == 64 for h in written.values())

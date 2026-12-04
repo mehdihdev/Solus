@@ -26,7 +26,13 @@ def _make_source(root: Path) -> fa.AddonSource:
     (addon / "pkg" / "rpc.py").write_text("X = 1\n")
     (ops / "__init__.py").write_text("")
     (ops / "models.py").write_text("Y = 2\n")
-    return fa.AddonSource.from_integrations_root(root)
+    source = fa.AddonSource.from_integrations_root(root)
+    _write_manifest(source)
+    return source
+
+
+def _write_manifest(source: fa.AddonSource) -> None:
+    source.manifest_path.write_text(json.dumps(fa.build_manifest(source)), encoding="utf-8")
 
 
 @pytest.fixture
@@ -54,6 +60,7 @@ def test_source_layout_follows_the_fork_tree(tmp_path: Path) -> None:
     src = fa.AddonSource.from_integrations_root(tmp_path)
     assert src.addon_dir == tmp_path / "freecad" / "solus" / "addon" / "SolusFreeCAD"
     assert src.ops_dir == tmp_path / "freecad" / "solus" / "ops"
+    assert src.manifest_path == tmp_path / "freecad" / "solus" / "addon" / "addon-manifest.json"
 
 
 def test_install_copies_addon_and_ops_and_reports_installed(
@@ -83,6 +90,7 @@ def test_reinstall_replaces_files_and_rotates_the_token(
     first = fa.read_rpc_token(home)
     (_target(mod_dir) / "stale.py").write_text("old")
     (source.addon_dir / "Init.py").write_text("# init v2\n")
+    _write_manifest(source)
     fa.install_addon(source, mod_dir, home=home)
     assert not (_target(mod_dir) / "stale.py").exists()
     assert (_target(mod_dir) / "Init.py").read_text() == "# init v2\n"
@@ -412,3 +420,57 @@ def test_uninstall_covers_every_versioned_mod_dir(
         fa.install_addon(source, mod, home=home)
     assert fa.uninstall_addon(dirs, home=home) is True
     assert not any(_target(mod).exists() for mod in dirs)
+
+
+# --- committed-manifest verification (architecture doc 2.3) ---------------------------------
+
+
+def _assert_refused_untouched(source: fa.AddonSource, mod_dir: Path, home: Path, code: str) -> None:
+    with pytest.raises(fa.AddonError) as err:
+        fa.install_addon(source, mod_dir, home=home)
+    assert err.value.code == code
+    assert not _target(mod_dir).exists()
+    assert fa.read_rpc_token(home) is None
+
+
+def test_source_edited_after_the_manifest_was_generated_is_refused(
+    source: fa.AddonSource, mod_dir: Path, home: Path
+) -> None:
+    (source.addon_dir / "Init.py").write_text("# tampered\n")
+    _assert_refused_untouched(source, mod_dir, home, "unsafe_source")
+
+
+def test_extra_source_file_is_refused(source: fa.AddonSource, mod_dir: Path, home: Path) -> None:
+    (source.ops_dir / "extra.py").write_text("Z = 3\n")
+    _assert_refused_untouched(source, mod_dir, home, "unsafe_source")
+
+
+def test_missing_manifest_is_refused(source: fa.AddonSource, mod_dir: Path, home: Path) -> None:
+    source.manifest_path.unlink()
+    _assert_refused_untouched(source, mod_dir, home, "unsafe_source")
+
+
+def test_malformed_manifest_is_refused(source: fa.AddonSource, mod_dir: Path, home: Path) -> None:
+    source.manifest_path.write_text("[1, 2]")
+    _assert_refused_untouched(source, mod_dir, home, "unsafe_source")
+
+
+def test_staging_rules_skip_tests_and_bytecode_like_the_build(
+    source: fa.AddonSource,
+) -> None:
+    (source.addon_dir / "test_x.py").write_text("assert False\n")
+    (source.addon_dir / "mod.pyc").write_bytes(b"\0")
+    assert set(fa.build_manifest(source)) == {
+        "Init.py",
+        "InitGui.py",
+        "pkg/rpc.py",
+        "ops/__init__.py",
+        "ops/models.py",
+    }
+
+
+def test_the_shipped_tree_matches_its_committed_manifest() -> None:
+    root = Path(__file__).resolve().parents[3] / "integrations" / "mcp"
+    real = fa.AddonSource.from_integrations_root(root)
+    committed = json.loads(real.manifest_path.read_text(encoding="utf-8"))
+    assert fa.build_manifest(real) == committed

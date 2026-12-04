@@ -33,13 +33,17 @@ STATE_DIRNAME = "freecad"
 TOKEN_FILENAME = "rpc-token"  # noqa: S105 - a file name, not a secret
 PORT_FILENAME = "rpc-port"
 RECORD_PREFIX = "addon-manifest-"
+MANIFEST_FILENAME = "addon-manifest.json"
 DEFAULT_RPC_PORT = 9886
 RPC_PORT_RANGE = range(9886, 9896)
 TOKEN_BYTES = 32
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_FILES = 500
 MAX_DEPTH = 8
+# The same staging rules as the fork's `build_addon.py`, so both produce one layout.
 _JUNK_DIRS = frozenset({"__pycache__"})
+_JUNK_SUFFIXES = frozenset({".pyc", ".pyo"})
+_TEST_PREFIX = "test_"
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,256}")
 _PORT_RE = re.compile(r"\d{4,5}")
 _MAX_STATE_FILE_BYTES = 512
@@ -68,11 +72,17 @@ class _UnsafeTreeError(Exception):
 class AddonSource:
     addon_dir: Path
     ops_dir: Path
+    #: The committed `{posix path: sha256}` of the staged tree (`build_addon.py --write-manifest`).
+    manifest_path: Path
 
     @classmethod
     def from_integrations_root(cls, root: Path) -> "AddonSource":
         solus = root / "freecad" / "solus"
-        return cls(addon_dir=solus / "addon" / ADDON_NAME, ops_dir=solus / OPS_DIRNAME)
+        return cls(
+            addon_dir=solus / "addon" / ADDON_NAME,
+            ops_dir=solus / OPS_DIRNAME,
+            manifest_path=solus / "addon" / MANIFEST_FILENAME,
+        )
 
 
 @dataclass(frozen=True)
@@ -162,6 +172,8 @@ def _walk(root: Path, prefix: str, depth: int, out: dict[str, bytes]) -> None:
                 if entry.name not in _JUNK_DIRS:
                     _walk(Path(entry.path), f"{rel}/", depth + 1, out)
             elif entry.is_file(follow_symlinks=False):
+                if entry.name.startswith(_TEST_PREFIX) or Path(entry.name).suffix in _JUNK_SUFFIXES:
+                    continue
                 out[rel] = _read_regular(Path(entry.path))
             else:
                 raise _UnsafeTreeError("not_regular")
@@ -201,6 +213,28 @@ def _collect_source(source: AddonSource) -> dict[str, bytes]:
     if any(rel == OPS_DIRNAME or rel.startswith(f"{OPS_DIRNAME}/") for rel in addon):
         raise AddonError("unsafe_source", "The add-on source collides with the ops folder")
     return {**addon, **ops}
+
+
+def _committed_manifest(source: AddonSource) -> dict[str, str]:
+    try:
+        raw = json.loads(source.manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.error("add-on source manifest unreadable: %s", type(exc).__name__)
+        raise AddonError("unsafe_source", "The add-on source manifest is missing") from exc
+    if not isinstance(raw, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in raw.items()
+    ):
+        raise AddonError("unsafe_source", "The add-on source manifest is malformed")
+    return dict(raw)
+
+
+def _verified_source(source: AddonSource) -> dict[str, bytes]:
+    """The shipped files, refused unless they hash exactly to the committed manifest."""
+    files = _collect_source(source)
+    if {rel: _sha(data) for rel, data in files.items()} != _committed_manifest(source):
+        logger.error("add-on source does not match its committed manifest")
+        raise AddonError("unsafe_source", "The add-on source does not match its manifest")
+    return files
 
 
 def build_manifest(source: AddonSource) -> dict[str, str]:
@@ -261,7 +295,7 @@ def install_addon(source: AddonSource, mod_dir: Path, *, home: Path | None = Non
 
     Nothing is written to the Mod folder or to ~/.solus unless the source passed every check;
     a failure keeps any previous install and token intact."""
-    files = _collect_source(source)
+    files = _verified_source(source)
     target = mod_dir / ADDON_NAME
     _check_target(target)
     manifest = {rel: _sha(data) for rel, data in files.items()}

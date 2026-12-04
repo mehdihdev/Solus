@@ -25,6 +25,8 @@ def root(tmp_path: Path) -> Path:
     ops.mkdir(parents=True)
     (addon / "Init.py").write_text("# init\n")
     (ops / "__init__.py").write_text("")
+    source = fa.AddonSource.from_integrations_root(base)
+    source.manifest_path.write_text(json.dumps(fa.build_manifest(source)), encoding="utf-8")
     return base
 
 
