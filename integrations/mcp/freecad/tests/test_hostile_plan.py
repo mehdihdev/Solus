@@ -303,3 +303,40 @@ def test_validation_is_fast_on_a_maximal_plan() -> None:
     for _ in range(20):
         parse_plan(copy.deepcopy(plan))
     assert (time.perf_counter() - start) / 20 < 0.25
+
+
+# A value the card would show differently from what FreeCAD uses (security finding: approval
+# preview differential). Paths and object names must be shown exactly as they are used, so any
+# value the row renderer would rewrite is refused, never normalised.
+DISPLAY_CHANGING = [
+    pytest.param("a​b", id="zero-width-space"),
+    pytest.param("a‮b", id="rtl-override"),
+    pytest.param("a b", id="line-separator"),
+    pytest.param("ab", id="private-use"),
+    pytest.param('a"b', id="double-quote"),
+    pytest.param("a  b", id="double-space"),
+    pytest.param(" ab", id="leading-space"),
+    pytest.param("ab ", id="trailing-space"),
+    pytest.param("a\tb", id="tab"),
+]
+
+
+@pytest.mark.parametrize("bad", DISPLAY_CHANGING)
+def test_save_path_the_card_would_rewrite_is_refused(bad: str) -> None:
+    plan = camera_mount_plan()
+    _op(plan, "keep")["path"] = f"cad/{bad}.FCStd"
+    assert _code(plan) == "bad_path"
+
+
+@pytest.mark.parametrize("bad", DISPLAY_CHANGING)
+def test_object_name_the_card_would_rewrite_is_refused(bad: str) -> None:
+    plan = camera_mount_plan()
+    _op(plan, "mount")["name"] = bad
+    assert _code(plan) == "bad_text"
+
+
+def test_plain_paths_and_names_still_pass() -> None:
+    plan = camera_mount_plan()
+    _op(plan, "keep")["path"] = "cad/wrist mount v2.FCStd"
+    _op(plan, "mount")["name"] = "Wrist mount v2"
+    parse_plan(plan)

@@ -77,6 +77,7 @@ from .models import (
     Vec2,
     Vec3,
 )
+from .rows import clean_text
 
 __all__ = [
     "Issue",
@@ -134,6 +135,13 @@ def _text(value: Any, path: str, max_len: int, *, min_len: int = 1) -> str:
     return value
 
 
+def _shown_exactly(value: str) -> bool:
+    """True when the approval card shows `value` unchanged. Paths and object names reach FreeCAD,
+    so a value the row renderer would rewrite (format/control/private-use characters, quotes,
+    repeated or edge whitespace) is refused: what the user approves is what is used."""
+    return clean_text(value, len(value) + 1) == value
+
+
 def _matching(value: Any, path: str, pattern: re.Pattern[str], max_len: int) -> str:
     text = _text(value, path, max_len)
     if pattern.match(text) is None:
@@ -155,6 +163,8 @@ def check_workspace_path(value: object, path: str = "path", suffixes: Sequence[s
         if segment.strip(" .") == "":  # empty, '.', '..', '...', '. .' (Windows trims these)
             raise _fail(path, "bad_path")
     if suffixes and not value.lower().endswith(tuple(suffixes)):
+        raise _fail(path, "bad_path")
+    if not all(_shown_exactly(segment) for segment in value.split("/")):
         raise _fail(path, "bad_path")
     return value
 
@@ -208,7 +218,11 @@ class _Obj:
         return None if value is None else _number(value, self.at(key), DIM_MIN, DIM_MAX)
 
     def text(self, key: str, max_len: int) -> str:
-        return _text(self.raw(key), self.at(key), max_len)
+        """A name or title: shown on the card exactly as FreeCAD will use it."""
+        value = _text(self.raw(key), self.at(key), max_len)
+        if not _shown_exactly(value):
+            raise _fail(self.at(key), "bad_text")
+        return value
 
     def label(self) -> str | None:
         value = self.optional("label")
