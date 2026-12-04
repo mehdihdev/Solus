@@ -31,6 +31,7 @@ from solus_api.agent.interfaces import (
     RetrievalFilter,
     TelemetryWindow,
 )
+from solus_api.agent.tools.design_brief import build_design_brief_tool
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import InProcessTool, Tool, ToolException
 from solus_api.checkers.core import run_all
@@ -219,8 +220,8 @@ def build_builtin_tools(
     *,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> list[Tool]:
-    """The four SYS-03 tools bound to ONE project scope, wrapping the real feeds;
-    `session_factory` reads the facts `run_checkers`' matrix dry run judges with."""
+    """The four SYS-03 tools plus `design.brief`, bound to ONE project scope, wrapping the real
+    feeds; `session_factory` reads the facts `run_checkers`' matrix dry run judges with."""
 
     async def query_graph_handler(args: dict[str, Any]) -> dict[str, Any]:
         scope = GraphScope(
@@ -266,4 +267,6 @@ def build_builtin_tools(
         InProcessTool(GET_TELEMETRY_DESCRIPTOR, get_telemetry_handler),
         InProcessTool(RETRIEVE_ERRORS_DESCRIPTOR, retrieve_errors_handler),
         InProcessTool(RUN_CHECKERS_DESCRIPTOR, run_checkers_handler),
+        # SOLUSDEV-331 T8: the design brief, a team-scoped read before any geometry.
+        build_design_brief_tool(session_factory, project_id),
     ]
