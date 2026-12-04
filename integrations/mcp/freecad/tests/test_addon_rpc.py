@@ -1,0 +1,575 @@
+"""SOLUSDEV-331 T3 - the add-on's loopback XML-RPC listener (ADR-045, API doc section 4).
+
+Runs under plain Python (no FreeCAD): the RPC layer is stdlib only and the method table is built
+against a fake FreeCAD shim. A real server is started on an ephemeral loopback port.
+"""
+
+import http.client
+import json
+import os
+import socket
+import sys
+import threading
+import types
+import xmlrpc.client
+from collections.abc import Iterator
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ..solus.addon.SolusFreeCAD import protocol, rpc
+
+TOKEN = "t" * 43
+PACKAGE = "integrations.mcp.freecad.solus.addon.SolusFreeCAD"
+
+
+def _echo_method(params: dict[str, Any], deadline: protocol.Deadline) -> dict[str, Any]:
+    return {"echo": params}
+
+
+def _boom_method(params: dict[str, Any], deadline: protocol.Deadline) -> dict[str, Any]:
+    raise RuntimeError("secret internal detail /Users/someone/file.step")
+
+
+def _typed_method(params: dict[str, Any], deadline: protocol.Deadline) -> dict[str, Any]:
+    raise protocol.AddonError("stale_plan")
+
+
+METHODS = {
+    "solus.echo": rpc.MethodSpec(handler=_echo_method, timeout_s=5, on_gui=False),
+    "solus.boom": rpc.MethodSpec(handler=_boom_method, timeout_s=5, on_gui=False),
+    "solus.typed": rpc.MethodSpec(handler=_typed_method, timeout_s=5, on_gui=False),
+}
+
+
+@pytest.fixture
+def server() -> Iterator[rpc.RpcServer]:
+    instance = rpc.RpcServer(METHODS, TOKEN, rpc.InlineDispatcher(), ports=(0,))
+    instance.start()
+    yield instance
+    instance.stop()
+
+
+def _addon_post(
+    server: rpc.RpcServer,
+    body: bytes,
+    *,
+    token: str | None = TOKEN,
+    headers: dict[str, str] | None = None,
+    path: str = "/RPC2",
+) -> tuple[int, bytes]:
+    merged = {"Content-Type": "text/xml"}
+    if token is not None:
+        merged["Authorization"] = f"Bearer {token}"
+    merged.update(headers or {})
+    connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+    try:
+        connection.request("POST", path, body=body, headers=merged)
+        response = connection.getresponse()
+        return response.status, response.read()
+    finally:
+        connection.close()
+
+
+def _xml(method: str, *params: Any) -> bytes:
+    return xmlrpc.client.dumps(params, methodname=method).encode()
+
+
+def _addon_call(server: rpc.RpcServer, method: str, *params: Any) -> Any:
+    status, data = _addon_post(server, _xml(method, *params))
+    assert status == 200, status
+    (value,), _ = xmlrpc.client.loads(data)
+    return value
+
+
+def _addon_envelope(server: rpc.RpcServer, method: str, payload: object) -> dict[str, Any]:
+    result = json.loads(_addon_call(server, method, json.dumps(payload)))
+    assert isinstance(result, dict)
+    return result
+
+
+def _fault_code(data: bytes) -> int:
+    with pytest.raises(xmlrpc.client.Fault) as raised:
+        xmlrpc.client.loads(data)
+    return int(raised.value.faultCode)
+
+
+# --- token ---------------------------------------------------------------------------------
+
+
+def test_a_missing_token_is_401_and_never_reaches_a_method(server: rpc.RpcServer) -> None:
+    status, data = _addon_post(server, _xml("solus.echo", "{}"), token=None)
+
+    assert status == 401
+    assert b"echo" not in data
+
+
+@pytest.mark.parametrize("token", ["wrong", "", "t" * 42, "t" * 44, "é" * 43])
+def test_a_wrong_token_is_401(server: rpc.RpcServer, token: str) -> None:
+    status, _ = _addon_post(server, _xml("solus.echo", "{}"), token=token)
+
+    assert status == 401
+
+
+def test_a_non_bearer_scheme_is_401(server: rpc.RpcServer) -> None:
+    status, _ = _addon_post(
+        server,
+        _xml("solus.echo", "{}"),
+        token=None,
+        headers={"Authorization": f"Basic {TOKEN}"},
+    )
+
+    assert status == 401
+
+
+def test_the_right_token_reaches_the_method(server: rpc.RpcServer) -> None:
+    result = _addon_envelope(server, "solus.echo", {"a": 1})
+
+    assert result == {"ok": True, "result": {"echo": {"a": 1}}}
+
+
+def test_token_comparison_is_exact_and_constant_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[bytes, bytes]] = []
+    real = rpc.hmac.compare_digest
+
+    def spy(a: bytes, b: bytes) -> bool:
+        seen.append((a, b))
+        return real(a, b)
+
+    monkeypatch.setattr(rpc.hmac, "compare_digest", spy)
+
+    assert rpc.token_matches("abc", "abc")
+    assert not rpc.token_matches("abd", "abc")
+    assert not rpc.token_matches("", "abc")
+    assert len(seen) == 3
+
+
+# --- loopback only -------------------------------------------------------------------------
+
+
+def test_the_listener_is_bound_to_loopback_only(server: rpc.RpcServer) -> None:
+    assert server.bound_host == "127.0.0.1"
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "", "::", "192.168.1.5", "localhost"])  # noqa: S104
+def test_a_non_loopback_bind_address_is_refused(host: str) -> None:
+    with pytest.raises(ValueError):
+        rpc.RpcServer(METHODS, TOKEN, rpc.InlineDispatcher(), host=host, ports=(0,))
+
+
+def test_a_browser_origin_is_403(server: rpc.RpcServer) -> None:
+    status, _ = _addon_post(
+        server, _xml("solus.echo", "{}"), headers={"Origin": "https://evil.example"}
+    )
+
+    assert status == 403
+
+
+def test_a_non_loopback_host_header_is_403(server: rpc.RpcServer) -> None:
+    status, _ = _addon_post(
+        server, _xml("solus.echo", "{}"), headers={"Host": "attacker.example:9886"}
+    )
+
+    assert status == 403
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:9886", "localhost:9886", "[::1]:9886"])
+def test_loopback_host_headers_are_accepted(server: rpc.RpcServer, host: str) -> None:
+    status, _ = _addon_post(server, _xml("solus.echo", "{}"), headers={"Host": host})
+
+    assert status == 200
+
+
+def test_a_non_xml_content_type_is_415(server: rpc.RpcServer) -> None:
+    status, _ = _addon_post(
+        server, _xml("solus.echo", "{}"), headers={"Content-Type": "application/json"}
+    )
+
+    assert status == 415
+
+
+def test_other_paths_and_verbs_are_refused(server: rpc.RpcServer) -> None:
+    assert _addon_post(server, _xml("solus.echo", "{}"), path="/other")[0] == 404
+    connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+    connection.request("GET", "/RPC2", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert connection.getresponse().status in (404, 405, 501)
+    connection.close()
+
+
+# --- method allowlist ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "execute_code",
+        "solus.execute_code",
+        "system.listMethods",
+        "system.multicall",
+        "solus.__class__",
+        "__import__",
+        "solus.unknown",
+    ],
+)
+def test_only_registered_methods_are_callable(server: rpc.RpcServer, method: str) -> None:
+    status, data = _addon_post(server, _xml(method, "{}"))
+
+    assert status == 200
+    assert _fault_code(data) == -32601
+
+
+@pytest.mark.parametrize(
+    "name", ["execute_code", "exec", "solus.execute_code", "solus.eval", "solus.macro", "x.y"]
+)
+def test_a_method_table_with_a_bad_name_is_refused(name: str) -> None:
+    with pytest.raises(ValueError):
+        rpc.RpcServer(
+            {name: rpc.MethodSpec(handler=_echo_method, timeout_s=1)},
+            TOKEN,
+            rpc.InlineDispatcher(),
+            ports=(0,),
+        )
+
+
+@pytest.fixture
+def addon_modules(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType]:
+    """Import `service` against fake FreeCAD modules, then forget everything that imported them."""
+    for name in ("FreeCAD", "Part", "PartDesign", "Sketcher", "FreeCADGui"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    before = set(sys.modules)
+    service = import_module(f"{PACKAGE}.service")
+    yield service
+    for name in set(sys.modules) - before:
+        if name.startswith(PACKAGE):
+            del sys.modules[name]
+
+
+def _table(service: types.ModuleType, *, gui: bool = True) -> dict[str, rpc.MethodSpec]:
+    table: dict[str, rpc.MethodSpec] = service.build_methods(
+        service.AddonInfo(freecad_version="26.3", gui=gui)
+    )
+    return table
+
+
+def test_the_real_method_table_is_the_fixed_documented_set(
+    addon_modules: types.ModuleType,
+) -> None:
+    table = _table(addon_modules)
+
+    assert set(table) == {
+        "solus.hello",
+        "solus.status",
+        "solus.list_documents",
+        "solus.fingerprint",
+        "solus.inspect_document",
+        "solus.inspect_step",
+        "solus.measure",
+        "solus.check_clearance",
+        "solus.export_document",
+        "solus.get_view",
+        "solus.build",
+        "solus.save_document",
+    }
+    assert not any("exec" in name or "eval" in name or "macro" in name for name in table)
+
+
+def test_documented_deadlines(addon_modules: types.ModuleType) -> None:
+    table = _table(addon_modules)
+
+    assert table["solus.build"].timeout_s == 120
+    assert table["solus.get_view"].timeout_s == 30
+    assert table["solus.inspect_step"].timeout_s == 60
+    assert table["solus.export_document"].timeout_s == 60
+    assert table["solus.measure"].timeout_s == 15
+
+
+def test_hello_reports_protocol_and_methods(addon_modules: types.ModuleType) -> None:
+    table = _table(addon_modules, gui=False)
+
+    result = table["solus.hello"].handler({}, protocol.Deadline.after(5))
+
+    assert result["protocol_version"] == 1
+    assert result["gui"] is False
+    assert result["freecad_version"] == "26.3"
+    assert sorted(result["methods"]) == sorted(table)
+    assert len(result["instance_id"]) >= 16
+
+
+def test_methods_reject_unknown_fields(addon_modules: types.ModuleType) -> None:
+    table = _table(addon_modules)
+
+    with pytest.raises(protocol.AddonError) as raised:
+        table["solus.fingerprint"].handler(
+            {"document": "Mount", "extra": 1}, protocol.Deadline.after(5)
+        )
+
+    assert raised.value.code == "invalid_plan"
+
+
+@pytest.mark.parametrize("name", ["", "1abc", "has space", "a" * 65, "../x", "a;b"])
+def test_methods_validate_document_names(addon_modules: types.ModuleType, name: str) -> None:
+    table = _table(addon_modules)
+
+    with pytest.raises(protocol.AddonError) as raised:
+        table["solus.fingerprint"].handler({"document": name}, protocol.Deadline.after(5))
+
+    assert raised.value.code == "invalid_plan"
+
+
+# --- payload bounds ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("params", [(), ("{}", "{}"), (1,), ([],)])
+def test_params_must_be_exactly_one_string(server: rpc.RpcServer, params: tuple[Any, ...]) -> None:
+    _, data = _addon_post(server, _xml("solus.echo", *params))
+
+    assert _fault_code(data) == -32602
+
+
+def test_a_param_over_256_kib_is_refused(server: rpc.RpcServer) -> None:
+    payload = json.dumps({"x": "a" * protocol.MAX_PARAM_BYTES})
+
+    status, data = _addon_post(server, _xml("solus.echo", payload))
+
+    assert status == 200
+    assert _fault_code(data) == -32602
+
+
+def test_a_request_body_over_the_cap_is_413(server: rpc.RpcServer) -> None:
+    sock = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    sock.sendall(
+        b"POST /RPC2 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/xml\r\n"
+        + f"Authorization: Bearer {TOKEN}\r\n".encode()
+        + f"Content-Length: {protocol.MAX_REQUEST_BODY_BYTES + 1}\r\n\r\n".encode()
+    )
+    reply = sock.recv(64)
+    sock.close()
+
+    assert b" 413 " in reply
+
+
+def test_a_missing_content_length_is_411(server: rpc.RpcServer) -> None:
+    sock = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    sock.sendall(
+        b"POST /RPC2 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/xml\r\n"
+        + f"Authorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n".encode()
+    )
+    reply = sock.recv(64)
+    sock.close()
+
+    assert b" 411 " in reply
+
+
+@pytest.mark.parametrize("payload", ["not json", "[1,2]", '"str"', "NaN", '{"a": Infinity}'])
+def test_a_non_object_or_non_finite_json_is_invalid(server: rpc.RpcServer, payload: str) -> None:
+    result = json.loads(_addon_call(server, "solus.echo", payload))
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "invalid_plan"
+
+
+def test_malformed_xml_is_a_parse_fault(server: rpc.RpcServer) -> None:
+    status, data = _addon_post(server, b"<methodCall><oops")
+
+    assert status == 200
+    assert _fault_code(data) == -32700
+
+
+# --- error handling ------------------------------------------------------------------------
+
+
+def test_an_internal_error_never_leaks_its_message(server: rpc.RpcServer) -> None:
+    logged: list[str] = []
+    server.log = logged.append
+
+    result = _addon_envelope(server, "solus.boom", {})
+
+    assert result["ok"] is False
+    assert result["error"]["code"] == "op_failed"
+    assert "secret" not in json.dumps(result)
+    assert "/Users" not in json.dumps(result)
+    assert logged and "RuntimeError" in logged[0]
+
+
+def test_a_typed_error_passes_through(server: rpc.RpcServer) -> None:
+    result = _addon_envelope(server, "solus.typed", {})
+
+    assert result["error"]["code"] == "stale_plan"
+
+
+# --- token file ----------------------------------------------------------------------------
+
+
+def _write_token_file(directory: Path, content: str, mode: int = 0o600) -> Path:
+    path = directory / "rpc-token"
+    path.write_text(content, encoding="utf-8")
+    os.chmod(path, mode)
+    return path
+
+
+def test_load_token_reads_a_private_file(tmp_path: Path) -> None:
+    _write_token_file(tmp_path, TOKEN + "\n")
+
+    assert rpc.load_token(tmp_path) == TOKEN
+
+
+def test_load_token_refuses_a_short_token(tmp_path: Path) -> None:
+    _write_token_file(tmp_path, "short")
+
+    with pytest.raises(rpc.TokenError):
+        rpc.load_token(tmp_path)
+
+
+def test_load_token_refuses_a_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(rpc.TokenError):
+        rpc.load_token(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX modes")
+def test_load_token_refuses_a_group_or_world_readable_file(tmp_path: Path) -> None:
+    _write_token_file(tmp_path, TOKEN, mode=0o644)
+
+    with pytest.raises(rpc.TokenError):
+        rpc.load_token(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks")
+def test_load_token_refuses_a_symlink(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.write_text(TOKEN, encoding="utf-8")
+    os.chmod(real, 0o600)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "rpc-token").symlink_to(real)
+
+    with pytest.raises(rpc.TokenError):
+        rpc.load_token(state)
+
+
+# --- ports ---------------------------------------------------------------------------------
+
+
+def test_the_server_walks_to_the_next_free_port_and_records_it(tmp_path: Path) -> None:
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    taken = blocker.getsockname()[1]
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    candidate = probe.getsockname()[1]
+    probe.close()
+    instance = rpc.RpcServer(
+        METHODS, TOKEN, rpc.InlineDispatcher(), ports=(taken, candidate), state_dir=tmp_path
+    )
+    try:
+        assert instance.start() == candidate
+        assert (tmp_path / "rpc-port").read_text(encoding="utf-8").strip() == str(candidate)
+    finally:
+        instance.stop()
+        blocker.close()
+
+
+def test_all_ports_busy_is_an_error() -> None:
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    instance = rpc.RpcServer(
+        METHODS, TOKEN, rpc.InlineDispatcher(), ports=(blocker.getsockname()[1],)
+    )
+    try:
+        with pytest.raises(OSError):
+            instance.start()
+    finally:
+        blocker.close()
+
+
+# --- GUI-thread dispatcher -----------------------------------------------------------------
+
+
+def test_the_gui_dispatcher_runs_work_only_when_pumped() -> None:
+    dispatcher = rpc.GuiDispatcher()
+    results: list[object] = []
+    ran_on: list[int] = []
+
+    def work(deadline: protocol.Deadline) -> dict[str, Any]:
+        ran_on.append(threading.get_ident())
+        return {"v": 1}
+
+    worker = threading.Thread(target=lambda: results.append(dispatcher.submit(work, 5.0)))
+    worker.start()
+    assert dispatcher.wait_for_work(2.0)
+    assert not ran_on
+    dispatcher.pump()
+    worker.join(5)
+
+    assert results == [{"v": 1}]
+    assert ran_on == [threading.get_ident()]
+
+
+def test_the_gui_dispatcher_times_out_when_nothing_pumps() -> None:
+    dispatcher = rpc.GuiDispatcher(grace_s=0.05)
+
+    with pytest.raises(protocol.AddonError) as raised:
+        dispatcher.submit(lambda d: {}, 0.05)
+
+    assert raised.value.details["reason"] == "rpc_timeout"
+
+
+def test_a_timed_out_task_is_skipped_when_pumped_later() -> None:
+    dispatcher = rpc.GuiDispatcher(grace_s=0.05)
+    ran: list[int] = []
+
+    def work(deadline: protocol.Deadline) -> dict[str, Any]:
+        ran.append(1)
+        return {}
+
+    with pytest.raises(protocol.AddonError):
+        dispatcher.submit(work, 0.05)
+    dispatcher.pump()
+
+    assert ran == []
+
+
+def test_a_task_exception_is_returned_to_the_caller() -> None:
+    dispatcher = rpc.GuiDispatcher()
+
+    def work(deadline: protocol.Deadline) -> dict[str, Any]:
+        raise protocol.AddonError("stale_plan")
+
+    box: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            dispatcher.submit(work, 5.0)
+        except protocol.AddonError as error:
+            box.append(error)
+
+    worker = threading.Thread(target=call)
+    worker.start()
+    assert dispatcher.wait_for_work(2.0)
+    dispatcher.pump()
+    worker.join(5)
+
+    assert isinstance(box[0], protocol.AddonError) and box[0].code == "stale_plan"
+
+
+def _submit_quietly(dispatcher: rpc.GuiDispatcher, timeout: float) -> None:
+    try:
+        dispatcher.submit(lambda d: {}, timeout)
+    except protocol.AddonError:
+        pass
+
+
+def test_the_gui_dispatcher_bounds_its_queue() -> None:
+    dispatcher = rpc.GuiDispatcher(max_pending=1, grace_s=0.05)
+    first = threading.Thread(target=_submit_quietly, args=(dispatcher, 0.5))
+    first.start()
+    assert dispatcher.wait_for_work(2.0)
+
+    with pytest.raises(protocol.AddonError) as raised:
+        dispatcher.submit(lambda d: {}, 0.05)
+
+    assert raised.value.details["reason"] == "rpc_timeout"
+    first.join(5)
