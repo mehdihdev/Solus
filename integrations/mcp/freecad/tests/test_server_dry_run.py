@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from .plan_samples import camera_mount_plan  # isort: skip
+from .freecad_paths import overlay_module  # isort: skip
 from .test_server_support import (  # isort: skip
     FP_A,
     FP_B,
@@ -18,7 +19,6 @@ from .test_server_support import (  # isort: skip
     FakeAddon,
     fake_addon,
     make_server,
-    overlay_module,
     text_of,
 )
 

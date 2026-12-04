@@ -47,7 +47,7 @@ def test_unknown_tool_is_refused_not_dispatched() -> None:
     result = asyncio.run(make_server(None, None).call("execute_code", {"code": "1"}))
 
     assert result.isError is True
-    assert result.content[0].text.startswith("invalid_plan: ")  # type: ignore[union-attr]
+    assert result.content[0].text.startswith("invalid_plan: ")
 
 
 def test_the_mcp_server_lists_tools_through_the_sdk_handlers() -> None:
@@ -58,4 +58,4 @@ def test_the_mcp_server_lists_tools_through_the_sdk_handlers() -> None:
     handler = mcp_server.request_handlers[types.ListToolsRequest]
     result = asyncio.run(handler(types.ListToolsRequest(method="tools/list")))
 
-    assert {tool.name for tool in result.root.tools} == set(_allowlist())  # type: ignore[attr-defined]
+    assert {tool.name for tool in result.root.tools} == set(_allowlist())
