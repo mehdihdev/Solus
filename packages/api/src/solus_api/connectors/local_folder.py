@@ -75,7 +75,7 @@ MAX_LISTED_CAD_FILES: Final = 100
 MAX_LISTED_TOP_DIRS: Final = 50
 NO_SIGNAL_MESSAGE: Final = "this machine's Solus companion is not connected"
 
-ToolName = Literal["kicad", "altium", "cad", "arduino", "python"]
+ToolName = Literal["kicad", "altium", "cad", "freecad", "arduino", "python"]
 HostName = Literal["github", "gitlab", "other"]
 
 #: Graph kinds this connector lands, by tool — read by the routes to know which
@@ -84,6 +84,7 @@ PROJECT_KINDS: Final[dict[ToolName, str]] = {
     "kicad": "kicad_project",
     "altium": "altium_project",
     "cad": "cad_folder",
+    "freecad": "freecad_project",  # SOLUSDEV-331: one node per .FCStd document
     "arduino": "arduino_sketch",
     "python": "python_code",
 }
@@ -451,6 +452,23 @@ def _cad_folders(files: list[ScannedFile], root_name: str) -> list[tuple[EntityO
     return out
 
 
+def _freecad_projects(files: list[ScannedFile]) -> list[tuple[EntityOut, str]]:
+    """One node per `.FCStd` document, keyed by its folder-relative path (two folders may each
+    hold a `Mount.FCStd`); the file itself is what FreeCAD opens."""
+    out: list[tuple[EntityOut, str]] = []
+    for file in sorted(files, key=lambda f: f.path):
+        directory = _dir_of(file.path)
+        entity = EntityOut(
+            source_key=f"freecad:{file.path}",
+            type=PROJECT_KINDS["freecad"],
+            domain=Domain.MECHANICAL,
+            name=PurePosixPath(file.path).stem or "freecad",
+            properties={"path": directory or ".", "project_file": file.path},
+        )
+        out.append((entity, file.path))
+    return out
+
+
 def _arduino_sketches(files: list[ScannedFile], root_name: str) -> list[tuple[EntityOut, str]]:
     by_dir: dict[str, list[str]] = defaultdict(list)
     for file in files:
@@ -614,6 +632,7 @@ def derive_local_graph(
         *_kicad_projects(by_tool["kicad"]),
         *_altium_projects(by_tool["altium"]),
         *_cad_folders(by_tool["cad"], scan.root_name),
+        *_freecad_projects(by_tool["freecad"]),
         *_arduino_sketches(by_tool["arduino"], scan.root_name),
         *_python_code(by_tool["python"], scan.root_name),
     ]

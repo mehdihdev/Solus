@@ -53,6 +53,10 @@ _COMPLETE_PREVIEW_TOOLS: Final = frozenset(
         "kicad.place_footprints",
         "kicad.add_tracks",
         "kicad.add_zone",
+        # SOLUSDEV-331 (ADR-045): FreeCAD's two writes are built from the add-on's own dry run:
+        # the whole design plan, never argument rows.
+        "freecad.build_design",
+        "freecad.save_document",
         "code.git_commit",
         "code.git_push",
         "code.arduino_prepare",
