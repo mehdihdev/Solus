@@ -45,7 +45,9 @@ except ImportError:  # pragma: no cover - script mode under bin/launch
         tools_installed,
     )
     from solus.launch import open_in_tool  # type: ignore[import-not-found, no-redef, unused-ignore]
-    from solus.roster import TOOL_ROSTER  # type: ignore[import-not-found, no-redef, unused-ignore]
+    from solus.roster import (  # type: ignore[import-not-found, no-redef, attr-defined, unused-ignore]
+        TOOL_ROSTER,
+    )
     from solus.scan import (  # type: ignore[import-not-found, no-redef, unused-ignore]
         SCHEMA_VERSION,
         folder_digest,

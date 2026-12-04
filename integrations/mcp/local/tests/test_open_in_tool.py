@@ -45,7 +45,7 @@ def root(tmp_path: Path) -> Path:
 def _open(
     root: Path, path: str, tool: str, *, platform: str, rec: Recorder, installed: dict[str, str]
 ) -> dict[str, Any]:
-    return launch.open_in_tool(
+    result: dict[str, Any] = launch.open_in_tool(
         root,
         path,
         tool,
@@ -54,6 +54,7 @@ def _open(
         startfile=rec.startfile,
         find=_find(installed),
     )
+    return result
 
 
 def test_macos_kicad_argv(root: Path) -> None:
