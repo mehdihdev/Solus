@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 
 _FORK_DIR = Path(__file__).resolve().parents[2]
-_EX_SOFTWARE = 70
 
 
 def _bootstrap_sys_path() -> None:
@@ -27,8 +26,16 @@ def _bootstrap_sys_path() -> None:
 
 def main() -> int:
     _bootstrap_sys_path()
-    sys.stderr.write("freecad server: not implemented yet (SOLUSDEV-331 T4)\n")
-    return _EX_SOFTWARE
+    import asyncio
+    import importlib
+    import logging
+    import os
+
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO)  # stdout is the MCP channel
+    serve = importlib.import_module("solus.server.server").serve  # fork dir is on sys.path now
+
+    asyncio.run(serve(dict(os.environ)))
+    return 0
 
 
 if __name__ == "__main__":
