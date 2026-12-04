@@ -167,9 +167,7 @@ Output:
   "area_mm2": 2890.1,
   "solid_count": 1,
   "face_count": 38,
-  "planar_faces": [
-    { "normal": [0, 0, 1], "centroid_mm": [15, 10, 12], "area_mm2": 410.2 }
-  ],
+  "planar_faces": [{ "normal": [0, 0, 1], "centroid_mm": [15, 10, 12], "area_mm2": 410.2 }],
   "cylindrical_faces": [
     {
       "axis_point_mm": [5, 5, 0],
@@ -386,14 +384,14 @@ inside FreeCAD's bundled Python), schema `plan_schema.json` beside it. It is pro
 
 ### 3.2 Bounds
 
-| Kind       | Range            | Fields                                                                                                                                                            |
-| ---------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| dimension  | 0.01 .. 2000 mm  | `length_mm`, `depth_mm`, `diameter_mm`, `radius_mm`, `size_mm`, `width`, `height`, `length` (slot), geometry radii                                                |
-| coordinate | -2000 .. 2000 mm | every point component, `offset_mm`, `shift_mm`, `near`, `distance_x/y` value                                                                                      |
-| angle      | per field        | `rotation_deg` -360..360; `taper_deg` -45..45; arc `start_deg`/`end_deg` -360..360; slot `angle_deg` -360..360; constraint `angle` value 0..360 exclusive of 0    |
-| counts     | fixed            | at most 60 ops; at most 64 geometry items and 128 constraints per sketch; at most 32 hole positions; at most 16 edge selectors |
-| text       | fixed            | `label`/`title` 120, names 64, paths 512                                                                                                                          |
-| plan size  | fixed            | canonical JSON at most 128 KiB                                                                                                                                    |
+| Kind       | Range            | Fields                                                                                                                                                         |
+| ---------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| dimension  | 0.01 .. 2000 mm  | `length_mm`, `depth_mm`, `diameter_mm`, `radius_mm`, `size_mm`, `width`, `height`, `length` (slot), geometry radii                                             |
+| coordinate | -2000 .. 2000 mm | every point component, `offset_mm`, `shift_mm`, `near`, `distance_x/y` value                                                                                   |
+| angle      | per field        | `rotation_deg` -360..360; `taper_deg` -45..45; arc `start_deg`/`end_deg` -360..360; slot `angle_deg` -360..360; constraint `angle` value 0..360 exclusive of 0 |
+| counts     | fixed            | at most 60 ops; at most 64 geometry items and 128 constraints per sketch; at most 32 hole positions; at most 16 edge selectors                                 |
+| text       | fixed            | `label`/`title` 120, names 64, paths 512                                                                                                                       |
+| plan size  | fixed            | canonical JSON at most 128 KiB                                                                                                                                 |
 
 A value outside its range, non-finite, or of the wrong type is `invalid_plan`. Bounds are
 checked by the validator in the fork **and** again by the add-on.
@@ -491,7 +489,7 @@ only if a constraint refers to it, otherwise an id is assigned `g1`, `g2`, ... i
 | `type`   | Fields                                               | Notes                                                                                                                                                        |
 | -------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `line`   | `start`, `end`                                       | length at least 0.01                                                                                                                                         |
-| `arc`    | `center`, `radius`, `start_deg`, `end_deg`           | counter-clockwise from `start_deg` to `end_deg`; sweep must be greater than 0 and at most 360                                                                |
+| `arc`    | `center`, `radius`, `start_deg`, `end_deg`           | counter-clockwise from `start_deg` to `end_deg`; the sweep is `(end_deg - start_deg) mod 360` and must not be 0 (use a `circle` for a full turn)             |
 | `circle` | `center`, `radius`                                   |                                                                                                                                                              |
 | `rect`   | `origin`, `width`, `height`                          | axis-aligned in the sketch frame, `origin` is the lower-left corner; expands to 4 lines with coincident, horizontal and vertical constraints already applied |
 | `slot`   | `center`, `length`, `width`, `angle_deg` (default 0) | `length` is the overall length including both round ends and must exceed `width`                                                                             |
@@ -533,7 +531,7 @@ A ref to a missing geometry, a part the type lacks, or the wrong arity or type i
 | ------------- | ------- | ---------------------------------------------------------------------------- |
 | `sketch`      | id      | a `sketch` op                                                                |
 | `depth_mm`    | number  | dimension; exactly one of `depth_mm` and `through_all`                       |
-| `through_all` | boolean | `true` only                                                                  |
+| `through_all` | boolean | `true`; `false` counts as absent                                             |
 | `direction`   | enum    | `into` (default, opposite the sketch normal, into the material), `symmetric` |
 
 #### `hole`
@@ -545,7 +543,7 @@ A ref to a missing geometry, a part the type lacks, or the wrong arity or type i
 | `positions`   | array of `[x,y,z]` | 1..32 coordinate points, projected onto the face plane; each must lie inside the face (else `op_failed` `position_outside_face`) |
 | `diameter_mm` | number             | dimension                                                                                                                        |
 | `depth_mm`    | number             | dimension; exactly one of `depth_mm` and `through_all`                                                                           |
-| `through_all` | boolean            | `true` only                                                                                                                      |
+| `through_all` | boolean            | `true`; `false` counts as absent                                                                                                 |
 | `counterbore` | object, optional   | `{"diameter_mm":number,"depth_mm":number}`; diameter greater than `diameter_mm`; depth less than the hole depth when blind       |
 
 #### `fillet` and `chamfer`
@@ -656,21 +654,26 @@ silent truncation: if the human cannot review all of it, it does not run).
 Merging rule: a `sketch` immediately followed by the `pad` or `pocket` that consumes it is
 one row. Every other op is one row.
 
+Long rows wrap onto continuation rows (same `kind`, two-space indent, no more than 160
+characters each); nothing is cut. A sketch row lists every geometry item and every dimensional
+constraint and counts the geometric ones. An explicit JSON `null` for an optional plan field
+counts as absent (the round-trip form of `to_dict()`).
+
 Templates (numbers printed with up to 3 significant decimals, trailing zeros removed, as
 `40`, `2.5`, `0.125`):
 
-| Row                       | Text                                                                                                                       |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| document (new / existing) | `New document WristMount` / `Edit document WristMount`                                                                     |
-| `body`                    | `Body "Mount"` / `Continue body "Mount"`                                                                                   |
-| `import_step`             | `Import cad/so101/wrist.step as body "Wrist"`                                                                              |
-| sketch + pad              | `Sketch on XY plane (rectangle 40 x 30 mm, circle diameter 6 mm) then pad 5 mm`                                            |
-| sketch + pocket           | `Sketch on face (normal 0 0 1 near 10 5 5) (slot 20 x 5 mm) then pocket through all`                                       |
-| lone sketch               | `Sketch on XZ plane +2 mm (arc radius 8 mm, line 12 mm)`                                                                   |
-| `hole`                    | `Hole diameter 3.2 mm, depth 8 mm at 2 positions on face (normal 0 0 1 near 10 5 5), counterbore diameter 6 mm depth 2 mm` |
-| `fillet` / `chamfer`      | `Fillet radius 2 mm on 4 edges` / `Chamfer 1 mm on 2 edges`                                                                |
-| `place`                   | `Place body "Mount" face (normal 0 0 -1 near 0 0 0) onto plane XY, offset 1 mm, rotate 90 deg`                             |
-| `save`                    | `Save to cad/mount.FCStd` / `Save in place`                                                                                |
+| Row                       | Text                                                                                                                                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| document (new / existing) | `New document WristMount` / `Edit document WristMount`                                                                                                                                                                    |
+| `body`                    | `Body "Mount"` / `Continue body "Mount"`                                                                                                                                                                                  |
+| `import_step`             | `Import cad/so101/wrist.step as body "Wrist"`                                                                                                                                                                             |
+| sketch + pad              | `Sketch on XY plane (rectangle 40 x 30 mm at (0, 0), circle diameter 6 mm at (10, 15)) then pad 5 mm`                                                                                                                     |
+| sketch + pocket           | `Sketch on face (normal 0 0 1 near 10 5 5) (slot 20 x 5 mm at (10, 5)) then pocket through all`                                                                                                                           |
+| lone sketch               | `Sketch on XZ plane offset 2 mm (arc radius 8 mm center (0, 0) from 0 to 90 deg, line (0, 0) to (12, 0))`                                                                                                                 |
+| `hole`                    | `Hole diameter 3.2 mm depth 8 mm at 2 positions on face (normal 0 0 1 near 10 5 5), counterbore diameter 6 mm depth 2 mm` (`through all` replaces `depth 8 mm`)                                                           |
+| `fillet` / `chamfer`      | `Fillet radius 2 mm on 4 edges` / `Chamfer 1 mm on 2 edges`                                                                                                                                                               |
+| `place`                   | `Place body "Mount" face (normal 0 0 -1 near 0 0 0) onto XY plane at 3 mm, offset 1 mm, shift (1, 2, 3), rotate 90 deg` (each clause only when nonzero; a face target reads `onto face (normal ... near ...) of <op id>`) |
+| `save`                    | `Save to cad/mount.FCStd` / `Save in place`                                                                                                                                                                               |
 
 Result rows (added at preview, `kind: result`): `Bounding box 40 x 30 x 5 mm`,
 `Volume 5812.4 mm^3`, `Interference: none` or `Interference: 1 pair (Body / Camera, 12.5 mm^3)`,
@@ -708,7 +711,8 @@ Raised as `<code>: <fixed explanation>` (section 1). The first five are the stab
 `invalid_plan` issue codes include `unknown_field`, `missing_field`, `wrong_type`,
 `out_of_range`, `not_finite`, `too_many_ops`, `duplicate_id`, `dangling_reference`,
 `forward_reference`, `wrong_reference_kind`, `bad_constraint`, `preview_too_large`,
-`save_not_last`, `save_needs_path`, `bad_path`, `string_too_long`.
+`save_not_last`, `save_needs_path`, `bad_path`, `string_too_long`, `bad_value`, `bad_text`,
+`bad_geometry`, `conflicting_fields`, `too_many_items`, `plan_too_large`, `unknown_op`.
 
 Fixed explanations only: no paths, design contents or ingested text are ever embedded in an
 error message.
