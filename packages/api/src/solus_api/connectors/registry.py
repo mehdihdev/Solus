@@ -297,6 +297,7 @@ def build_registry(
     """The default registry. Code hosts shipped (SOLUSDEV-103/104); the rest of
     the roster (KiCad, Onshape, ROS) registers here as each connector lands."""
     from solus_api.connectors.altium import AltiumConnector
+    from solus_api.connectors.freecad import FreecadConnector
     from solus_api.connectors.github import GitHubConnector
     from solus_api.connectors.gitlab import GitLabConnector
     from solus_api.connectors.kicad import KicadConnector
@@ -323,6 +324,8 @@ def build_registry(
     registry.register("altium", AltiumConnector)
     # KiCad (SOLUSDEV-100) — committed-export EDA connector, XML netlist parse.
     registry.register("kicad", KicadConnector)
+    # FreeCAD (SOLUSDEV-331) — mechanical CAD from a saved .FCStd (Document.xml only).
+    registry.register("freecad", FreecadConnector)
     # Onshape (SOLUSDEV-96 / CAD-01) — thin-API mechanical CAD: OAuth, detect
     # change on the microversion, fetch a STEP export, then the SHARED parser.
     registry.register(
@@ -372,6 +375,10 @@ def build_registry(
         registry.register_scoped(
             "kicad",
             lambda ctx: KicadConnector(acquirer=acquirer_factory(ctx, "kicad.export_netlist")),
+        )
+        registry.register_scoped(
+            "freecad",
+            lambda ctx: FreecadConnector(acquirer=acquirer_factory(ctx, "freecad.export_document")),
         )
         registry.register_scoped(
             "altium",
