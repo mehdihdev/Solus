@@ -61,7 +61,12 @@ SERVER_NAME = "Solus Local"
 #: The `tool` a refusal echoes back is caller input: bound it.
 MAX_TOOL_NAME_ECHO = 64
 
-_NO_TOOLS: dict[str, bool] = {"kicad": False, "altium": False, "vscode": False}
+_NO_TOOLS: dict[str, bool] = {
+    "kicad": False,
+    "altium": False,
+    "vscode": False,
+    "freecad": False,
+}
 
 
 def _empty_digest() -> str:

@@ -56,6 +56,11 @@ after checking the interpreter resolves inside `mcp-envs/`, the directory is own
 env stamp matches this lockfile (ADR-031 amendment 2026-11-19). The launchers perform zero
 network I/O and no installs.
 
+- SOLUSDEV-331 (2026-12-04): `open_in_tool` and the empty-scan `tools_installed` shape gain
+  `freecad` (`launch.py` SUPPORTED_TOOLS/_NOT_INSTALLED, `server.py` _NO_TOOLS). Same pinned
+  `/usr/bin/open -a <detected app> -- <workspace-confined path>` argv-list launch as kicad; no
+  new allowlist entry and no confirmation flip. Touches `solus/`, so it needs human re-review.
+
 ## Exposed tools
 
 - **Allowlist:** `./allowlist.yaml` — authoritative; per-tool `requires_confirmation` lives THERE.
