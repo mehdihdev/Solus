@@ -70,7 +70,7 @@ def _object_data(obj: Obj) -> str:
             f"<String value={quoteattr(value)}/></Property>"
         )
     return (
-        f"<Object name={quoteattr(obj.name)} Touched=\"0\"><Properties Count=\"{len(props)}\">"
+        f'<Object name={quoteattr(obj.name)} Touched="0"><Properties Count="{len(props)}">'
         + "".join(props)
         + "</Properties></Object>"
     )
@@ -78,7 +78,7 @@ def _object_data(obj: Obj) -> str:
 
 def document_xml(objects: list[Obj], *, prolog: str = "") -> str:
     declared = "".join(
-        f"<Object type={quoteattr(o.type_id)} name={quoteattr(o.name)} id=\"{i}\"/>"
+        f'<Object type={quoteattr(o.type_id)} name={quoteattr(o.name)} id="{i}"/>'
         for i, o in enumerate(objects, 1)
     )
     data = "".join(_object_data(o) for o in objects)
