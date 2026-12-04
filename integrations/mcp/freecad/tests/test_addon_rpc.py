@@ -573,3 +573,67 @@ def test_the_gui_dispatcher_bounds_its_queue() -> None:
 
     assert raised.value.details["reason"] == "rpc_timeout"
     first.join(5)
+
+
+def test_a_task_running_past_the_timeout_is_outcome_unknown_not_failed() -> None:
+    dispatcher = rpc.GuiDispatcher(grace_s=0.05)
+    started = threading.Event()
+    release = threading.Event()
+    finished: list[int] = []
+
+    def work(deadline: protocol.Deadline) -> dict[str, Any]:
+        started.set()
+        release.wait(5)
+        finished.append(1)
+        return {"built": True}
+
+    def pump_once() -> None:
+        dispatcher.wait_for_work(2.0)
+        dispatcher.pump()
+
+    pumper = threading.Thread(target=pump_once)
+    pumper.start()
+    with pytest.raises(protocol.AddonError) as raised:
+        dispatcher.submit(work, 0.05)
+    assert started.is_set()
+
+    error = raised.value.to_error()
+    assert error["code"] == "op_failed"
+    assert error["details"]["reason"] == "rpc_timeout_outcome_unknown"
+    assert "committed" not in error["details"]
+    assert "aborted" not in error["message"]
+    assert "re-inspect" in error["message"]
+    release.set()
+    pumper.join(5)
+    assert finished == [1]
+
+
+def test_a_queued_task_that_times_out_never_runs_and_says_so() -> None:
+    dispatcher = rpc.GuiDispatcher(grace_s=0.05)
+    ran: list[int] = []
+
+    def work(deadline: protocol.Deadline) -> dict[str, Any]:
+        ran.append(1)
+        return {}
+
+    with pytest.raises(protocol.AddonError) as raised:
+        dispatcher.submit(work, 0.05)
+    dispatcher.pump()
+
+    assert ran == []
+    assert raised.value.details["reason"] == "rpc_timeout"
+    assert raised.value.details["committed"] is False
+
+
+def test_a_task_cannot_start_after_the_caller_cancelled_it() -> None:
+    task = rpc.Task(lambda d: {}, 1.0)
+
+    assert task.try_cancel() is True
+    assert task.try_start() is False
+
+
+def test_a_running_task_cannot_be_cancelled() -> None:
+    task = rpc.Task(lambda d: {}, 1.0)
+
+    assert task.try_start() is True
+    assert task.try_cancel() is False

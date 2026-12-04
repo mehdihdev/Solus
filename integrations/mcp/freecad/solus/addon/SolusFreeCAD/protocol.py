@@ -41,20 +41,28 @@ MESSAGES: dict[str, str] = {
 }
 
 REASON_RPC_TIMEOUT = "rpc_timeout"
+REASON_OUTCOME_UNKNOWN = "rpc_timeout_outcome_unknown"
+OUTCOME_UNKNOWN_MESSAGE = (
+    "the call timed out while running and may still complete; "
+    "re-inspect the document before retrying"
+)
 
 
 class AddonError(Exception):
     """A typed failure that reaches the caller as `{"ok": false, "error": {...}}`."""
 
-    def __init__(self, code: str, details: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self, code: str, details: dict[str, Any] | None = None, *, message: str | None = None
+    ) -> None:
         super().__init__(code)
         self.code = code
+        self.message = message
         self.details: dict[str, Any] = dict(details or {})
 
     def to_error(self) -> dict[str, Any]:
         return {
             "code": self.code,
-            "message": MESSAGES.get(self.code, self.code),
+            "message": self.message or MESSAGES.get(self.code, self.code),
             "details": _bounded(self.details),
         }
 
@@ -69,6 +77,15 @@ def op_failed(
     if op is not None:
         details["op"] = op
     return AddonError(CODE_OP_FAILED, details)
+
+
+def outcome_unknown() -> AddonError:
+    """A call timed out while ALREADY RUNNING: it may still commit. Never claims `committed`."""
+    return AddonError(
+        CODE_OP_FAILED,
+        {"reason": REASON_OUTCOME_UNKNOWN},
+        message=OUTCOME_UNKNOWN_MESSAGE,
+    )
 
 
 def _bounded(details: dict[str, Any]) -> dict[str, Any]:

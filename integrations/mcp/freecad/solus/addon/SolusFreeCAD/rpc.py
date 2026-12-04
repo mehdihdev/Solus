@@ -118,14 +118,45 @@ class InlineDispatcher:
         return fn(protocol.Deadline.after(timeout_s))
 
 
-class _Task:
+class Task:
+    """One queued call with a lock-guarded state machine: queued -> running -> done, or
+    queued -> cancelled. Only a QUEUED task can be cancelled, and a cancelled task never starts, so
+    a caller that was told "failed" can never have its call run afterwards."""
+
+    QUEUED, RUNNING, DONE, CANCELLED = "queued", "running", "done", "cancelled"
+
     def __init__(self, fn: Callable[[protocol.Deadline], dict[str, Any]], timeout_s: float) -> None:
         self.fn = fn
         self.deadline = protocol.Deadline.after(timeout_s)
         self.done = threading.Event()
-        self.cancelled = False
         self.result: Any = None
         self.error: BaseException | None = None
+        self._lock = threading.Lock()
+        self._state = self.QUEUED
+
+    @property
+    def state(self) -> str:
+        with self._lock:
+            return self._state
+
+    def try_start(self) -> bool:
+        with self._lock:
+            if self._state != self.QUEUED:
+                return False
+            self._state = self.RUNNING
+            return True
+
+    def try_cancel(self) -> bool:
+        with self._lock:
+            if self._state != self.QUEUED:
+                return False
+            self._state = self.CANCELLED
+            return True
+
+    def finish(self) -> None:
+        with self._lock:
+            self._state = self.DONE
+        self.done.set()
 
 
 class GuiDispatcher:
@@ -143,7 +174,7 @@ class GuiDispatcher:
         max_pending: int = DEFAULT_MAX_PENDING,
         grace_s: float = DEFAULT_GRACE_S,
     ) -> None:
-        self._queue: queue.Queue[_Task] = queue.Queue()
+        self._queue: queue.Queue[Task] = queue.Queue()
         self._wake = wake
         self._max_pending = max_pending
         self._grace_s = grace_s
@@ -160,14 +191,17 @@ class GuiDispatcher:
     def submit(self, fn: Callable[[protocol.Deadline], dict[str, Any]], timeout_s: float) -> Any:
         if self._queue.qsize() >= self._max_pending:
             raise protocol.op_failed(protocol.REASON_RPC_TIMEOUT)
-        task = _Task(fn, timeout_s)
+        task = Task(fn, timeout_s)
         self._queue.put(task)
         self._has_work.set()
         if self._wake is not None:
             self._wake()
         if not task.done.wait(timeout_s + self._grace_s):
-            task.cancelled = True
-            raise protocol.op_failed(protocol.REASON_RPC_TIMEOUT)
+            if task.try_cancel():
+                raise protocol.op_failed(protocol.REASON_RPC_TIMEOUT)
+            if not task.done.wait(0.0):
+                # Already running: the outcome is unknown, never "not committed".
+                raise protocol.outcome_unknown()
         if task.error is not None:
             raise task.error
         return task.result
@@ -181,13 +215,13 @@ class GuiDispatcher:
             except queue.Empty:
                 self._has_work.clear()
                 break
-            if task.cancelled:
+            if not task.try_start():
                 continue
             self._run(task)
             ran += 1
         return ran
 
-    def _run(self, task: _Task) -> None:
+    def _run(self, task: Task) -> None:
         self._busy = True
         try:
             task.result = task.fn(task.deadline)
@@ -195,7 +229,7 @@ class GuiDispatcher:
             task.error = error
         finally:
             self._busy = False
-            task.done.set()
+            task.finish()
 
 
 # --- HTTP ----------------------------------------------------------------------------------
