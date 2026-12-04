@@ -1591,3 +1591,33 @@ robot holds.
 **Rejected:** frames inside telemetry packets; a second rule detector for streams; syncing a metered source on every change notice; a simulator screen; a card for every listening session.
 
 **Amended 2026-11-22 (SOLUSDEV-330 P9, decision 40):** a test lives in the project's `.solus`, section `tests`. SOL saves one only through its card (`bench.save_test`), whose approval replays the stored arguments. A member may rename, edit or delete a test through the `.solus` routes with no card, as any `.solus` entry. A test names parts by id only.
+
+## ADR-045: Live FreeCAD design through a Solus add-on (SOLUSDEV-331)
+
+**Status:** Accepted 2026-12-04 (SOLUSDEV-331; approved in-chat against the concrete text below).
+
+**Context:** SOL must design parts in 1–3 prompts and the user must watch them build. Unlike KiCad (ADR-040), FreeCAD has a full in-process Python API. The upstream MCP server we fork (neka-nat/freecad-mcp, MIT, ADR-031) exposes arbitrary code execution (`execute_code`), which CLAUDE.md §7 forbids for model output.
+
+**Decision:**
+
+1. A Solus-authored FreeCAD add-on is installed into the user's FreeCAD Mod folder only through a setup step the user consents to (a Settings row, and SOL may offer it on first use). The copy is hash-verified, refuses symlinks and path traversal, can be uninstalled, and takes effect after one FreeCAD restart.
+2. The add-on listens on loopback XML-RPC only, never on a remote interface. Each install gets its own token, stored machine-private at mode 0600 under `~/.solus` (ADR-034). The companion delivers the token to the fork.
+3. The add-on accepts only a fixed vocabulary of typed design operations (body, sketch with constraints, pad, pocket, hole, fillet, chamfer, STEP import, place against a face, measure, clearance, view capture, save). There is no code execution, no macros and no calls into other add-ons. File paths are confined to the workspace. Upstream's code-execution methods are never imported into the server or add-on process.
+4. Every build is one FreeCAD transaction: any failure aborts the whole build, and the user undoes a build with a single undo. Saving is shown as an explicit row on the approval card.
+5. Faces and edges are resolved from geometry (normal and nearest point), never from indices the model supplies.
+
+**Consequences:** SOL edits FreeCAD live with no synthetic input. Remaining risk: a process running as the same user can read the token and call the add-on (the same residual ADR-041 accepts). Installing the add-on is a declared sandbox-posture change and triggers a PROVENANCE re-review of the fork.
+
+## ADR-046: A design plan is one action (SOLUSDEV-331)
+
+**Status:** Accepted 2026-12-04 (SOLUSDEV-331; approved in-chat against the concrete text below).
+
+**Decision:**
+
+1. A CAD design tool (first `freecad.build_design`) takes the whole design plan as a single tool call. The action gate's "each action is approved individually" rule therefore holds unchanged: the plan is the action.
+2. The card's preview comes from a trial build in a hidden scratch document. It shows the concrete dimensions, the features and the result metrics (bounding box, volume, interference) in at most 40 rows. The save is a row on the same card.
+3. A fingerprint of the target document is taken at preview. If the document changes before approval, the build refuses with `stale_plan` and nothing is written.
+4. A design tool never auto-runs, in Build or Guide mode. Any change to the plan produces a new card.
+5. The plan format lives in the FreeCAD fork for now. It is promoted to `packages/contracts/` (tier 2) when Onshape adopts it.
+
+**Rejected:** one card per feature, which makes a 1–3 prompt design take dozens of approvals; auto-running designs.
