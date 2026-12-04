@@ -86,6 +86,7 @@ They are derived in `attention.ts`, in this order:
 | Team                   | team ready                       | Summary of the current team: name, your role, member count. `Open team page →` goes to Home › Members. `Edit team` discloses rename (owner/admin), notify-on-new-project, and the owner danger zone (non-personal only). With more than one team, **Your teams** lists every team you belong to (role, `PERSONAL`, `CURRENT`), and `Switch` makes another team current through the shared team-switch path (surface `settings`). |
 | Privacy & data         | online                           | Usage-data consent switch (ADR-011) with the Privacy Policy link, plus the delete-account danger row (two-step confirm; 409 ownership block surfaced).                                                                                                                                                                                                                                                                           |
 | Python for local tools | desktop app only                 | The interpreter the local tools (KiCad, Code, Local, Altium, Gazebo, Isaac) run on, and their setup state. Flow below.                                                                                                                                                                                                                                                                                                           |
+| FreeCAD add-on         | desktop app only                 | Whether SOL can design in FreeCAD: the add-on's setup state and one action (`Set up`, `Restart FreeCAD to finish`, `Reinstall`, `Uninstall`). Flow below.  |
 | Developer              | desktop app only                 | Unchanged (SOLUSDEV-235).                                                                                                                                                                                                                                                                                                                                                                                                        |
 | About & legal          | always                           | Terms of Service, Privacy Policy and Contact support on solusforge.com (`/terms-of-service`, `/privacy-policy`, `/contact`), opened in the system browser. Shows the app version in the desktop app.                                                                                                                                                                                                                             |
 
@@ -123,6 +124,37 @@ Works offline except Install/Repair and the managed download, which need PyPI / 
   control that expands in-app text in place (no docs URL yet). **Expert**: the state, the code and the action only.
 - Events: `python_tools.interpreter_chosen`, `python_tools.managed_consent`,
   `python_tools.setup_finished` (API.md §2.13).
+
+### FreeCAD add-on (SOLUSDEV-331)
+
+Governing docs: `docs/architecture/freecad-live-design.md` (install flow section 2),
+`docs/architecture/mcp-fork-runtime.md` (section 13), ADR-045. SOL may also offer this setup on
+first use of FreeCAD; both entry points run the same consented action and nothing installs
+without the user pressing the button.
+
+```
+┌ FreeCAD add-on ─────────────────────────────────────────────────┐
+│ FreeCAD  ● 26.3 found    Add-on  ○ not installed   [Set up]     │
+│ Lets SOL design parts in FreeCAD. Copies one folder into        │
+│ FreeCAD's Mod folder; takes effect after you restart FreeCAD.   │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+| State | Shows |
+| --- | --- |
+| Detecting | Skeleton row while the companion looks for FreeCAD and the add-on. |
+| FreeCAD not found | "FreeCAD isn't installed." No action (Solus does not install FreeCAD). |
+| Not installed | The text above and `Set up`. Pressing it opens a consent step naming the folder and the restart. |
+| Installing | Progress, `Cancel` before the copy starts. |
+| Restart needed | "Restart FreeCAD to finish." `Recheck`. |
+| Ready | Add-on version, `Uninstall`. |
+| Needs repair | Token or protocol mismatch ("The add-on is out of date" or "can't authenticate"): `Reinstall`. |
+
+- The row works offline (everything is local). Errors show a fixed message and a hint, never a path.
+- Copy follows the SOL mode setting (ADR-016). **Guide**: one plain sentence on what an add-on is and
+  why the restart is needed, with an in-app "Learn more" disclosure. **Expert**: state and action only.
+- Events: `freecad_addon.consent`, `freecad_addon.install_finished`, `freecad_addon.uninstalled`
+  (no paths; schema to be added to API.md section 2.13 with the implementation).
 
 ## Moved out
 

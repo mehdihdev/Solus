@@ -166,6 +166,16 @@ Two findings marking one instant stay two markers. A marker without an id stays 
    The next bridge-hosted tool (SolidWorks, AutoCAD) is a backend catalog entry; zero frontend
    edits.
 
+### FreeCAD needs its add-on (SOLUSDEV-331)
+
+FreeCAD is a bridge-hosted tool like Fusion, with one extra step: the Solus add-on must be
+installed in FreeCAD (`docs/architecture/freecad-live-design.md`). Its Home row status line
+adds the add-on state to the bridge state: "FreeCAD add-on not installed" (with `Set up`, same
+consented action as Settings), "Restart FreeCAD to finish", "FreeCAD is not running", or
+"connected". `connected` means the add-on answered `get_status`, not merely that the fork
+started. A headless FreeCAD reads "connected (no 3D view)". Nothing is invented while the add-on
+is unreachable: the honest state is shown and SOL's turns say what is missing.
+
 ## Empty/failure states (all honest)
 
 - Runner absent (livebench not installed server-side): every control disabled with that reason.
