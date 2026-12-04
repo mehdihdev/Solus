@@ -1,0 +1,8 @@
+{
+  "display_name": "FreeCAD",
+  "supported_platforms": [
+    "darwin",
+    "win32",
+    "linux"
+  ]
+}

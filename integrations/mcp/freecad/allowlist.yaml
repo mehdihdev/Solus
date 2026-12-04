@@ -1,0 +1,56 @@
+# integrations/mcp/freecad/allowlist.yaml — the Solus-owned tool allowlist for the freecad fork
+# (SOLUSDEV-331).
+#
+# AGENT DRAFT. The whole file is awaiting human ratification at the MR (integrations/mcp/CLAUDE.md
+# rule 2): adding a tool, or flipping any requires_confirmation true->false, is a human decision
+# and a PROVENANCE re-review trigger. Nothing here is signed off.
+#
+# Single source of truth (README): the discovery filter, the cloud bridge ingress gate and the
+# fork-side registration all derive from THIS list. Validates against
+# packages/api/src/solus_api/bridge/allowlist.py::ServerAllowlist (extra="forbid"), so the
+# exposed/total ratio lives in PROVENANCE.md ("Exposed tools"), not here.
+#
+# These are the Solus typed tools of docs/api/freecad-development.md and nothing else. The
+# upstream tools that run arbitrary code, run FEM or insert library parts are not exposed (ADR-045)
+# and are not registered by the fork either. Composed-name bound: every `freecad.{name}` <= 128.
+#
+# Draft-only fields per tool: the dry-run and complete-preview behaviour of the two writes is wired
+# cloud-side (bridge/allowlist.py _DRY_RUN_TOOLS / _COMPLETE_PREVIEW_TOOLS, SOLUSDEV-331 T7).
+server: freecad
+launched_by: companion
+tools:
+  - name: get_status
+    requires_confirmation: false
+    reason: read-only report of whether the add-on is reachable and the active document name
+  - name: list_documents
+    requires_confirmation: false
+    reason: read-only listing of the open FreeCAD documents with fingerprints
+  - name: inspect_document
+    requires_confirmation: false
+    reason: read-only bounded dump of one open document's objects, placements and shape metrics
+  - name: inspect_step
+    requires_confirmation: false
+    timeout_seconds: 90
+    reason: reads a workspace STEP file in a hidden scratch document and returns its faces; nothing persists
+  - name: measure
+    requires_confirmation: false
+    reason: read-only bounding box, volume, area, centre of mass or distance of named objects
+  - name: check_clearance
+    requires_confirmation: false
+    reason: read-only pairwise distance and interference volume between named solids
+  - name: export_document
+    requires_confirmation: false
+    timeout_seconds: 90
+    reason: writes a NEW file in the workspace or a private artifact, never overwrites; flagged for ratification
+  - name: get_view
+    requires_confirmation: false
+    returns_image: true
+    timeout_seconds: 60
+    reason: offscreen render of the 3D view uploaded as one image artifact; flagged for ratification
+  - name: build_design
+    requires_confirmation: true
+    timeout_seconds: 180
+    reason: builds the complete design plan shown in the dry-run rows as one FreeCAD transaction in the open document
+  - name: save_document
+    requires_confirmation: true
+    reason: saves the open document to the shown workspace file, overwriting only when the preview says so
