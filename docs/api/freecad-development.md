@@ -106,8 +106,9 @@ Input: `{}`. Output:
 ```
 
 At most 32 documents (sorted by name). `file_path` is workspace-relative, or `null` when the
-document was never saved or lives outside the workspace (`outside_workspace:true`). The
-absolute path is never returned.
+document was never saved or lives outside the workspace (`outside_workspace:true`). An absolute
+or escaping `file_path` (one that resolves outside the workspace) is replaced by `null` with
+`outside_workspace:true`; the absolute path is never returned.
 
 ### `inspect_document` (read)
 
@@ -272,6 +273,9 @@ Input:
 
 Exactly one of `expected_fingerprint` (the target document exists) or `expected_absent:true`
 (it does not; the build creates it). `dry_run` default false.
+
+`build_design` requires a configured workspace: with none linked, every call (dry-run or not)
+is refused with `path_outside_workspace`.
 
 The whole plan is the one action (ADR-046.1). A change to the plan is a new call and a new
 card (ADR-046.4). It never auto-runs in any mode.
@@ -482,6 +486,11 @@ projection of the global origin onto the face plane, `u` is the unit projection 
 onto the plane (global +Y when the normal is within 5 degrees of +/-X), `v = n x u`, with `n`
 the face's outward normal. Sketch coordinates are in mm in that frame.
 
+Placement: a sketch on a face, or on a plane of a body that has been moved by `place`, is
+attached with a `Deactivated` map mode and an explicit placement computed from the frame above,
+so it does not follow later topological changes of the supporting face (no topological-naming
+dependence). A sketch on an unmoved origin plane uses the plane attachment.
+
 Geometry items (all coordinates `[u, v]` in the sketch frame, each component -2000..2000;
 every item has a sketch-local `id` `^[a-z][a-z0-9_]{0,15}$`, unique in the sketch, required
 only if a constraint refers to it, otherwise an id is assigned `g1`, `g2`, ... in order):
@@ -546,6 +555,10 @@ A ref to a missing geometry, a part the type lacks, or the wrong arity or type i
 | `through_all` | boolean            | `true`; `false` counts as absent                                                                                                 |
 | `counterbore` | object, optional   | `{"diameter_mm":number,"depth_mm":number}`; diameter greater than `diameter_mm`; depth less than the hole depth when blind       |
 
+Implementation: a hole is built as a pocketed circle per position (plus a second, shallower
+and wider pocketed circle for the counterbore), not as `PartDesign::Hole`. The plan IR, the
+card row and the fingerprint are unaffected.
+
 #### `fillet` and `chamfer`
 
 | Field                  | Type                  | Rule                                                                                          |
@@ -606,8 +619,17 @@ generic attribute access, no calls into other add-ons.
   Plain strings avoid XML-RPC's 32-bit integer and `None` limits.
 - **Execution:** each method runs on FreeCAD's GUI thread (queued, one at a time) with
   deadlines: reads 15 s, `solus.inspect_step` and `solus.export_document` 60 s,
-  `solus.get_view` 30 s, `solus.build` 120 s. A deadline is `op_failed`/`rpc_timeout`, and a
-  build that times out is aborted (the transaction is rolled back).
+  `solus.get_view` 30 s, `solus.build` 120 s. The fork's client deadline for each method is
+  that figure plus 5 s of slack, so the add-on's own deadline answers first. A deadline is
+  `op_failed` with one of two reasons: `rpc_timeout` (the call was still queued and has been
+  cancelled; nothing ran, `committed:false`) or `rpc_timeout_outcome_unknown` (the call was
+  already running on the GUI thread and outlived the wait; the outcome is unknown, the details
+  carry no `committed` field, and the caller must re-read the document before acting again). A
+  build that times out while running is aborted (the transaction is rolled back where the
+  running call allows it).
+- **Size caps:** a request is at most 256 KiB. The fork's client refuses a response larger than
+  4 MiB (a screenshot or export manifest is far below that), failing as `addon_unavailable`
+  `protocol_mismatch` without parsing it.
 - **Re-validation:** the add-on re-validates every plan and path with the same
   `solus.ops.validate` the fork used; it never trusts the caller to have validated.
 
@@ -621,7 +643,7 @@ generic attribute access, no calls into other add-ons.
 | `solus.inspect_step`     | `{workspace, path}`                                                      | as `inspect_step`                                                                                                                                      |
 | `solus.measure`          | `{document, what, object, other?}`                                       | as `measure`                                                                                                                                           |
 | `solus.check_clearance`  | `{document, objects, min_clearance_mm}`                                  | as `check_clearance`                                                                                                                                   |
-| `solus.export_document`  | `{workspace, document, format, path?, artifact_dir?}`                    | as `export_document`, the artifact written to `artifact_dir` (an absolute directory the fork owns, validated to be inside the workspace artifact area) |
+| `solus.export_document`  | `{workspace, document, format, path?, artifact_dir?}`                    | as `export_document`, the artifact written to `artifact_dir` (chosen by the fork; the add-on accepts any absolute, existing, non-symlink directory) |
 | `solus.get_view`         | `{document, view, width_px, height_px, highlight}`                       | `{width_px, height_px, png_base64}` (decoded at most 2 MiB)                                                                                            |
 | `solus.build`            | `{workspace, plan, expected_fingerprint?, expected_absent?, dry_run}`    | as `build_design` output                                                                                                                               |
 | `solus.save_document`    | `{workspace, document, expected_fingerprint, path?, overwrite, dry_run}` | as `save_document` output                                                                                                                              |
@@ -646,6 +668,10 @@ with `kind` one of `document`, `op`, `result`, `save`, `warning`. `text` is a si
 (control characters stripped), at most 160 characters; any plan label is truncated to 60
 characters with an ellipsis, and appears as inert text inside quotes. `rows.py` renders the
 plan part from the plan alone (no FreeCAD needed); the add-on appends the result rows.
+
+The fork renders the result and warning rows itself, from the add-on's numeric metrics
+(bounding box, volume, interference counts) and a fixed vocabulary of warning codes. Free text
+from the add-on (messages, FreeCAD error strings, object labels) never reaches the card.
 
 Budget: at most 34 plan rows plus 6 result/warning rows. If the plan cannot be rendered in
 34 rows even after merging, validation fails with `invalid_plan` `preview_too_large` (never a
@@ -685,7 +711,7 @@ cad/mount.FCStd (new file)`, `... (overwrites an existing file)`, `... (in place
 
 Plan: 60 ops, 128 KiB. Sketch: 64 geometry, 128 constraints. Hole: 32 positions. Selectors:
 16 edges per fillet or chamfer. Rows: 40. STEP: 50 MiB. Export: 64 MiB. PNG: 2 MiB. Objects
-listed: 500. Documents listed: 32. Clearance objects: 16. RPC payload: 256 KiB. All limits are
+listed: 500. Documents listed: 32. Clearance objects: 16. RPC request: 256 KiB. RPC response (client cap): 4 MiB. All limits are
 named constants in `solus/ops/models.py` (and server-side equivalents), never magic numbers.
 
 ## 8. Error codes
@@ -707,7 +733,10 @@ Raised as `<code>: <fixed explanation>` (section 1). The first five are the stab
 
 `op_failed.reason` values: `recompute_failed`, `invalid_shape`, `selector_no_match`,
 `selector_ambiguous`, `position_outside_face`, `sketch_underconstrained`, `solver_failed`,
-`step_import_failed`, `object_not_found`, `file_exists`, `rpc_timeout`, `save_failed`.
+`step_import_failed`, `object_not_found`, `file_exists`, `rpc_timeout`,
+`rpc_timeout_outcome_unknown`, `save_failed`. `details.committed` is optional: present
+(`true`/`false`) when the add-on knows whether the document was changed, absent for
+`rpc_timeout_outcome_unknown`.
 `invalid_plan` issue codes include `unknown_field`, `missing_field`, `wrong_type`,
 `out_of_range`, `not_finite`, `too_many_ops`, `duplicate_id`, `dangling_reference`,
 `forward_reference`, `wrong_reference_kind`, `bad_constraint`, `preview_too_large`,

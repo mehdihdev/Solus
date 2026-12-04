@@ -63,6 +63,12 @@ virtualenv in the Solus app-data `mcp-envs/freecad/` directory, built at setup t
 `requirements.lock.txt` with `--require-hashes`. The launchers perform zero network I/O and no
 installs.
 
+Attribution note (SOLUSDEV-331): the Solus-authored add-on `solus/addon/SolusFreeCAD/Init.py`
+reimplements upstream `Init.py`'s roughly four-line pattern of locating its own folder from
+`__file__` (upstream is MIT, see License) and loading the package by file path. No upstream text
+is copied; the note is recorded for completeness. It lives under `solus/`, so it is covered by the
+tree-hash re-review trigger.
+
 ## Solus-authored code (where the fork's behaviour lives)
 
 - `solus/server/` — the typed MCP stdio server (T4). It reuses ONLY upstream's

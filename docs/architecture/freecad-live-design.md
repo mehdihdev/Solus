@@ -62,12 +62,21 @@ It is never installed silently.
    - discovers the FreeCAD user Mod directory (macOS
      `~/Library/Application Support/FreeCAD/v<major>-<minor>/Mod`, Windows
      `%APPDATA%\FreeCAD\v<major>-<minor>\Mod`, Linux `~/.local/share/FreeCAD/v<major>-<minor>/Mod`);
-   - verifies the add-on files shipped inside the companion against a committed hash manifest;
+   - verifies the add-on files shipped inside the companion against the committed hash manifest
+     `integrations/mcp/freecad/solus/addon/addon-manifest.json` (the sha256 of the staged tree,
+     regenerated with `python build_addon.py --write-manifest`; a test fails when it is stale),
+     refusing `unsafe_source` on any mismatch, extra or missing file. The companion applies the
+     same staging rules as `build_addon.py` (no `__pycache__`, bytecode or `test_*` files), so
+     the installed layout is identical to a staged tree;
    - copies them to `Mod/SolusFreeCAD/` refusing symlinks and path traversal, with a final
      hash re-check of what landed;
    - writes the per-install token (random, at least 32 bytes) to `~/.solus/freecad/rpc-token`,
      mode 0600 (ADR-034), and the port record when the add-on reports it;
    - emits a client event (no paths).
+   Re-discovery: install and uninstall run out of process, so the running companion does not
+   restart. The freecad fork's token and port are not frozen at companion startup; they are
+   re-read from `~/.solus/freecad/` at every fork spawn, and the supervisor's periodic health pass
+   respawns the fork when they changed (new token after install, none after uninstall).
 4. **Restart.** FreeCAD loads `SolusFreeCAD/Init.py` and `InitGui.py` at start. The row reads
    "Restart FreeCAD to finish" until `get_status` sees the add-on.
 5. **Ready.** `get_status` shows `reachable:true`. The row shows the add-on version.
@@ -120,7 +129,9 @@ FreeCAD itself is not installed by Solus.
    `build_design`. The whole plan is one action (ADR-046.1).
 4. **Preview and card.** The gate requires a complete dry-run. The add-on validates the plan,
    builds it in a hidden scratch document, and returns at most 40 rows with concrete
-   dimensions, bounding box, volume and interference, plus the save row. The user's open
+   dimensions, bounding box, volume and interference, plus the save row. The fork renders the
+   result rows from the add-on's numeric metrics and fixed-vocabulary warnings only; add-on text
+   never reaches the card. The user's open
    document is untouched and its fingerprint recorded. The card never auto-runs, in Build or
    Guide mode.
 5. **Approve and build.** On approval the gate re-runs the preview and refuses on divergence.
