@@ -1,0 +1,805 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://solusforge.com/schemas/freecad-design-plan-1.json",
+  "title": "Solus FreeCAD DesignPlan (schema_version 1)",
+  "description": "Structural schema of docs/api/freecad-development.md section 3. Units are millimetres and degrees. The validator in solus/ops/validate.py is the authority: it also enforces what a schema cannot (references point backwards at the right kind of op, save is last, constraint refs resolve, exactly one of depth_mm and through_all, counterbore ordering, the preview row budget). An explicit null counts as absent.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "title": {
+      "$ref": "#/$defs/label"
+    },
+    "document": {
+      "$ref": "#/$defs/docName"
+    },
+    "ops": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/op"
+      },
+      "minItems": 1,
+      "maxItems": 60
+    }
+  },
+  "required": ["schema_version", "title", "document", "ops"],
+  "additionalProperties": false,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "geometryId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,15}$"
+    },
+    "docName": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "dim": {
+      "type": "number",
+      "minimum": 0.01,
+      "maximum": 2000.0
+    },
+    "coord": {
+      "type": "number",
+      "minimum": -2000.0,
+      "maximum": 2000.0
+    },
+    "point2": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/coord"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "point3": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/coord"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "vector3": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": -1000000.0,
+        "maximum": 1000000.0
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "plane": {
+      "enum": ["XY", "XZ", "YZ"]
+    },
+    "wsPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?![A-Za-z]:)(?!/)[^\\\\\\u0000-\\u001f]+$"
+    },
+    "faceSelector": {
+      "type": "object",
+      "properties": {
+        "normal": {
+          "$ref": "#/$defs/vector3"
+        },
+        "near": {
+          "$ref": "#/$defs/point3"
+        },
+        "of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["normal", "near"],
+      "additionalProperties": false
+    },
+    "edgeSelector": {
+      "type": "object",
+      "properties": {
+        "near": {
+          "$ref": "#/$defs/point3"
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/vector3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "within_mm": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 50.0
+        },
+        "of": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["near"],
+      "additionalProperties": false
+    },
+    "planeRef": {
+      "type": "object",
+      "properties": {
+        "plane": {
+          "$ref": "#/$defs/plane"
+        },
+        "offset_mm": {
+          "$ref": "#/$defs/coord"
+        }
+      },
+      "required": ["plane"],
+      "additionalProperties": false
+    },
+    "faceRef": {
+      "type": "object",
+      "properties": {
+        "face": {
+          "$ref": "#/$defs/faceSelector"
+        }
+      },
+      "required": ["face"],
+      "additionalProperties": false
+    },
+    "geometry": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "line"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/geometryId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "start": {
+              "$ref": "#/$defs/point2"
+            },
+            "end": {
+              "$ref": "#/$defs/point2"
+            }
+          },
+          "required": ["type", "start", "end"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "arc"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/geometryId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "center": {
+              "$ref": "#/$defs/point2"
+            },
+            "radius": {
+              "$ref": "#/$defs/dim"
+            },
+            "start_deg": {
+              "type": "number",
+              "minimum": -360.0,
+              "maximum": 360.0
+            },
+            "end_deg": {
+              "type": "number",
+              "minimum": -360.0,
+              "maximum": 360.0
+            }
+          },
+          "required": ["type", "center", "radius", "start_deg", "end_deg"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "circle"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/geometryId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "center": {
+              "$ref": "#/$defs/point2"
+            },
+            "radius": {
+              "$ref": "#/$defs/dim"
+            }
+          },
+          "required": ["type", "center", "radius"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "rect"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/geometryId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "origin": {
+              "$ref": "#/$defs/point2"
+            },
+            "width": {
+              "$ref": "#/$defs/dim"
+            },
+            "height": {
+              "$ref": "#/$defs/dim"
+            }
+          },
+          "required": ["type", "origin", "width", "height"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "slot"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/geometryId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "center": {
+              "$ref": "#/$defs/point2"
+            },
+            "length": {
+              "$ref": "#/$defs/dim"
+            },
+            "width": {
+              "$ref": "#/$defs/dim"
+            },
+            "angle_deg": {
+              "type": "number",
+              "minimum": -360.0,
+              "maximum": 360.0
+            }
+          },
+          "required": ["type", "center", "length", "width"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "constraint": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "coincident",
+            "horizontal",
+            "vertical",
+            "parallel",
+            "perpendicular",
+            "equal",
+            "tangent",
+            "fix",
+            "radius",
+            "diameter",
+            "length",
+            "distance_x",
+            "distance_y",
+            "angle"
+          ]
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z]+)?$",
+            "maxLength": 33
+          },
+          "minItems": 1,
+          "maxItems": 2
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": -2000.0,
+              "maximum": 2000.0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["kind", "refs"],
+      "additionalProperties": false
+    },
+    "op": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "body"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "$ref": "#/$defs/name"
+            },
+            "existing": {
+              "type": "boolean"
+            }
+          },
+          "required": ["op", "id", "name"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "import_step"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "path": {
+              "$ref": "#/$defs/wsPath"
+            },
+            "name": {
+              "$ref": "#/$defs/name"
+            }
+          },
+          "required": ["op", "id", "path", "name"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "sketch"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "body": {
+              "$ref": "#/$defs/id"
+            },
+            "support": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/planeRef"
+                },
+                {
+                  "$ref": "#/$defs/faceRef"
+                }
+              ]
+            },
+            "geometry": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/geometry"
+              },
+              "minItems": 1,
+              "maxItems": 64
+            },
+            "constraints": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/constraint"
+              },
+              "maxItems": 128
+            },
+            "require_fully_constrained": {
+              "type": "boolean"
+            }
+          },
+          "required": ["op", "id", "body", "support", "geometry"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "pad"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sketch": {
+              "$ref": "#/$defs/id"
+            },
+            "length_mm": {
+              "$ref": "#/$defs/dim"
+            },
+            "direction": {
+              "enum": ["normal", "reversed", "symmetric"]
+            },
+            "taper_deg": {
+              "type": "number",
+              "minimum": -45.0,
+              "maximum": 45.0
+            }
+          },
+          "required": ["op", "id", "sketch", "length_mm"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "pocket"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sketch": {
+              "$ref": "#/$defs/id"
+            },
+            "depth_mm": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/dim"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "through_all": {
+              "type": "boolean"
+            },
+            "direction": {
+              "enum": ["into", "symmetric"]
+            }
+          },
+          "required": ["op", "id", "sketch"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "hole"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "body": {
+              "$ref": "#/$defs/id"
+            },
+            "face": {
+              "$ref": "#/$defs/faceSelector"
+            },
+            "positions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/point3"
+              },
+              "minItems": 1,
+              "maxItems": 32
+            },
+            "diameter_mm": {
+              "$ref": "#/$defs/dim"
+            },
+            "depth_mm": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/dim"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "through_all": {
+              "type": "boolean"
+            },
+            "counterbore": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "diameter_mm": {
+                      "$ref": "#/$defs/dim"
+                    },
+                    "depth_mm": {
+                      "$ref": "#/$defs/dim"
+                    }
+                  },
+                  "required": ["diameter_mm", "depth_mm"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["op", "id", "body", "face", "positions", "diameter_mm"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "fillet"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "body": {
+              "$ref": "#/$defs/id"
+            },
+            "edges": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/edgeSelector"
+              },
+              "minItems": 1,
+              "maxItems": 16
+            },
+            "radius_mm": {
+              "$ref": "#/$defs/dim"
+            }
+          },
+          "required": ["op", "id", "body", "edges", "radius_mm"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "chamfer"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "body": {
+              "$ref": "#/$defs/id"
+            },
+            "edges": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/edgeSelector"
+              },
+              "minItems": 1,
+              "maxItems": 16
+            },
+            "size_mm": {
+              "$ref": "#/$defs/dim"
+            }
+          },
+          "required": ["op", "id", "body", "edges", "size_mm"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "place"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "body": {
+              "$ref": "#/$defs/id"
+            },
+            "face": {
+              "$ref": "#/$defs/faceSelector"
+            },
+            "target": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/planeRef"
+                },
+                {
+                  "$ref": "#/$defs/faceRef"
+                }
+              ]
+            },
+            "offset_mm": {
+              "$ref": "#/$defs/coord"
+            },
+            "shift_mm": {
+              "$ref": "#/$defs/point3"
+            },
+            "rotation_deg": {
+              "type": "number",
+              "minimum": -360.0,
+              "maximum": 360.0
+            }
+          },
+          "required": ["op", "id", "body", "face", "target"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "save"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "path": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/wsPath"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["op", "id"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

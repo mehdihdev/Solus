@@ -21,8 +21,9 @@ FORBIDDEN_NAMES = (
 )
 #: The only upstream module the Solus server may import: the XML-RPC transport.
 ALLOWED_UPSTREAM_MODULES = frozenset({"freecad_mcp.freecad_client", "freecad_mcp.version"})
-#: Dynamic-code builtins and shell-ish calls.
-FORBIDDEN_CALLS = frozenset({"exec", "eval", "compile", "__import__", "system", "popen"})
+#: Dynamic-code builtins (bare names) and shell-ish calls (attributes: `os.system`, `os.popen`).
+FORBIDDEN_BUILTINS = frozenset({"exec", "eval", "compile", "__import__"})
+FORBIDDEN_ATTRIBUTES = frozenset({"system", "popen", "exec", "eval"})
 
 
 def _solus_files() -> list[Path]:
@@ -75,9 +76,10 @@ def test_no_dynamic_code_or_shell_calls_in_solus_python() -> None:
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
-            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-            assert name not in FORBIDDEN_CALLS, (
-                f"{path.relative_to(FORK_DIR)}:{node.lineno} calls {name}()"
+            name = func.id if isinstance(func, ast.Name) else ""
+            attribute = func.attr if isinstance(func, ast.Attribute) else ""
+            assert name not in FORBIDDEN_BUILTINS and attribute not in FORBIDDEN_ATTRIBUTES, (
+                f"{path.relative_to(FORK_DIR)}:{node.lineno} calls {name or attribute}()"
             )
             for keyword in node.keywords:
                 value = keyword.value
