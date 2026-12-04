@@ -399,3 +399,103 @@ async def test_oversize_inputs_are_too_large() -> None:
     with pytest.raises(ConnectorError) as err2:
         await FreecadConnector().sync(_ctx(big_xml))
     assert err2.value.code == "export_too_large"
+
+
+# ---------------------------------------------------------------- pathological hierarchies
+
+
+def _chain(count: int, name_length: int = 0) -> list[Obj]:
+    def name(i: int) -> str:
+        base = f"N{i}"
+        return base.ljust(name_length, "x") if name_length else base
+
+    return [
+        Obj(name(i), "App::Part", group=(name(i + 1),) if i + 1 < count else ())
+        for i in range(count)
+    ]
+
+
+async def test_ten_thousand_deep_chain_is_bounded_not_a_crash() -> None:
+    import solus_api.connectors.freecad as module
+
+    result = await _sync(_chain(10_000))
+    assert result.entities  # capped at MAX_OBJECTS, never a RecursionError
+    assert len(result.entities) <= module.MAX_OBJECTS
+    for entity in result.entities:
+        assert entity.source_key.count("/") <= module.MAX_HIERARCHY_DEPTH
+    assert any("depth" in err.message for err in result.errors)
+    keys = [e.source_key for e in result.entities]
+    assert len(keys) == len(set(keys))
+
+
+async def test_depth_limit_drops_only_the_parent_link_past_it() -> None:
+    import solus_api.connectors.freecad as module
+
+    depth = module.MAX_HIERARCHY_DEPTH
+    result = await _sync(_chain(depth + 5))
+    by_key = _by_key(result.entities)
+    assert len(by_key) == depth + 5
+    # The object one level past the limit starts a fresh root.
+    assert f"N{depth + 1}" in by_key or f"N{depth}" in by_key
+
+
+async def test_parent_cycles_terminate_including_long_ones() -> None:
+    count = 3000
+    objects = _chain(count)
+    objects[-1] = Obj(f"N{count - 1}", "App::Part", group=("N0",))
+    result = await _sync(objects)
+    assert len(result.entities) == count
+    assert any("cycle" in err.message for err in result.errors)
+    keys = [e.source_key for e in result.entities]
+    assert len(keys) == len(set(keys))
+
+
+async def test_self_group_is_a_cycle_not_a_crash() -> None:
+    result = await _sync([Obj("Me", "App::Part", group=("Me",))])
+    assert [e.source_key for e in result.entities] == ["Me"]
+    assert any("cycle" in err.message for err in result.errors)
+
+
+async def test_oversize_name_drops_the_object_with_a_note() -> None:
+    import solus_api.connectors.freecad as module
+
+    huge = "N" * (module.MAX_NAME_LENGTH + 1)
+    result = await _sync([Obj(huge, "Part::Feature"), Obj("Ok", "Part::Feature")])
+    assert [e.source_key for e in result.entities] == ["Ok"]
+    assert any("Name" in err.message and "long" in err.message for err in result.errors)
+
+
+async def test_name_at_the_limit_is_kept() -> None:
+    import solus_api.connectors.freecad as module
+
+    name = "N" * module.MAX_NAME_LENGTH
+    result = await _sync([Obj(name, "Part::Feature")])
+    assert [e.source_key for e in result.entities] == [name]
+
+
+async def test_oversize_total_key_cuts_the_parent_link_before_building_it() -> None:
+    import solus_api.connectors.freecad as module
+
+    result = await _sync(_chain(30, name_length=module.MAX_NAME_LENGTH))
+    assert len(result.entities) == 30
+    assert all(len(e.source_key) <= module.MAX_KEY_LENGTH for e in result.entities)
+    assert any("key" in err.message for err in result.errors)
+
+
+async def test_deeply_nested_xml_is_a_connector_error() -> None:
+    xml = "<Document>" + "<a>" * 5000 + "</a>" * 5000 + "</Document>"
+    with pytest.raises(ConnectorError) as err:
+        await FreecadConnector().sync(_ctx(xml))
+    assert err.value.code == "export_invalid"
+
+
+async def test_unexpected_recursion_is_a_connector_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import solus_api.connectors.freecad as module
+
+    def boom(_text: str) -> Any:
+        raise RecursionError
+
+    monkeypatch.setattr(module, "parse_freecad_document", boom)
+    with pytest.raises(ConnectorError) as err:
+        await FreecadConnector().sync(_ctx(document_xml(MOUNT)))
+    assert err.value.code == "export_invalid"

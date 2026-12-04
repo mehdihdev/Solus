@@ -66,6 +66,12 @@ _LOGGER: Final = logging.getLogger("solus.connectors.freecad")
 
 #: Objects mapped per document; the rest are named in one warning.
 MAX_OBJECTS: int = 5000
+#: Longest object `Name` mapped (FreeCAD names are short identifiers); a longer one is dropped.
+MAX_NAME_LENGTH: int = 128
+#: Deepest group nesting kept; past it the object starts a fresh root.
+MAX_HIERARCHY_DEPTH: int = 64
+#: Longest occurrence-path key built (the graph's `source_key` bound).
+MAX_KEY_LENGTH: int = 1024
 
 DEPENDS_ON: Final = "depends_on"
 
@@ -228,6 +234,11 @@ def _raw_objects(root: ET.Element, notes: list[str]) -> tuple[list[_Raw], set[st
         if name in seen:
             notes.append(f"{label(name)}: declared twice; the first is kept")
             continue
+        if len(name) > MAX_NAME_LENGTH:
+            notes.append(
+                f"{label(name)}: Name is too long (over {MAX_NAME_LENGTH}); object dropped"
+            )
+            continue
         seen.add(name)
         if type_id in SKIPPED_TYPES:
             skipped.add(name)
@@ -277,23 +288,60 @@ def _parents(objects: list[_Raw], skipped: set[str], notes: list[str]) -> dict[s
 
 
 def _break_cycles(parent: dict[str, str], order: list[str], notes: list[str]) -> None:
+    """Cut one link per parent cycle. Iterative and linear: every node is walked once."""
+    settled: set[str] = set()
     for start in order:
-        seen = {start}
-        node = parent.get(start)
-        while node is not None:
-            if node in seen:
-                notes.append(f"{label(start)}: group cycle; its parent link is dropped")
-                del parent[start]
+        path: list[str] = []
+        on_path: set[str] = set()
+        node: str | None = start
+        while node is not None and node not in settled:
+            if node in on_path:
+                last = path[-1]
+                notes.append(f"{label(last)}: group cycle; its parent link is dropped")
+                del parent[last]
                 break
-            seen.add(node)
+            path.append(node)
+            on_path.add(node)
             node = parent.get(node)
+        settled.update(path)
 
 
-def _key_of(name: str, parent: Mapping[str, str], memo: dict[str, str]) -> str:
-    if name not in memo:
-        owner = parent.get(name)
-        memo[name] = name if owner is None else f"{_key_of(owner, parent, memo)}/{name}"
-    return memo[name]
+def _build_keys(order: list[str], parent: dict[str, str], notes: list[str]) -> dict[str, str]:
+    """Occurrence-path keys (`Mount/Body/Pad`), built iteratively from the root down.
+
+    Bounded two ways before any string is built: a depth past `MAX_HIERARCHY_DEPTH` or a key
+    longer than `MAX_KEY_LENGTH` cuts that object's parent link (it becomes a root) and notes it.
+    `parent` is edited accordingly. Cycles were broken first; the walk still cannot loop, as it
+    stops at any node already keyed.
+    """
+    keys: dict[str, str] = {}
+    depth: dict[str, int] = {}
+    for start in order:
+        chain: list[str] = []
+        node: str | None = start
+        while node is not None and node not in keys:
+            chain.append(node)
+            node = parent.get(node)
+        for name in reversed(chain):
+            owner = parent.get(name)
+            if owner is None or owner not in keys:
+                keys[name], depth[name] = name, 0
+                continue
+            if depth[owner] + 1 > MAX_HIERARCHY_DEPTH:
+                notes.append(
+                    f"{label(name)}: depth over {MAX_HIERARCHY_DEPTH}; parent link dropped"
+                )
+            elif len(keys[owner]) + 1 + len(name) > MAX_KEY_LENGTH:
+                notes.append(
+                    f"{label(name)}: key over {MAX_KEY_LENGTH} characters; parent link dropped"
+                )
+            else:
+                keys[name] = f"{keys[owner]}/{name}"
+                depth[name] = depth[owner] + 1
+                continue
+            del parent[name]
+            keys[name], depth[name] = name, 0
+    return keys
 
 
 def _node_properties(raw: _Raw, tips: set[str]) -> dict[str, Any]:
@@ -344,8 +392,8 @@ def parse_freecad_document(xml_text: str) -> FreecadDocument:
         else:
             notes.append(f"{label(raw.name)}: Tip {label(raw.tip)!r} is not an object")
 
-    memo: dict[str, str] = {}
-    keys = {name: _key_of(name, parent, memo) for name in order}
+    keys = _build_keys(order, parent, notes)
+    dependencies = _dependencies(objects, keys, notes)
     nodes = tuple(
         CadNode(
             key=keys[raw.name],
@@ -359,7 +407,7 @@ def parse_freecad_document(xml_text: str) -> FreecadDocument:
     )
     return FreecadDocument(
         model=CadModel(nodes=nodes, warnings=tuple(notes)),
-        dependencies=_dependencies(objects, keys, notes),
+        dependencies=dependencies,
     )
 
 
@@ -401,6 +449,8 @@ class FreecadConnector(CadExportConnector):
             return parse_freecad_document(text).model
         except FreecadDocumentError as exc:
             raise ConnectorError(exc.code, str(exc)) from None
+        except RecursionError:
+            raise ConnectorError("export_invalid", "the document is nested too deeply") from None
 
     async def sync(self, ctx: SyncContext) -> SyncResult:
         xml = await self._document_xml(ctx)
@@ -408,6 +458,8 @@ class FreecadConnector(CadExportConnector):
             document = parse_freecad_document(xml)
         except FreecadDocumentError as exc:
             raise ConnectorError(exc.code, str(exc)) from None
+        except RecursionError:
+            raise ConnectorError("export_invalid", "the document is nested too deeply") from None
         entities, relations, errors = build_mechanical_graph(document.model, ErrorRecorder())
         emitted = {e.source_key for e in entities}
         depends = [

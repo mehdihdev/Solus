@@ -35,6 +35,9 @@ MAX_DOCUMENT_XML_BYTES: int = 16 * 1024 * 1024
 MAX_COMPRESSION_RATIO: int = 200
 #: Members in the archive, read or not. Real documents hold one pair of files per object.
 MAX_MEMBERS: int = 4096
+#: XML element nesting. FreeCAD's own files nest under ten levels; a deeper document is refused
+#: before any recursive consumer (or the tree builder's own stack) can be driven to exhaustion.
+MAX_XML_DEPTH: int = 64
 
 DOCUMENT_MEMBER: Final = "Document.xml"
 _READ_CHUNK: Final = 64 * 1024
@@ -139,6 +142,8 @@ class _TreeBuilder:
         self._stack: list[ET.Element] = []
 
     def start(self, tag: str, attrs: dict[str, str]) -> None:
+        if len(self._stack) >= MAX_XML_DEPTH:
+            raise _invalid(f"{DOCUMENT_MEMBER} nests elements deeper than {MAX_XML_DEPTH}")
         element = ET.Element(tag, attrs)
         if self._stack:
             self._stack[-1].append(element)
