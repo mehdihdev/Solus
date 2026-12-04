@@ -41,9 +41,9 @@ wiring) and T8 (design brief) build against it. A change here is a tier-1 amendm
 
 ## 2. Tool surface
 
-Eight reads, one image tool, two writes. **Not exposed, ever:** `execute_code`,
+Seven reads, one image tool, two writes. **Not exposed, ever:** `execute_code`,
 `execute_code_async`, `run_fem_analysis`, `insert_part_from_library` and every other
-upstream tool. `allowlist.yaml` lists exactly the eleven below.
+upstream tool. `allowlist.yaml` lists exactly the ten below.
 
 | Tool               | Kind                                         | `requires_confirmation` | `returns_image` |
 | ------------------ | -------------------------------------------- | ----------------------- | --------------- |
