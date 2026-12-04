@@ -152,6 +152,8 @@ class ServerHandle:
         self.tool_names: frozenset[str] = frozenset()
         self.failures = 0
         self._notify = notify
+        #: The `env_provider` values the current child was spawned with.
+        self.spawn_env: dict[str, str] = {}
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         # H1 review: serializes start/stop/restart — concurrent revives must
@@ -238,16 +240,29 @@ class ServerHandle:
                 self._set_state(ServerState.NOT_LAUNCHED)
             started.set()
 
+    def _provided_env(self) -> dict[str, str]:
+        provider = self.launch.env_provider
+        return dict(provider()) if provider is not None else {}
+
+    def current_env(self) -> dict[str, str]:
+        """The static env with the per-spawn provider values layered over it."""
+        return {**self.launch.env, **self._provided_env()}
+
+    def env_changed(self) -> bool:
+        """True when machine state the fork was spawned with has since changed."""
+        return self.launch.env_provider is not None and self._provided_env() != self.spawn_env
+
     def _transport(self) -> Any:
         """stdio for a vendored fork, streamable-http for a vendor-run server.
         Exactly one is configured; discovery guarantees it."""
         if self.launch.url is not None:
             return _loopback_transport(self.launch.url)
+        self.spawn_env = self._provided_env()
         return stdio_client(
             StdioServerParameters(
                 command=str(self.launch.command),
                 args=list(self.launch.args),
-                env=child_env(dict(self.launch.env), self.launch.env_passthrough),
+                env=child_env({**self.launch.env, **self.spawn_env}, self.launch.env_passthrough),
                 cwd=str(self.launch.cwd) if self.launch.cwd else None,
             )
         )
@@ -457,6 +472,10 @@ class Supervisor:
                 # would abort the call mid-flight. The cloud owns call timeouts.
                 continue
             session = handle.session
+            if session is not None and handle.env_changed():
+                logger.info("server %r machine state changed; respawning", handle.launch.name)
+                await handle.restart()
+                continue
             if session is not None and await self._ping(handle):
                 continue
             logger.warning("server %r unhealthy; restarting", handle.launch.name)

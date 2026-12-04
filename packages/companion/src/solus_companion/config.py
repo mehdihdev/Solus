@@ -157,6 +157,10 @@ class ServerLaunch:
     #: companion's, which the launch contract forbids.
     cwd: Path | None = None
     unavailable_reason: str | None = None
+    #: Values re-read from machine state at EVERY spawn (layered over `env`). The freecad add-on's
+    #: token is rotated by `freecad addon install`, which runs out of process, so it cannot be
+    #: frozen at discovery; the supervisor also respawns the fork when this changes.
+    env_provider: Callable[[], Mapping[str, str]] | None = None
 
 
 class DriveReplySink(Protocol):
@@ -517,7 +521,7 @@ def _host_discovered_env(name: str) -> dict[str, str]:
 
     The kicad fork cannot find a GUI install under its pinned PATH; we can."""
     if name == FREECAD_SERVER:
-        return _freecad_rpc_env()
+        return {}  # delivered per spawn through `ServerLaunch.env_provider`, never frozen here
     cli = find_kicad_cli() if name == "kicad" else None
     if name == "kicad" and cli is None:
         logger.info("no KiCad install found in the standard locations; kicad exports will degrade")
@@ -600,6 +604,7 @@ def discover_servers(
                 command=command,
                 url=url,
                 env=env,
+                env_provider=_freecad_rpc_env if name == FREECAD_SERVER else None,
                 env_passthrough=_env_passthrough(server_dir, name),
                 cwd=server_dir.resolve(),
             )
