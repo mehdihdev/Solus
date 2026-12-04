@@ -146,6 +146,11 @@ module = [
     # files resolve as altium.upstream.* — Solus-authored altium.solus/tests
     # namespaces stay in scope.
     "altium.upstream.*",
+    # freecad fork (SOLUSDEV-331): verbatim neka-nat/freecad-mcp (src package +
+    # namespaced upstream tree). Never edited; the Solus overlay stays in scope.
+    "freecad_mcp.*",
+    "freecad.upstream.*",
+    "integrations.mcp.freecad.upstream.*",
     # altium's solus/ overlay imports dual-mode: relative in package mode,
     # absolute `solus.*` under bin/launch. That absolute name is FORK-LOCAL —
     # each fork puts its own solus/ on sys.path, and kicad's overlay uses the
