@@ -25,6 +25,12 @@ toolmap = overlay_module("toolmap")
         ("mech/old.iges", "cad"),
         ("mech/old.igs", "cad"),
         ("mech/fusion.f3d", "cad"),
+        ("cad/mount.FCStd", "freecad"),
+        ("cad/mount.fcstd", "freecad"),
+        ("cad/MOUNT.FCSTD", "freecad"),
+        ("cad/mount.FCStd1", None),
+        ("cad/mount.fcstd.bak", None),
+        ("cad/mount.fcmacro", None),
         ("fw/blink/blink.ino", "arduino"),
         ("tools/flash.py", "python"),
         ("README.md", None),
@@ -74,3 +80,8 @@ def test_dependency_files_are_python_tool_files(path: str, is_dep: bool) -> None
     (so an edit moves the digest) and belong to the `python` tool."""
     assert toolmap.is_dependency_file(path) is is_dep
     assert (toolmap.tool_for(path) == "python") is is_dep
+
+
+def test_fcstd_is_not_part_of_the_generic_cad_family() -> None:
+    assert toolmap.TOOL_SUFFIXES["freecad"] == frozenset({".fcstd"})
+    assert ".fcstd" not in toolmap.TOOL_SUFFIXES["cad"]

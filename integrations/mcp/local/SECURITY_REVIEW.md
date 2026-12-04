@@ -368,3 +368,24 @@ already cut by the caller, so they did not leak; the function itself now cuts th
 
 - [x] Tier 1 — `solus/gitremote.py` (`strip_userinfo`, `_origin_url`) line-read by the authoring
       agent. **PENDING(human)** for both reviewers.
+
+## §2026-12-04 SOLUSDEV-331 T10: FreeCAD suffix and detection (re-review needed)
+
+Written by the authoring agent as a note, not a sign-off. Changes under `solus/`:
+
+- `solus/toolmap.py`: `.fcstd` maps to tool `freecad` (case-insensitive, exact suffix; `.fcstd.bak`
+  and `.fcstd1` do not match).
+- `solus/detect.py`: probes FreeCAD. macOS checks only the pinned `/Applications/FreeCAD.app`;
+  Linux uses `shutil.which("freecad")`; Windows lists `C:\Program Files` and accepts only a
+  directory whose whole name matches `FreeCAD <major>[.<minor>...]`, then the fixed
+  `\bin\FreeCAD.exe` under it. A look-alike name is never probed. `tools_installed` gains a
+  `freecad` boolean. Nothing is launched and no new path is read beyond an existence check.
+
+- [ ] Reviewer 1 re-review of `solus/toolmap.py` and `solus/detect.py` against the tree hash.
+      **PENDING(human)**
+- [ ] Reviewer 2 re-review. **PENDING(human)**
+
+Open item for the owner of the cloud side: `ScannedFile.tool` in
+`packages/api/src/solus_api/connectors/local_folder.py` is `Literal["kicad", "altium", "cad",
+"arduino", "python"]` with `extra="forbid"`, so a scan carrying a `freecad` file is rejected until
+that literal (and `PROJECT_KINDS`) gains `freecad`. Land that before this change ships.
