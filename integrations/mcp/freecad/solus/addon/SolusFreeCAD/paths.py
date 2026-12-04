@@ -38,16 +38,19 @@ def _segments(relative: str, suffixes: Sequence[str]) -> list[str]:
     return relative.split("/")
 
 
-def _walk_parents(root: Path, segments: list[str], *, create: bool) -> Path:
-    """Walk the directory components with no-follow checks; optionally create missing ones."""
+def _walk_parents(root: Path, segments: list[str], *, create: bool | None) -> Path:
+    """Walk the directory components with no-follow checks. `create` True makes missing ones,
+    False refuses them, None (a dry run) tolerates them and creates nothing."""
     current = root
-    for segment in segments[:-1]:
+    for position, segment in enumerate(segments[:-1]):
         current = current / segment
         try:
             info = os.lstat(current)
         except FileNotFoundError:
-            if not create:
+            if create is False:
                 raise _outside() from None
+            if create is None:
+                return current.joinpath(*segments[position + 1 : -1])
             current.mkdir(mode=_FILE_MODE_MASK)
             continue
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
@@ -84,11 +87,12 @@ def new_file(
     relative: str,
     suffixes: Sequence[str],
     *,
-    create_parents: bool = False,
+    create_parents: bool | None = False,
     overwrite: bool = False,
 ) -> Path:
     """The destination for a write inside the workspace; an existing file is `file_exists`
-    unless `overwrite`. A symlink at the destination is always refused."""
+    unless `overwrite`. A symlink at the destination is always refused. `create_parents=None`
+    checks only (a dry run): missing directories are tolerated and nothing is created."""
     root = workspace_root(workspace)
     segments = _segments(relative, suffixes)
     target = _walk_parents(root, segments, create=create_parents) / segments[-1]

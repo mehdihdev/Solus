@@ -157,3 +157,10 @@ def test_the_artifact_directory_must_be_an_existing_absolute_directory(tmp_path:
     for bad in ("relative", str(tmp_path / "nope"), ""):
         with pytest.raises(protocol.AddonError):
             paths.artifact_directory(bad)
+
+
+def test_a_dry_run_new_file_check_creates_nothing(tmp_path: Path) -> None:
+    target = paths.new_file(str(tmp_path), "a/b/out.FCStd", (".fcstd",), create_parents=None)
+
+    assert target == tmp_path.resolve() / "a" / "b" / "out.FCStd"
+    assert not (tmp_path / "a").exists()

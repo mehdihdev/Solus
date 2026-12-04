@@ -4,6 +4,7 @@ Runs under plain Python (no FreeCAD): the RPC layer is stdlib only and the metho
 against a fake FreeCAD shim. A real server is started on an ephemeral loopback port.
 """
 
+import hmac
 import http.client
 import json
 import os
@@ -132,13 +133,13 @@ def test_the_right_token_reaches_the_method(server: rpc.RpcServer) -> None:
 
 def test_token_comparison_is_exact_and_constant_time(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[bytes, bytes]] = []
-    real = rpc.hmac.compare_digest
+    real = hmac.compare_digest
 
     def spy(a: bytes, b: bytes) -> bool:
         seen.append((a, b))
-        return real(a, b)
+        return bool(real(a, b))
 
-    monkeypatch.setattr(rpc.hmac, "compare_digest", spy)
+    monkeypatch.setattr(hmac, "compare_digest", spy)
 
     assert rpc.token_matches("abc", "abc")
     assert not rpc.token_matches("abd", "abc")
