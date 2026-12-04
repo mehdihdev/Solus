@@ -161,6 +161,12 @@ def main() -> int:
         from solus_companion.runtime import cli
 
         return cli.main(sys.argv[2:])
+    # SOLUSDEV-331: `solus-companion freecad addon …` installs/removes the FreeCAD add-on
+    # (ADR-045) — dispatched before any companion startup, like `runtime`.
+    if sys.argv[1:2] == ["freecad"]:
+        from solus_companion import cli as freecad_cli
+
+        return freecad_cli.main(sys.argv[1:])
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     config = config_from_env()
     servers = discover_servers(config.integrations_root, workspace=config.workspace)
