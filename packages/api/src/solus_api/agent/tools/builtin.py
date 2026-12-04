@@ -39,6 +39,7 @@ from solus_api.checkers.fact_store import build_fact_store
 from solus_api.checkers.interface import severity_rank
 from solus_api.checkers.matrix_runner import judge_matrix
 from solus_api.fingerprint.contract import FingerprintOutput
+from solus_api.models import SolMode
 from solus_api.widgets.graph_nodes import NON_WORKSPACE_DOMAINS
 
 if TYPE_CHECKING:
@@ -219,9 +220,11 @@ def build_builtin_tools(
     project_id: UUID,
     *,
     session_factory: async_sessionmaker[AsyncSession],
+    sol_mode: SolMode = SolMode.GUIDE,
 ) -> list[Tool]:
     """The four SYS-03 tools plus `design.brief`, bound to ONE project scope, wrapping the real
-    feeds; `session_factory` reads the facts `run_checkers`' matrix dry run judges with."""
+    feeds; `session_factory` reads the facts `run_checkers`' matrix dry run judges with.
+    `sol_mode` is the user's SOL mode, which frames how `design.brief` is explained."""
 
     async def query_graph_handler(args: dict[str, Any]) -> dict[str, Any]:
         scope = GraphScope(
@@ -268,5 +271,5 @@ def build_builtin_tools(
         InProcessTool(RETRIEVE_ERRORS_DESCRIPTOR, retrieve_errors_handler),
         InProcessTool(RUN_CHECKERS_DESCRIPTOR, run_checkers_handler),
         # SOLUSDEV-331 T8: the design brief, a team-scoped read before any geometry.
-        build_design_brief_tool(session_factory, project_id),
+        build_design_brief_tool(session_factory, project_id, sol_mode=sol_mode),
     ]

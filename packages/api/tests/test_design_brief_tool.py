@@ -97,6 +97,7 @@ async def test_injection_in_a_part_name_stays_inert_data(
         "constraints",
         "procedure",
         "data_notice",
+        "explain_as",
     }
 
 
