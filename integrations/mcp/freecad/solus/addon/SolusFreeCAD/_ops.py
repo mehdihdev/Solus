@@ -9,7 +9,12 @@ Either way the add-on runs the SAME validator the fork runs; nothing is duplicat
 from __future__ import annotations
 
 try:
-    from .ops import fingerprint, models, rows, validate  # type: ignore[import-not-found,unused-ignore]
+    from .ops import (  # type: ignore[import-not-found,unused-ignore]
+        fingerprint,
+        models,
+        rows,
+        validate,
+    )
 except ImportError:
     from ...ops import fingerprint, models, rows, validate
 
