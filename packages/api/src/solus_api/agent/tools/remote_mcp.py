@@ -131,6 +131,13 @@ class RemoteMCPSpec:
     #: Exactly what we ask for and exactly what we accept back. A grant that
     #: comes back wider than this is an escalation and is REFUSED, not stored.
     scopes: tuple[str, ...] = ()
+    #: Tools the server lists to an account WITHOUT a subscription. Discovery that
+    #: finds only these means "subscribe first", never "ready".
+    unentitled_tools: frozenset[str] = frozenset()
+    #: ADR-035 §4 amendment (SOLUSDEV-330): the EXACT extra scopes a vendor verified
+    #: to over-grant may add beyond `scopes` without a refusal. Any other extra scope
+    #: is still an escalation; every spec that leaves this empty refuses them all.
+    tolerated_extra_scopes: frozenset[str] = frozenset()
     #: Where a customer goes to subscribe. Programmatic subscription is verified
     #: impossible (the Onshape Billing guide's only path is a browser redirect
     #: scoped to the *calling app's own* products, and Solus is not the
@@ -184,14 +191,26 @@ FS_MCP = RemoteMCPSpec(
     # server's own discovery document. No secret appears in this file.
     token_url="https://mcp-auth.labs.onshape.app/token",  # noqa: S106
     register_url="https://mcp-auth.labs.onshape.app/register",
-    resource="https://fs-mcp.labs.onshape.app",
+    # Exactly what `/.well-known/oauth-protected-resource/mcp` names. SOLUSDEV-330:
+    # Onshape moved it from the bare origin to the `/mcp` endpoint; the auth host
+    # answers the old value with "This resource identifier has been retired".
+    resource="https://fs-mcp.labs.onshape.app/mcp",
     # Read + Write only. `OAuth2Delete` and `OAuth2ReadPII` are forbidden on the
     # record; the live spike confirmed the server issues a token without them.
     scopes=("OAuth2Read", "OAuth2Write"),
+    # SOLUSDEV-330, verified live: an unsubscribed account gets exactly these two,
+    # and `whoami` carries a warning to subscribe in the Onshape App Store.
+    unentitled_tools=frozenset({"whoami", "logout"}),
+    # Verified live 2026-11-24: mcp-auth grants Read, Write, Delete and ReadPII to a
+    # subscribed account whatever is requested. Exactly those two extras are accepted
+    # per the ADR-035 §4 amendment; they stay unreachable through the allowlist below.
+    tolerated_extra_scopes=frozenset({"OAuth2Delete", "OAuth2ReadPII"}),
     subscribe_url=("https://cad.onshape.com/appstore/apps/Onshape%20Labs/6a29aea7c03f8bf659841734"),
     tools={
         # ---- reads -------------------------------------------------------
-        "whoami": HostedTool(),
+        # `whoami` is deliberately ABSENT (SOLUSDEV-330 security review): under the
+        # ReadPII grant it returns the account's name and email, and an injected
+        # instruction could route those into a model turn. The probe needs no tool.
         "get_api_usage": HostedTool(),
         "get_featurescript": HostedTool(),
         "list_feature_studios": HostedTool(),
@@ -205,8 +224,15 @@ FS_MCP = RemoteMCPSpec(
             consent="Replace the whole contents of a Feature Studio in your Onshape document",
             mutating=True,
         ),
+        # SOLUSDEV-330, observed live: these two take no document id. They work in
+        # the app's own "FeatureScript MCP Workspace" sandbox document, and a later
+        # call deletes the branch. The old text said "your Onshape document", which
+        # led SOL (and a person) to expect the geometry in their model.
         "create_geometry": HostedTool(
-            consent="Branch a workspace in your Onshape document and execute a feature in it",
+            consent=(
+                "Build a feature in a temporary branch of FeatureScript's own sandbox "
+                "document (not your model; the branch is not kept)"
+            ),
             mutating=True,
         ),
         "create_feature_studio": HostedTool(
@@ -214,11 +240,11 @@ FS_MCP = RemoteMCPSpec(
             mutating=True,
         ),
         "test_feature": HostedTool(
-            consent="Write a feature into a Feature Studio and evaluate it in a Part Studio",
+            consent=("Test a feature in FeatureScript's own sandbox document (not your model)"),
             mutating=True,
         ),
         "edit_featurescript_notes": HostedTool(
-            consent="Change the FeatureScript notes stored on your Onshape document",
+            consent="Change the notes in your FeatureScript MCP Notes document",
             mutating=True,
         ),
     },

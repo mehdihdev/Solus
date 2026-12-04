@@ -229,6 +229,8 @@ describe('SolSidebarHost — a finding tag in a reply', () => {
     fireEvent.change(box, { target: { value: 'why?' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     const region = await within(panel()).findByTestId('citations-region')
+    // SOLUSDEV-330: the chips sit behind the "N sources" toggle until it is opened.
+    fireEvent.click(within(region).getByRole('button', { name: /^\d+ sources?$/ }))
     return within(region).getByRole('button', { name: 'Finding F1' })
   }
 

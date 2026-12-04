@@ -67,8 +67,17 @@ class KicadConnector(EdaExportConnector):
     #: is flagged `returns_image` in the fork's allowlist; SOL's renderer consumes its one uploaded
     #: artifact and rasterises the first page (`agent/vision/renderers.py`).
     render_tools: ClassVar[Mapping[str, str]] = MappingProxyType(
-        {"sheet": "kicad.export_schematic_pdf", "board": "kicad.export_board_pdf"}
+        {
+            "sheet": "kicad.export_schematic_pdf",
+            "board": "kicad.export_board_pdf",
+            # SOLUSDEV-330: the finished board in 3D (a PNG, not a PDF)
+            "board3d": "kicad.render_board",
+        }
     )
+    #: SOLUSDEV-330: the companion export that hands over the routed board as binary glTF for the
+    #: desktop's orbit viewer; flagged `returns_model` in the fork's allowlist and read through
+    #: `bridge.service.consume_tool_model` by the board model route.
+    model_tool: ClassVar[str] = "kicad.export_board_glb"
     #: The two design inputs. `export` rides the family's acquisition chain;
     #: `board` is inline only (§5.2a). `project_path` (live acquisition of the
     #: netlist) enables the generic source-row project binding UI.

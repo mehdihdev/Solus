@@ -83,7 +83,7 @@ def _options(spec: dict[str, Any]) -> list[str]:
 def _documented_parameter(parameter_id: str, spec: dict[str, Any]) -> dict[str, Any]:
     """One parameter, described rather than executed.
 
-    Distinct from `onshape_ops._parameter`, which builds an executable BTM
+    Distinct from `onshape_add_feature`, which builds an executable BTM
     payload from the same input — this side never touches a value.
     """
     entry: dict[str, Any] = {

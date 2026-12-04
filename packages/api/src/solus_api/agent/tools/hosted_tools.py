@@ -50,7 +50,6 @@ from solus_api.agent.tools.remote_mcp import HOSTED_SERVERS, RemoteAuthError, Re
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import Tool, ToolException
 from solus_api.connectors import hosted_oauth
-from solus_api.connectors.hosted_oauth import HostedToken
 from solus_api.connectors.secrets import SecretNotFoundError, SecretStore
 from solus_api.models import (
     AccountConnection,
@@ -97,18 +96,26 @@ def _tool_error(exc: RemoteAuthError) -> ToolException:
     )
 
 
-def _hosted_source_available() -> ColumnElement[bool]:
-    """A REST quota failure does not revoke the separate hosted OAuth grant.
+#: Source errors about the REST connector alone, never the separate hosted grant.
+_REST_ONLY_ERRORS = ("quota_exhausted", "rate_limited")
 
-    Only the trusted runtime's exact Onshape quota error is exempted. All other
-    source failures remain blocked; account/grant checks still run separately.
+
+def _hosted_source_available() -> ColumnElement[bool]:
+    """A REST quota or rate-limit failure does not revoke the separate hosted grant.
+
+    Only the trusted runtime's exact Onshape quota and rate-limit errors are
+    exempted (SOLUSDEV-330 added `rate_limited`: the hosted server calls Onshape
+    through its own OAuth app, so the connector's throttle is not its throttle —
+    though Onshape says its calls still count toward the account's yearly
+    allocation). All other source failures remain blocked; account/grant checks
+    still run separately.
     """
     return or_(
         Source.status == SourceStatus.CONNECTED,
         and_(
             Source.type == SourceType.ONSHAPE,
             Source.status == SourceStatus.ERROR,
-            Source.last_error["code"].as_string() == "quota_exhausted",
+            Source.last_error["code"].as_string().in_(_REST_ONLY_ERRORS),
         ),
     )
 
@@ -215,18 +222,12 @@ class SourceHostedAuth:
 
     async def _token_headers(self, ref: str) -> Mapping[str, str]:
         try:
-            token = HostedToken.from_json(await self._secret_store.get(ref))
+            token = await hosted_oauth.load_grant(self._secret_store, ref, self._spec)
         except SecretNotFoundError as exc:
             raise RemoteAuthError(
                 "not_enabled",
                 "FeatureScript is not enabled for this Onshape source yet. Enable "
                 "it on the source in Sources.",
-            ) from exc
-        except ValueError as exc:  # a corrupt stored value is not a live grant
-            raise RemoteAuthError(
-                "reconnect_required",
-                "The stored FeatureScript sign-in is unreadable. Reconnect "
-                "FeatureScript on the Onshape source.",
             ) from exc
         if token.expired(now=time.time()):
             client = await hosted_oauth.ensure_client(

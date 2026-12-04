@@ -65,3 +65,35 @@ Both surfaces refresh their first page quietly when the account event stream
 (`GET /users/me/events`) reports `team.activity` for the team, and on every
 stream `ready` (connect/reconnect). No toast, no motion beyond the existing row
 insertion; "Load more" state is preserved and never silently truncated.
+
+## Grouped feed — SOLUSDEV-330
+
+Watched sources sync hundreds of times a day, so every activity surface (Home team column,
+`TEAM ACTIVITY` panel + `ActivityModal`, and the project page's `PROJECT ACTIVITY`) renders
+**feed items**, not raw rows (`features/team/activityItems.ts`, pure):
+
+- **Idle run** — one source's back-to-back `sync.completed` rows that moved nothing collapse
+  to one line: `<source> synced N times · nothing new`, time range `oldest – newest`. Runs
+  that only reported item errors stay in the run and add `K runs reported item errors` (warn).
+- **Change** — a sync that moved the graph shows `+N entities · N updated · +N relations ·
+  −N relations` (mono, ok/err tones). Back-to-back identical changes from one source read
+  `synced N times · same change each run`.
+- **Failure** — `sync.failed` rows (API: solus.md §9) show `sync failed` (warn) with the
+  sanitized reason; repeats with the same code read `sync failed ×N`.
+- A run ends when **that same source** does something different; team events pass through.
+- Syncs are attributed to the **source** (provider logo + name; Home reads each project's
+  sources once and shares the lookup), else by domain (`Code source`, `CAD source`…) —
+  never "Someone".
+- Previews (`ACTIVITY_PREVIEW_COUNT`) count items, not rows; `N EVENTS` stays the server total.
+
+Project page only:
+
+- Header: `PROJECT ACTIVITY` · `N EVENTS` · filter `All | Changes | Syncs | Team`
+  (Changes = changes + failures; Syncs = every sync item; Team = non-sync events). A filter
+  with no match says "Nothing matches this filter in the loaded events."
+- Summary strip over the **loaded rows only** (feed honesty): `LAST CHANGE`, `SYNCS`
+  (runs / found nothing new), `NEEDS ATTENTION` (sources whose latest loaded outcome is a
+  failure; otherwise "No failed syncs").
+- Items sit under day headers (`TODAY`, `YESTERDAY`, `NOV 24`, local time).
+- Footer: `Load more` while the server has more, and "Showing X of N · repeated syncs with
+  no changes are grouped". In the 340px side column the domain chip and run sparkline drop.

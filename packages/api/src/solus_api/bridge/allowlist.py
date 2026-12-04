@@ -47,6 +47,12 @@ _COMPLETE_PREVIEW_TOOLS: Final = frozenset(
         "kicad.add_net_label",
         "kicad.mark_no_connect",
         "kicad.set_symbol_property",
+        # SOLUSDEV-330: the board writes (ADR-040 amendment 2), planned exactly like the sheet's
+        "kicad.sync_board_from_schematic",
+        "kicad.set_board_outline",
+        "kicad.place_footprints",
+        "kicad.add_tracks",
+        "kicad.add_zone",
         "code.git_commit",
         "code.git_push",
         "code.arduino_prepare",
@@ -119,6 +125,10 @@ class AllowedTool(BaseModel):
     #: companion. Such a tool is never offered to the model: `render_view` calls it and consumes
     #: its artifact through `bridge.service.consume_tool_image`, which checks the bytes.
     returns_image: bool = False
+    #: SOLUSDEV-330: the tool answers with a 3D model (binary glTF) uploaded as this call's one
+    #: artifact. Solus-authored, never offered to the model: the board model route calls it and
+    #: reads its artifact through `bridge.service.consume_tool_model`, which checks the bytes.
+    returns_model: bool = False
 
     @model_validator(mode="after")
     def _destructive_needs_reason(self) -> Self:
@@ -231,6 +241,8 @@ class BridgeToolSpec:
     #: From the allowlist entry (`AllowedTool.returns_image`): only such a tool's artifact is ever
     #: consumed as an image, and the runtime never offers it to the model.
     returns_image: bool = False
+    #: From `AllowedTool.returns_model`: only such a tool's artifact is ever read as a 3D model.
+    returns_model: bool = False
 
 
 def _skip_advertised(server: str, name: str, reason: str) -> None:
@@ -299,6 +311,7 @@ def validate_inventory(hello: HelloData, allowlist: BridgeAllowlist) -> tuple[Br
                     descriptor=descriptor,
                     internal=advertised.server in allowlist.internal,
                     returns_image=allowed.returns_image,
+                    returns_model=allowed.returns_model,
                 )
             )
     return tuple(specs)

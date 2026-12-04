@@ -63,7 +63,12 @@ def test_tool_result_failure_carries_structured_error_not_a_traceback() -> None:
 
 def test_message_and_error_events() -> None:
     msg = AgentEvent.message("done reasoning")
-    assert msg.data == {"role": "assistant", "content": "done reasoning", "citations": []}
+    assert msg.data == {
+        "role": "assistant",
+        "content": "done reasoning",
+        "citations": [],
+        "citation_labels": {},
+    }
     cited = AgentEvent.message("grounded", citations=("[datasheet:x.pdf]",))
     assert cited.data["citations"] == ["[datasheet:x.pdf]"]
     err = AgentEvent.error("internal", "the turn failed")
@@ -101,6 +106,18 @@ def test_artifact_event_carries_the_reference_never_bytes() -> None:
     event = AgentEvent.artifact(ref)
     assert event.type is AgentEventType.ARTIFACT and event.type.value == "artifact"
     assert event.data == ref
+
+
+def test_a_render_artifact_forwards_only_a_well_formed_model_entity_id() -> None:
+    """SOLUSDEV-330: a 3D board look names the entity whose model the viewer may ask for."""
+    entity = "01a239b0-4f81-7edd-8e92-a450a419c916"
+    value = {"artifact_id": "a", "uri": "/u", "media_type": "image/png", "model_entity_id": entity}
+    event = AgentEvent.artifact_from_result("render_view", ToolResult.success("c1", value))
+    assert event is not None and event.data["model_entity_id"] == entity
+    for bad in ("not-a-uuid", 7, None):
+        odd = {**value, "model_entity_id": bad}
+        event = AgentEvent.artifact_from_result("render_view", ToolResult.success("c1", odd))
+        assert event is not None and "model_entity_id" not in event.data
 
 
 def test_artifact_from_result_keys_on_the_allowlisted_tool_and_the_shape() -> None:
@@ -311,23 +328,43 @@ def test_reasoning_event_carries_what_sol_weighed_masked_then_cut() -> None:
     assert format_sse(event).startswith("event: reasoning\ndata: ")
 
 
-def test_persisted_answer_reads_only_the_answer_source_budget_and_research_frames() -> None:
-    """The assistant-turn attrs come from three frames alone — `answer_source` (P1-T2),
-    `budget_reached` (P1-T3) and `research_sources` (P1-T5): every other frame, the message that
-    repeats the citations among them, persists nothing."""
+def test_persisted_answer_reads_only_the_answer_frames() -> None:
+    """The assistant-turn attrs come from the answer's own frames — `answer_source` (P1-T2),
+    `budget_reached` (P1-T3), `research_sources` (P1-T5), and since SOLUSDEV-330 the closing
+    `message` (its verified citations and their names) and each `artifact` — so a reload shows
+    what the live turn did. A token, an error or `done` persists nothing."""
     event = AgentEvent.answer_source("graph", sources=("telemetry",), citations=("[entity:x]",))
     assert persisted_answer(event) == {
         "answer_source": "graph",
         "sources": ["telemetry"],
         "citations": ["[entity:x]"],
     }
-    others = (
-        AgentEvent.token("hi"),
-        AgentEvent.message("hi", citations=("[entity:x]",)),
-        AgentEvent.error("internal", "boom"),
-        AgentEvent.done(),
+    others = (AgentEvent.token("hi"), AgentEvent.error("internal", "boom"), AgentEvent.done())
+    assert [persisted_answer(other) for other in others] == [{}, {}, {}]
+    message = AgentEvent.message(
+        "hi", citations=("[entity:x]",), citation_labels={"[entity:x]": "camera-adapter"}
     )
-    assert [persisted_answer(other) for other in others] == [{}, {}, {}, {}]
+    assert persisted_answer(message) == {
+        "citations": ["[entity:x]"],
+        "citation_labels": {"[entity:x]": "camera-adapter"},
+    }
+    # A reply that cites nothing never clears what the answer_source frame stored.
+    assert persisted_answer(AgentEvent.message("hi")) == {"citation_labels": {}}
+
+
+def test_each_artifact_frame_appends_to_the_turns_artifacts_up_to_a_cap() -> None:
+    """SOLUSDEV-330: a reload shows the turn's picture cards; the stored list is bounded."""
+    from solus_api.agent.stream import MAX_PERSISTED_ARTIFACTS
+
+    def frame(n: int) -> AgentEvent:
+        return AgentEvent.artifact({"artifact_id": f"a{n}", "uri": "/u", "media_type": "image/png"})
+
+    so_far: dict[str, object] = {}
+    for n in range(MAX_PERSISTED_ARTIFACTS + 2):
+        so_far = {**so_far, **persisted_answer(frame(n), so_far)}
+    stored = so_far["artifacts"]
+    assert isinstance(stored, list) and len(stored) == MAX_PERSISTED_ARTIFACTS
+    assert stored[0] == frame(0).data
 
 
 def test_tool_call_carries_the_tools_working_line_masked_and_bounded_only_when_given() -> None:

@@ -7,8 +7,11 @@ the same project gets None (no cross-tenant / cross-user oracle, CLAUDE.md §7).
 """
 
 import uuid
+from typing import Any
 
 from solus_api.agent.conversation import (
+    HISTORY_TOOL_TURN_LIMIT,
+    HISTORY_TURN_LIMIT,
     ConversationService,
     serialize_conversation,
     serialize_turn,
@@ -68,6 +71,48 @@ async def test_append_turns_are_ordered_history(db: AsyncSession) -> None:
     history = await SERVICE.history(db, conversation_id=convo.id, project_id=project.id)
     assert [t.role for t in history] == [TurnRole.USER, TurnRole.ASSISTANT]
     assert history[1].attrs == {"sol_mode": "guide"}
+
+
+async def test_history_keeps_the_request_through_a_long_run_of_tool_turns(db: AsyncSession) -> None:
+    """A KiCad harness is ~4 tool turns per approval card; counting them against the
+    turn limit dropped the person's own request after five cards (SOLUSDEV-330)."""
+    user, team, project = await _seed_project(db)
+    convo = await SERVICE.create(db, project_id=project.id, team_id=team.id, user_id=user.id)
+    ids: dict[str, Any] = {"conversation_id": convo.id, "project_id": project.id}
+    await SERVICE.append_turn(db, **ids, role=TurnRole.USER, content="label J2 pins 1-4")
+    for n in range(HISTORY_TURN_LIMIT * 3):
+        await SERVICE.append_turn(db, **ids, role=TurnRole.TOOL, content=f"tool {n}")
+    history = await SERVICE.history(db, **ids)
+    assert history[0].content == "label J2 pins 1-4"
+    tools = [t for t in history if t.role is TurnRole.TOOL]
+    assert len(tools) == HISTORY_TOOL_TURN_LIMIT, "tool turns stay bounded"
+    assert tools[-1].content == f"tool {HISTORY_TURN_LIMIT * 3 - 1}", "the newest are kept"
+
+
+async def test_history_still_bounds_conversation_turns(db: AsyncSession) -> None:
+    user, team, project = await _seed_project(db)
+    convo = await SERVICE.create(db, project_id=project.id, team_id=team.id, user_id=user.id)
+    ids: dict[str, Any] = {"conversation_id": convo.id, "project_id": project.id}
+    for n in range(HISTORY_TURN_LIMIT + 5):
+        await SERVICE.append_turn(db, **ids, role=TurnRole.USER, content=f"m{n}")
+    history = await SERVICE.history(db, **ids)
+    assert [t.content for t in history] == [f"m{n}" for n in range(5, HISTORY_TURN_LIMIT + 5)]
+
+
+async def test_tool_turns_older_than_the_conversation_window_are_dropped(
+    db: AsyncSession,
+) -> None:
+    user, team, project = await _seed_project(db)
+    convo = await SERVICE.create(db, project_id=project.id, team_id=team.id, user_id=user.id)
+    ids: dict[str, Any] = {"conversation_id": convo.id, "project_id": project.id}
+    await SERVICE.append_turn(db, **ids, role=TurnRole.TOOL, content="stale tool")
+    for n in range(HISTORY_TURN_LIMIT):
+        await SERVICE.append_turn(db, **ids, role=TurnRole.USER, content=f"m{n}")
+        await SERVICE.append_turn(db, **ids, role=TurnRole.TOOL, content=f"t{n}")
+    history = await SERVICE.history(db, **ids)
+    assert "stale tool" not in [t.content for t in history]
+    assert [t.content for t in history][:2] == ["m0", "t0"]
+    assert len(history) == HISTORY_TURN_LIMIT * 2
 
 
 async def test_get_owned_is_scoped_to_project(db: AsyncSession) -> None:

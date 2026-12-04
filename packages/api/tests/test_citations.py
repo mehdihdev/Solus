@@ -13,8 +13,9 @@ from __future__ import annotations
 import uuid
 
 from solus_api.agent import prompt
-from solus_api.agent.citations import reply_parts, with_anchor_citations
+from solus_api.agent.citations import citation_labels, reply_parts, with_anchor_citations
 from solus_api.agent.reason import Anchor, verified_citations
+from solus_api.agent.stream import AgentEvent
 from solus_api.checkers.interface import Severity
 from solus_api.graph.findings import FindingSpec, raise_finding
 from solus_api.models import Domain, SolusSection, utcnow
@@ -190,3 +191,29 @@ def test_a_reply_that_was_only_a_block_says_so_in_solus_words_when_a_card_waits(
     assert PROPOSAL_ONLY_REPLY == "See the proposal below."
     assert reply_parts(block, context) == ("", ())
     assert reply_parts(f"{block}It is widened.", context, waiting=True)[0] == "It is widened."
+
+
+async def test_a_verified_entity_citation_carries_its_graph_name(engine: AsyncEngine) -> None:
+    """SOLUSDEV-330: the desktop shows `[entity:<id>]` as the entity's name. The name comes from
+    the same project-scoped pull that verified the token, so another project's entity, a pasted
+    id or a token the reply never kept gets no name — and a synced name is text, bounded."""
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    project_id, elsewhere = await _project(maker), await _project(maker)
+    async with maker() as db:
+        part = await _part(db, project_id, "camera-adapter\x07" + "x" * 200)
+        foreign = await _part(db, elsewhere, "LM358")
+        await db.commit()
+    built = await _context(maker, project_id, "show the camera-adapter board", part)
+    context = built.with_anchors(
+        (Anchor(id=part.id, reason="mentioned"), Anchor(id=foreign.id, reason="ref_match")), ()
+    )
+    cited = (f"[entity:{part.id}]", f"[entity:{foreign.id}]", "[finding:x]")
+
+    labels = citation_labels(cited, context)
+
+    assert list(labels) == [f"[entity:{part.id}]"]
+    name = labels[f"[entity:{part.id}]"]
+    assert name.startswith("camera-adapter") and "\x07" not in name and len(name) <= 80
+    event = AgentEvent.message("Shown.", citations=cited[:1], citation_labels=labels)
+    assert event.data["citation_labels"] == labels
+    assert AgentEvent.message("Shown.").data["citation_labels"] == {}

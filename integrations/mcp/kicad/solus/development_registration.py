@@ -1,7 +1,9 @@
 """Register only the owned schematic operations, with protocol-level refusals."""
 
+import os
 from collections.abc import Callable
 from functools import wraps
+from pathlib import PurePosixPath
 from typing import Any
 
 from solus.development.models import DevelopmentError
@@ -18,7 +20,10 @@ DESCRIPTIONS = {
     "create_schematic": "Create one new standalone schematic sheet. Requires the target to be "
     "absent and explicit approval. dry_run shows the exact proposed sheet without writing.",
     "add_symbol": "Place one real installed library symbol in a schematic. Read the library and "
-    "schematic first; supply both fingerprints. Requires approval; dry_run writes nothing.",
+    "schematic first; supply both fingerprints. "
+    'at is {"x_mm":101.6,"y_mm":50.8} (0-1000 mm sheet coordinates, each a multiple of '
+    "1.27 so pins land on KiCad's connection grid); rotation_deg is 0, 90, 180 or 270. "
+    "Requires approval; dry_run writes nothing.",
     "add_wire": "Connect two observed pins or existing wire endpoints with an orthogonal wire. "
     'Each start/end is {"pin":{"reference":"R1","pin_number":"1"}} or '
     '{"wire_uuid":"observed UUID","endpoint":0}; endpoint is integer 0 or 1. '
@@ -27,24 +32,104 @@ DESCRIPTIONS = {
     "add_net_label": "Add a net label at an observed pin or wire endpoint. Use the current file "
     'fingerprint. anchor is {"pin":{"reference":"R1","pin_number":"1"}} or '
     '{"wire_uuid":"observed UUID","endpoint":0}; endpoint is integer 0 or 1 and '
-    "pin_number must be a string. "
+    "pin_number must be a string. On a pin the label points away from its symbol; "
+    "rotation_deg sets the direction only at a wire endpoint. "
     "Requires approval; dry_run writes nothing.",
     "mark_no_connect": "Mark one intentionally unused observed pin as not connected. Refuses "
     'connected pins. pin is {"reference":"R1","pin_number":"1"}; pin_number must be '
     "a string. Requires the current file fingerprint and approval; dry_run writes nothing.",
+    "sync_board_from_schematic": "Add a real library footprint to the board for each schematic "
+    "symbol that has a Footprint field and is not on the board yet, with pad nets from the "
+    "schematic (unconnected pads get none). Add-only: existing footprints are never changed. New "
+    "parts are staged in a row below the board outline, at most 20 per call (the result's "
+    "remaining count says how many are left; call again). Takes board_path, schematic_path and "
+    "the board's current fingerprint. Requires approval; dry_run writes nothing.",
+    "set_board_outline": "Draw the board outline as one Edge.Cuts rectangle plus 0-4 M2 mounting "
+    "holes (MountingHole:MountingHole_2.2mm_M2, references H1...). "
+    'origin is {"x_mm":100,"y_mm":84} (top-left corner, 0-1000 mm); width_mm and height_mm are '
+    'the size; mounting_holes is [{"x_mm":2,"y_mm":2}] with each hole relative to origin and at '
+    "least 1.1 mm inside every edge. Refuses a board that already has an outline. "
+    "Requires the board's current fingerprint and approval; dry_run writes nothing.",
+    "place_footprints": "Move, rotate and flip existing footprints, at most 20 per call. "
+    'placements is [{"reference":"J1","x_mm":116,"y_mm":88,"rotation_deg":0,"side":"back"}]: '
+    "x_mm/y_mm is the footprint origin in board mm (0-1000), rotation_deg is 0, 90, 180 or 270 "
+    'as KiCad stores it, side is "front" or "back" (back is KiCad\'s exact flip). Reference, '
+    "value, nets and pad identities are kept. Requires the board's current fingerprint and "
+    "approval; dry_run writes nothing.",
+    "add_tracks": "Route copper between two pads of the same net, at most 20 routes per call. "
+    'routes is [{"start":{"reference":"J1","pad":"1"},"end":{"reference":"J2","pad":"1"},'
+    '"waypoints":[{"x_mm":112.5,"y_mm":96,"via":false}],"width_mm":0.2}]. pad must be a '
+    "string. Every segment (pad centre to first waypoint, between waypoints, last waypoint to "
+    'end pad) must be horizontal, vertical or exactly 45 degrees. A waypoint with "via":true '
+    "places a 0.6/0.3 mm via and switches F.Cu/B.Cu there. The route starts on the start pad's "
+    'copper layer (optional "layer":"F.Cu"|"B.Cu" for through-hole pads) and must end on a '
+    "layer the end pad has. width_mm is 0.1-2.0, default 0.2. Requires the board's current "
+    "fingerprint and approval; dry_run writes nothing.",
+    "add_zone": 'Pour copper on one layer. net is an existing net name; layer is "F.Cu" or '
+    '"B.Cu". The zone covers the board outline inset 0.5 mm (clearance 0.25 mm, minimum width '
+    "0.2 mm, thermal reliefs) and is filled with kicad-cli when available. Needs an outline. "
+    "Requires the board's current fingerprint and approval; dry_run writes nothing.",
+    "get_board_geometry": "Read a saved board: its current fingerprint (use it as "
+    "expected_fingerprint for the next board write), outline bounds {origin, width_mm, "
+    "height_mm} or null, each footprint's reference, library_id, side, at {x_mm, y_mm, "
+    "rotation_deg} and pads [{number, net or null, layers, x_mm, y_mm, size_mm}], plus tracks, "
+    "vias and zones (net, layer, filled). Pad x_mm/y_mm are absolute board coordinates of the "
+    "pad centre, usable directly as add_tracks waypoints. Optional reference limits it to one "
+    "footprint. Output is bounded (300 pads, 300 tracks); truncated and truncated_lists say "
+    "what was cut.",
+    "render_board": "Render the KiCad project's saved board as a high-quality isometric 3D "
+    "picture (PNG). project_path is the project's .kicad_pro. Zones are refilled on a private "
+    "copy and only models from KiCad's own 3D library are drawn; the design is never written. "
+    "Publishes the image (at most 2 MiB) as this call's artifact. Without a native kicad-cli, "
+    "or without a board, the result carries degraded: true and a reason, with no artifact.",
+    "export_board_glb": "Export the KiCad project's saved board as a binary glTF (GLB) 3D model "
+    "for an orbit viewer. project_path is the project's .kicad_pro. Zones are refilled on a "
+    "private copy and only models from KiCad's own 3D library are included; the design is never "
+    "written. Publishes the model (at most 8 MiB) as this call's artifact. Without a native "
+    "kicad-cli, or without a board, the result carries degraded: true and a reason, with no "
+    "artifact.",
+    "check_board_drc": "Run KiCad's design rules check on a saved board (zones refilled on a "
+    "private copy; schematic parity when the project has a schematic). Returns error, warning, "
+    "unconnected and parity counts, a bounded violation list and the board's current "
+    "fingerprint. Unavailable checks never count as passing.",
 }
 
 
-def _guard(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+_PATH_KEYS = ("schematic_path", "board_path")
+
+
+def _workspace_relative(value: Any) -> Any:
+    """An absolute schematic or board path inside the workspace, as the relative path the
+    tools take. Lexical only: anything else passes through unchanged, so the
+    tools' own confinement still refuses it."""
+    raw = os.environ.get("SOLUS_MCP_WORKSPACE", "")
+    if not isinstance(value, str) or not value.startswith("/") or not raw:
+        return value
+    path = PurePosixPath(value)
+    if ".." in path.parts:
+        return value
+    for root in {PurePosixPath(raw), PurePosixPath(os.path.realpath(raw))}:
+        if path.is_relative_to(root) and path != root:
+            return path.relative_to(root).as_posix()
+    return value
+
+
+def _guard(
+    function: Callable[..., dict[str, Any]], path_keys: tuple[str, ...] = _PATH_KEYS
+) -> Callable[..., dict[str, Any]]:
     @wraps(function)
     def guarded(**kwargs: Any) -> dict[str, Any]:
+        for key in path_keys:
+            if key in kwargs:
+                kwargs[key] = _workspace_relative(kwargs[key])
         try:
             return function(**kwargs)
         except DevelopmentError as exc:
             # FastMCP turns exceptions into isError, which the companion maps to
             # a failed ToolResult. A plain refusal dict would look successful.
             raise ValueError(refusal_message(exc.reason)) from None
-        except (OSError, RecursionError):
+        except (OSError, RecursionError, ValueError, IndexError, KeyError, TypeError):
+            # Never let a raw exception message (it can quote design text) reach the model.
             raise ValueError(refusal_message("guard_failed")) from None
 
     guarded_metadata: Any = guarded
@@ -53,6 +138,15 @@ def _guard(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, A
 
 
 def register_development_tools(mcp: SupportsToolDecorator) -> None:
+    from solus.development.board_drc import check_board_drc
+    from solus.development.board_geometry import get_board_geometry
+    from solus.development.board_glb import export_board_glb_impl
+    from solus.development.board_outline import set_board_outline
+    from solus.development.board_place import place_footprints
+    from solus.development.board_render import render_board_impl
+    from solus.development.board_sync import sync_board_from_schematic
+    from solus.development.board_tracks import add_tracks
+    from solus.development.board_zone import add_zone
     from solus.development.erc import check_erc
     from solus.development.schematic import (
         add_symbol,
@@ -61,6 +155,17 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
         get_symbol_definition,
     )
     from solus.development.wiring import add_net_label, add_wire, mark_no_connect
+
+    def render_board(project_path: str) -> dict[str, Any]:
+        return render_board_impl(project_path)
+
+    # The render takes the project's absolute .kicad_pro path as given (confined by the registrar).
+    mcp.tool(description=DESCRIPTIONS["render_board"])(_guard(render_board, path_keys=()))
+
+    def export_board_glb(project_path: str) -> dict[str, Any]:
+        return export_board_glb_impl(project_path)
+
+    mcp.tool(description=DESCRIPTIONS["export_board_glb"])(_guard(export_board_glb, path_keys=()))
 
     for function in (
         get_symbol_definition,
@@ -71,5 +176,12 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
         add_wire,
         add_net_label,
         mark_no_connect,
+        sync_board_from_schematic,
+        set_board_outline,
+        place_footprints,
+        add_tracks,
+        add_zone,
+        check_board_drc,
+        get_board_geometry,
     ):
         mcp.tool(description=DESCRIPTIONS[function.__name__])(_guard(function))

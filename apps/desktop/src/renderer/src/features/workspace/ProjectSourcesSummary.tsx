@@ -15,6 +15,7 @@ import type { WizardScope } from '../onboarding/connectSteps'
 import { useIntegrationCatalog } from '../onboarding/useIntegrationCatalog'
 import { useProjectFolderStore } from '../project/projectFolderStore'
 import { useProjectSources } from '../project/useProjectSources'
+import { SelectionAction } from './AccountRows'
 import { CardWizardModal, ProviderMark } from './ConnectedAccountsCard'
 import { nextStep, useCardWizard } from './accountSteps'
 import { LOCAL_FOLDER_MARK, LOCAL_SOURCE_TYPE } from './connectedAccounts'
@@ -58,7 +59,13 @@ export function ProjectSourcesSummary({
         SOURCES
       </Mono>
       <div style={{ marginTop: 4 }}>
-        <Rows status={sources.status} groups={shown} projectId={project.id} onStep={open} />
+        <Rows
+          status={sources.status}
+          groups={shown}
+          projectId={project.id}
+          onStep={open}
+          onSaved={() => void sources.actions.refresh()}
+        />
         {groups.length > shown.length && <Note>+{groups.length - shown.length} more</Note>}
       </div>
       <button
@@ -78,12 +85,14 @@ function Rows({
   status,
   groups,
   projectId,
-  onStep
+  onStep,
+  onSaved
 }: {
   status: 'loading' | 'ready' | 'offline'
   groups: readonly ToolGroup[]
   projectId: string
   onStep: (entry: CatalogEntry, scope: WizardScope) => void
+  onSaved: () => void
 }): React.JSX.Element {
   if (status === 'loading') return <Note>Loading sources…</Note>
   if (status === 'offline')
@@ -97,7 +106,14 @@ function Rows({
   return (
     <>
       {groups.map((g, i) => (
-        <ToolRow key={g.key} index={i} group={g} projectId={projectId} onStep={onStep} />
+        <ToolRow
+          key={g.key}
+          index={i}
+          group={g}
+          projectId={projectId}
+          onStep={onStep}
+          onSaved={onSaved}
+        />
       ))}
     </>
   )
@@ -108,14 +124,17 @@ function ToolRow({
   index,
   group,
   projectId,
-  onStep
+  onStep,
+  onSaved
 }: {
   index: number
   group: ToolGroup
   projectId: string
   onStep: (entry: CatalogEntry, scope: WizardScope) => void
+  onSaved: () => void
 }): React.JSX.Element {
   const { entry, held } = group
+  const editable = entry ? listSelectionSource(entry, held) : null
   const mark = entry ?? { id: LOCAL_SOURCE_TYPE, mark: LOCAL_FOLDER_MARK }
   return (
     <div
@@ -149,13 +168,50 @@ function ToolRow({
         <CloneNote group={group} />
       </div>
       <Count held={held} />
-      {entry ? (
-        <StepLink entry={entry} linked={group.linked} onStep={onStep} />
-      ) : (
-        <OpenFolderLink projectId={projectId} />
-      )}
+      <NextAction
+        entry={entry}
+        editable={editable}
+        linked={group.linked}
+        projectId={projectId}
+        onStep={onStep}
+        onSaved={onSaved}
+      />
     </div>
   )
+}
+
+/** The row's one action: edit an in-place list, the tool's next step, or Open folder. */
+function NextAction({
+  entry,
+  editable,
+  linked,
+  projectId,
+  onStep,
+  onSaved
+}: {
+  entry: CatalogEntry | null
+  editable: Source | null
+  linked: boolean
+  projectId: string
+  onStep: (entry: CatalogEntry, scope: WizardScope) => void
+  onSaved: () => void
+}): React.JSX.Element {
+  if (!entry) return <OpenFolderLink projectId={projectId} />
+  if (editable)
+    return (
+      <SelectionAction source={editable} entry={entry} projectId={projectId} onSaved={onSaved} />
+    )
+  return <StepLink entry={entry} linked={linked} onStep={onStep} />
+}
+
+/** The source to edit in place: SOLUSDEV-330 — a tool whose one source tracks a LIST
+ *  (Onshape's documents) gains items by editing that source, never by connecting
+ *  the account again. A tool with one source per item (a GitHub repo) keeps "Pick". */
+function listSelectionSource(entry: CatalogEntry, held: readonly Source[]): Source | null {
+  const key = entry.selection?.config_key
+  if (!key) return null
+  const lists = held.filter((s) => s.type === entry.id && Array.isArray(s.config[key]))
+  return lists.length === 1 ? lists[0] : null
 }
 
 function StepLink({

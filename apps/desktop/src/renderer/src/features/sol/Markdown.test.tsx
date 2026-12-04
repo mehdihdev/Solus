@@ -6,7 +6,8 @@ import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { COMPONENTS, SolMarkdown } from './Markdown'
+import { SolMarkdown } from './Markdown'
+import { COMPONENTS } from './markdownParts'
 import { buildBenchMarkdown } from './streamBench'
 
 describe('SolMarkdown', () => {

@@ -451,3 +451,41 @@ pin assignments, missing/failed CLI, and a complete result exceeding the existin
 No partial list is labeled complete. The existing export envelope and degraded
 export behavior remain unchanged for connector acquisition; export XML may be too
 large for a model message, so these bounded read tools are the topology evidence.
+
+## Board 3D model — SOLUSDEV-330
+
+The SOL chat's orbit viewer shows the routed board in 3D. Amended 2026-12-02 (tier-1, ADR-032).
+
+### `POST /api/v1/projects/{project_id}/entities/{entity_id}/board-model`
+
+- **Auth:** the centralized `ProjectCtx` dependency; role floor `viewer`. A non-member, another
+  team's project or no token never reaches a companion (404 / 404 / 401).
+- **Body:** none. `entity_id` is a UUID path parameter (422 otherwise).
+- **What it does:** reads the entity in the caller's own graph scope (`resolve_scope`), plans its
+  drawing source with `Renderers.plan` (the planner `render_view` uses, including a scanned
+  `kicad_project` drawn through its linked source), and has the **caller's own** companion run that
+  source connector's `model_tool` (KiCad: `kicad.export_board_glb`) with the source's
+  `project_path`. The one uploaded artifact is read through `bridge.service.consume_tool_model`
+  (this call, this user, this tool, read once; at most 8 MiB; a GLB by its own header) and stored
+  again as the caller's TTL artifact (`source_tool: "board_model"`), served by the existing
+  `GET /artifacts/{artifact_id}/content`.
+- **201:** the W0-04 `ArtifactRef` (`{artifact_id, uri, media_type: "model/gltf-binary", storage,
+  size_bytes, summary: null}`).
+- **404 `not_found`:** no such entity in the caller's scope, or no source that exports a model.
+- **409 `model_unavailable`:** no companion connected, the companion does not offer the tool, the
+  export degraded (its fixed reason is quoted), or the bytes were not a usable GLB.
+- **429 `rate_limited`:** more than 20 requests a minute per person per project (`Retry-After`).
+- **Event:** `board_model.exported` `{entity_id, bytes, renderer}` (consent-gated as every event).
+
+### `artifact` frame: `model_entity_id`
+
+A `render_view` look of the `board3d` view whose source names a model export carries
+`model_entity_id` (the subject's id) on its result; `AgentEvent.artifact_from_result` forwards it
+on the SOL `artifact` frame only when it is a well-formed UUID. The desktop opens the orbit viewer
+for such a card and asks the route above; any other image opens a flat pan-and-zoom view.
+
+### Allowlist: `returns_model`
+
+A new Solus-authored allowlist flag beside `returns_image`: the tool answers with a 3D model as its
+one artifact, is never offered to the model, and is read only through `consume_tool_model`.
+`export_board_glb` is the first such tool (fork `SECURITY_REVIEW.md`, 2026-12-02, PENDING).

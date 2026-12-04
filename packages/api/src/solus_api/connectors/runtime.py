@@ -43,6 +43,7 @@ from solus_api.graph.inference import infer_after_sync
 from solus_api.graph.live import graph_changed_frame
 from solus_api.graph.read_scope import IN_GRAPH, ONBOARDED_BY
 from solus_api.models import (
+    Activity,
     Domain,
     GraphEdge,
     GraphEntity,
@@ -992,6 +993,24 @@ async def _record_cancelled_sync(
         await session.commit()
 
 
+async def _outcome_changed(session: AsyncSession, source: Source, code: str) -> bool:
+    """False when this source's latest sync history row is already a failure with `code`."""
+    latest = (
+        await session.execute(
+            select(Activity.type, Activity.payload)
+            .where(
+                Activity.team_id == source.team_id,
+                Activity.project_id == source.project_id,
+                Activity.type.in_(("sync.completed", "sync.failed")),
+                Activity.payload["source_id"].astext == str(source.id),
+            )
+            .order_by(Activity.created_at.desc(), Activity.id.desc())
+            .limit(1)
+        )
+    ).first()
+    return latest is None or latest.type != "sync.failed" or latest.payload.get("code") != code
+
+
 async def _record_failure(
     sessionmaker: async_sessionmaker[AsyncSession],
     source_id: uuid.UUID,
@@ -1028,6 +1047,18 @@ async def _record_failure(
             sync.finished_at = utcnow()
         await _mark_job(session, job_id, JobStatus.FAILED, error=dict(payload))
         if source is not None and sync is not None:
+            # A history row when the source's outcome CHANGES to this failure (solus.md §9):
+            # a source stuck failing (retried probes) must not flood the feed or every
+            # teammate's socket. Only the sanitized payload already on the source is kept.
+            if await _outcome_changed(session, source, str(payload["code"])):
+                record_activity(
+                    session,
+                    team_id=source.team_id,
+                    activity_type="sync.failed",
+                    project_id=source.project_id,
+                    domain=_SYNC_DOMAIN.get(source.type),
+                    payload={"source_id": str(source_id), "sync_id": str(sync_id), **payload},
+                )
             await emit_sync_outcome(
                 session,
                 job_id=job_id,

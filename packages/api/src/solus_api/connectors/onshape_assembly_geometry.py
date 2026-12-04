@@ -17,6 +17,7 @@ from solus_api.connectors.onshape import ONSHAPE_ID_RE, OnshapeConnector
 from solus_api.connectors.onshape_circle_geometry import _rigid, circle_frame
 from solus_api.connectors.onshape_geometry import _contained_size_bound
 from solus_api.connectors.onshape_ops import OnshapeOperation, read_element, workspace_for
+from solus_api.connectors.onshape_read_cache import PayloadTooLargeError
 
 _TOPOLOGY = r"^[A-Za-z0-9_+/-]{1,128}$"
 _TOLERANCE = 1e-8
@@ -207,12 +208,12 @@ def _exclusion(row: dict[str, Any]) -> str | None:
 
 
 def _circles(
-    instances: list[Instance], donors: dict[tuple[str, str, str], Any], args: InspectionArgs
+    instances: list[Instance], donors: dict[tuple[str, str, str, str], Any], args: InspectionArgs
 ) -> list[dict[str, Any]]:
     result = []
     count = 0
     for instance in instances:
-        parts = _rows(donors[instance.donor].get("bodies"))
+        parts = _rows(donors[(*instance.donor, instance.body)].get("bodies"))
         part = parts.get(instance.body)
         if not part:
             raise _invalid()
@@ -411,13 +412,25 @@ async def inspect_geometry(
     else:
         instances, coverage = _instances(root, args, raw.get("_documents"))
     donors = {}
-    for document, element, version in sorted({instance.donor for instance in instances}):
+    for document, element, version, part in sorted(
+        {(*instance.donor, instance.body) for instance in instances}
+    ):
+        # One part's body details, not the whole studio: an imported-STEP studio's
+        # complete read exceeds the acquisition bound (live 2026-11-29).
         try:
-            donors[(document, element, version)] = _complete(
+            donors[(document, element, version, part)] = _complete(
                 await connector.immutable_body_details(
-                    client, document_id=document, element_id=element, microversion_id=version
+                    client,
+                    document_id=document,
+                    element_id=element,
+                    microversion_id=version,
+                    part_id=part,
                 )
             )
+        except PayloadTooLargeError:
+            raise ConnectorError(
+                "result_too_large", "A donor part's geometry exceeds the read bound"
+            ) from None
         except (ValueError, TypeError, OverflowError):
             raise _invalid() from None
     circles = await asyncio.to_thread(_circles, instances, donors, args)

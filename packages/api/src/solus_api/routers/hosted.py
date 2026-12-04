@@ -45,7 +45,6 @@ from solus_api.agent.tools.mcp_tool import MCPServerSpec, discover_mcp_tools
 from solus_api.agent.tools.remote_mcp import HOSTED_SERVERS, RemoteAuthError, RemoteMCPSpec
 from solus_api.agent.tools.tool import ToolException
 from solus_api.connectors import hosted_oauth
-from solus_api.connectors.hosted_oauth import HostedToken
 from solus_api.core.errors import APIError
 from solus_api.core.responses import envelope
 from solus_api.deps import (
@@ -176,7 +175,9 @@ async def _probe(
     """
     ref = hosted_oauth.token_secret_ref(source.secret_ref or "", spec.name)
     try:
-        token = HostedToken.from_json(await secret_store.get(ref))
+        token = await hosted_oauth.load_grant(secret_store, ref, spec)
+    except RemoteAuthError as exc:
+        return STATE_NOT_ENABLED, [], exc.message
     except Exception:
         return STATE_NOT_ENABLED, [], None
     try:
@@ -209,11 +210,15 @@ async def _probe(
         # the honest answer is both remedies plus what the server actually said.
         logger.info("hosted probe for %r failed: %s", spec.name, exc.code)
         return STATE_SUBSCRIPTION_REQUIRED, [], exc.message
-    if not tools:
+    if all(tool.remote_name in spec.unentitled_tools for tool in tools):
+        # SOLUSDEV-330: an unsubscribed account still lists identity tools, and an
+        # account offering nothing Solus exposes reads the same way to the person.
         return (
             STATE_SUBSCRIPTION_REQUIRED,
             [],
-            "The FeatureScript service accepted the sign-in but offered no tools.",
+            "Your Onshape account is signed in but not subscribed to the FeatureScript "
+            "app, so it offers no editing tools. Subscribe in the Onshape App Store, "
+            "then check again.",
         )
     rows = [
         {

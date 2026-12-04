@@ -211,6 +211,11 @@ describe('SolChat streaming render (SOL-02 obligations)', () => {
     sendMessage('why?')
     await waitFor(() => expect(screen.getByText(/shares the bus/)).toBeInTheDocument())
     const region = screen.getByTestId('citations-region')
+    // SOLUSDEV-330: tucked behind a quiet toggle until asked for.
+    const toggle = within(region).getByRole('button', { name: '2 sources' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(within(region).queryByText('entity:imu_bno085')).toBeNull()
+    fireEvent.click(toggle)
     // Structured tokens only, never anchors — even when prose contains a URL.
     expect(within(region).queryAllByRole('link')).toEqual([])
     expect(screen.queryAllByRole('link')).toEqual([])
@@ -219,6 +224,29 @@ describe('SolChat streaming render (SOL-02 obligations)', () => {
     expect(capped.textContent?.length).toBeLessThanOrEqual(64)
     // Citations come only from the structured array, never parsed out of prose.
     expect(within(region).queryByText(/example\.com/)).not.toBeInTheDocument()
+  })
+
+  it('shows a verified entity token as its graph name, and drops every other token from the prose', async () => {
+    const id = '01a239b0-4f81-7edd-8e92-a450a419c916'
+    streamSolMessage.mockImplementation(async ({ onEvent }) => {
+      onEvent({
+        type: 'message',
+        role: 'assistant',
+        content: `[entity:${id}] Rendered the **camera-adapter** board, not [entity:1234] nor [finding:9]. [x](solus-cite:0)`,
+        citations: [`[entity:${id}]`],
+        citationLabels: { [`[entity:${id}]`]: 'camera-adapter' }
+      })
+      onEvent({ type: 'done', conversationId: 'c1', turnId: 't1' })
+    })
+    render(<SolChat projectId="p1" />)
+    sendMessage('show it')
+    await screen.findByText('camera-adapter', { selector: '.sol-cite-pill' })
+    expect(document.body.textContent).not.toMatch(/\[entity:|\[finding:/)
+    // A model-written link to the pill scheme is never a pill.
+    expect(document.querySelectorAll('.sol-cite-pill')).toHaveLength(1)
+    const region = screen.getByTestId('citations-region')
+    fireEvent.click(within(region).getByRole('button', { name: '1 source' }))
+    expect(within(region).getByText('camera-adapter')).toBeInTheDocument()
   })
 
   // SOLUSDEV-321 P1-T6: each step shows its args now, but only the server's REDACTED copy
@@ -494,7 +522,7 @@ describe('SolChat artifacts and machine failures (SOLUSDEV-252 S5)', () => {
     sendMessage('draw the power tree')
     const card = await screen.findByLabelText('Artifact: Power tree')
     expect(within(card).getByRole('button', { name: 'File' })).toBeInTheDocument()
-    expect(within(card).getByRole('radio', { name: 'Documentation' })).toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: 'Keep in chat' })).toBeInTheDocument()
   })
 
   it('shows a failed machine.* step in the trace as the error, not as ok', async () => {

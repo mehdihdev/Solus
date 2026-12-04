@@ -43,7 +43,7 @@ from solus_api.core.errors import APIError
 from solus_api.graph import kinds
 from solus_api.models import Artifact, Domain, GraphEntity, SourceType
 from solus_api.orchestration import gateway
-from solus_api.services.artifacts import fetch_artifact_bytes
+from solus_api.services.artifacts import CHAT_PICTURE_TTL_SECONDS, fetch_artifact_bytes
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 from test_renderers import (
@@ -261,6 +261,7 @@ async def test_show_puts_the_picture_in_the_chat_as_an_artifact_reference(
     assert value["media_type"] == "image/png" and value["uri"].endswith("/content")
     assert value["title"] and value["summary"]
     assert not any(isinstance(item, bytes) for item in value.values())  # a reference, no pixels
+    assert "model_entity_id" not in value  # a scene look offers no board model
     async with scope.maker() as db:
         artifact = await db.get(Artifact, uuid.UUID(value["artifact_id"]))
     assert artifact is not None and artifact.project_id == scope.project_id
@@ -282,7 +283,8 @@ async def test_every_show_stores_a_fresh_artifact_even_for_a_cached_look(
     async with scope.maker() as db:
         shown = await db.get(Artifact, first_id)
         assert shown is not None
-        shown.created_at = shown.created_at - timedelta(seconds=2 * TTL)  # past its TTL
+        # past its TTL: a chat picture's own (SOLUSDEV-330, 60 days), not the hand-off one
+        shown.created_at = shown.created_at - timedelta(seconds=CHAT_PICTURE_TTL_SECONDS + TTL)
         await db.commit()
 
     again = await _ask_in_turn(registry, _turn_budget(), **args)
@@ -475,9 +477,30 @@ def test_the_model_is_told_to_show_the_picture_only_when_asked() -> None:
         ("Which sheet carries SDA?", True, ViewSpec("sheet")),
         ("Show the board layout near U1", True, ViewSpec("board")),
         ("What is on the front of the PCB?", True, ViewSpec("board")),
+        ("Show me a 3D render of the board", True, ViewSpec("board3d")),
+        ("What does the finished PCB look like in 3D?", True, ViewSpec("board3d")),
+        ("Render the camera adapter board", True, ViewSpec("board3d")),
     ],
 )
 def test_choose_view_reads_the_view_from_the_question(
     question: str, sheets: bool, view: ViewSpec
 ) -> None:
     assert choose_view(question, sheets=sheets) == view
+
+
+def test_only_a_3d_board_look_whose_source_exports_a_model_names_it() -> None:
+    """SOLUSDEV-330: the chat card opens the orbit viewer only for a board3d look whose source
+    names a model export; the id is the subject's, never anything the model wrote."""
+    from solus_api.agent.vision.render_view import model_reference
+    from solus_api.agent.vision.renderers import RenderPlan
+
+    subject = uuid.uuid4()
+    plan = RenderPlan(renderer="kicad", revision="r", labelled=(), model_tool="kicad.export")
+    assert model_reference(plan, ViewSpec("board3d"), subject) == {"model_entity_id": str(subject)}
+    assert model_reference(plan, ViewSpec("board"), subject) == {}
+    assert (
+        model_reference(
+            RenderPlan(renderer="kicad", revision="r", labelled=()), ViewSpec("board3d"), subject
+        )
+        == {}
+    )

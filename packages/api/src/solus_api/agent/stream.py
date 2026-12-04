@@ -11,6 +11,7 @@ ingested-content strings ride as DATA in `data`, never as control instructions.
 
 import enum
 import json
+import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal, Self
 
@@ -92,6 +93,16 @@ AnswerSource = Literal["graph"]
 #: `render_view` carries one only when the person asked to see the render (SOLUSDEV-321 P5).
 ARTIFACT_TOOLS: frozenset[str] = frozenset({"make_diagram", "render_view"})
 _ARTIFACT_KEYS = ("artifact_id", "uri", "media_type")
+
+
+def _is_uuid(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 class AgentEvent(BaseModel):
@@ -219,12 +230,15 @@ class AgentEvent(BaseModel):
             return None
         if not all(isinstance(value.get(k), str) for k in _ARTIFACT_KEYS):
             return None
+        model = value.get("model_entity_id")
         return cls.artifact(
             {
                 **{k: value[k] for k in _ARTIFACT_KEYS},
                 "title": str(value.get("title") or ""),
                 "source_tool": tool,
                 "summary": str(value.get("summary") or ""),
+                # SOLUSDEV-330: the entity whose 3D model the chat's viewer may ask for.
+                **({"model_entity_id": model} if _is_uuid(model) else {}),
             }
         )
 
@@ -335,15 +349,25 @@ class AgentEvent(BaseModel):
 
     @classmethod
     def message(
-        cls, content: str, role: str = "assistant", citations: tuple[str, ...] = ()
+        cls,
+        content: str,
+        role: str = "assistant",
+        citations: tuple[str, ...] = (),
+        citation_labels: Mapping[str, str] | None = None,
     ) -> Self:
         """`citations` is the AUTHORITATIVE provenance surface (SOL-02): verified
         by Solus code, carried as structured data so model prose can never
         impersonate it. Renderers show it in a region model text cannot reach,
-        never linkified, display-capped."""
+        never linkified, display-capped. `citation_labels` (SOLUSDEV-330) names
+        the verified entity tokens by their graph names (`citations.citation_labels`)."""
         return cls(
             type=AgentEventType.MESSAGE,
-            data={"role": role, "content": content, "citations": list(citations)},
+            data={
+                "role": role,
+                "content": content,
+                "citations": list(citations),
+                "citation_labels": dict(citation_labels or {}),
+            },
         )
 
     @classmethod
@@ -355,12 +379,19 @@ class AgentEvent(BaseModel):
         return cls(type=AgentEventType.DONE, data=dict(fields))
 
 
-def persisted_answer(event: AgentEvent) -> dict[str, Any]:
+#: SOLUSDEV-330: the most picture cards one assistant turn keeps for a reload.
+MAX_PERSISTED_ARTIFACTS = 8
+
+
+def persisted_answer(event: AgentEvent, so_far: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The assistant-turn attrs a frame carries, and {} for any other frame: an `answer_source`
     frame's `answer_source`, `sources`, `citations` (SOLUSDEV-321 P1-T2), a `budget_reached`
     frame's `budget_reached` = {limit, used, cap} (P1-T3), a `research_sources` frame's whole
-    payload as `research_sources` (P1-T5), so a reload shows the same source pills. The route
-    merges them into the turn's attrs whichever runner streamed the frame."""
+    payload as `research_sources` (P1-T5), so a reload shows the same source pills; since
+    SOLUSDEV-330 the `message` frame's `citations` and `citation_labels`, and each `artifact`
+    frame appended to `artifacts` (`so_far` is what the turn kept already; at most
+    `MAX_PERSISTED_ARTIFACTS`). The route merges them into the turn's attrs whichever runner
+    streamed the frame."""
     if event.type is AgentEventType.ANSWER_SOURCE:
         return {
             "answer_source": event.data["source"],
@@ -371,6 +402,19 @@ def persisted_answer(event: AgentEvent) -> dict[str, Any]:
         return {"budget_reached": dict(event.data)}
     if event.type is AgentEventType.RESEARCH_SOURCES:
         return {"research_sources": dict(event.data)}
+    if event.type is AgentEventType.MESSAGE:
+        # SOLUSDEV-330: the reply's verified citations and their graph names, for the reload.
+        # A reply that cites nothing keeps what the `answer_source` frame stored.
+        cited = list(event.data.get("citations") or [])
+        return {
+            **({"citations": cited} if cited else {}),
+            "citation_labels": dict(event.data.get("citation_labels") or {}),
+        }
+    if event.type is AgentEventType.ARTIFACT:
+        kept = list((so_far or {}).get("artifacts") or [])
+        if len(kept) >= MAX_PERSISTED_ARTIFACTS:
+            return {}
+        return {"artifacts": [*kept, dict(event.data)]}
     return {}
 
 

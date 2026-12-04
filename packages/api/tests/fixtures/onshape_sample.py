@@ -177,18 +177,15 @@ VARIABLES = [
 #   `name`+`type`, `name` matching `^[a-zA-Z_][a-zA-Z0-9_]*$`, optional
 #   `expression`/`description`), so VARIABLES-shaped payloads are spec-derived.
 # * `BTMParameterQuantity-147` and every other BTM parameter subtype are
-#   `btType`-ONLY STUBS in that spec — their value fields are not published
-#   anywhere machine-readable. So `onshape.add_feature` never hardcodes a field
-#   name: it clones the value field carried by the LIVE `featurespecs` default
-#   and replaces only its value. The key names below therefore stand in for
-#   "whatever the live default carries", and
-#   `test_add_feature_follows_whatever_value_field_the_spec_default_uses` proves
-#   the operation does not depend on this fixture having guessed right.
+#   `btType`-ONLY STUBS in that spec. `onshape.add_feature` therefore types each
+#   value by the LIVE spec's `btType` and posts the shapes the live-verified cut,
+#   new-body and sketch writes use (a quantity is an `expression` string). The
+#   `defaultValue` objects below are vendor-shaped context, not templates.
 # * The envelope (`BTFeatureDefinitionCall-1406` = feature + serializationVersion
 #   + sourceMicroversion + libraryVersion + rejectMicroversionSkew) IS published.
 
-#: GET /api/v6/partstudios/d/{did}/w/{wid}/e/{eid}/featurespecs — with the
-#: `defaultValue` objects `onshape.add_feature` uses as parameter templates.
+#: GET /api/v6/partstudios/d/{did}/w/{wid}/e/{eid}/featurespecs, in the legacy
+#: `parameterIdToSpec` representation `onshape.add_feature` still accepts.
 FEATURE_SPECS_WITH_DEFAULTS = {
     "featureSpecs": [
         {
@@ -199,6 +196,7 @@ FEATURE_SPECS_WITH_DEFAULTS = {
                     "depth": {
                         "btType": "BTParameterSpecQuantity-173",
                         "parameterId": "depth",
+                        "quantityType": "LENGTH",
                         "defaultValue": {
                             "btType": "BTMParameterQuantity-147",
                             "parameterId": "depth",
@@ -214,36 +212,11 @@ FEATURE_SPECS_WITH_DEFAULTS = {
                             "queries": [],
                         },
                     },
-                    # No derivable default: the operation must refuse rather than
-                    # invent a payload for it.
+                    # A parameter kind add_feature cannot type: refused, never guessed.
                     "opaque": {
                         "btType": "BTParameterSpecDatabase-1071",
                         "parameterId": "opaque",
                     },
-                },
-            }
-        }
-    ]
-}
-
-#: The same spec with a DIFFERENT value field name, proving the operation reads
-#: the live default rather than a hardcoded key.
-FEATURE_SPECS_ALT_VALUE_FIELD = {
-    "featureSpecs": [
-        {
-            "message": {
-                "featureType": "extrude",
-                "featureTypeName": "Extrude",
-                "parameterIdToSpec": {
-                    "depth": {
-                        "btType": "BTParameterSpecQuantity-173",
-                        "parameterId": "depth",
-                        "defaultValue": {
-                            "btType": "BTMParameterQuantity-147",
-                            "parameterId": "depth",
-                            "someOtherValueField": "25 mm",
-                        },
-                    }
                 },
             }
         }

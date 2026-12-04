@@ -73,6 +73,7 @@ def finish(plan: MutationPlan, dry_run: bool, created: list[dict[str, Any]]) -> 
     from solus.development import live_kicad
 
     changed = plan.original != plan.proposed
+    is_board = plan.path.endswith(".kicad_pcb")
     root = workspace().resolve()
     editor = live_kicad.open_sheet_editor(root, plan.path) if changed and plan.original else None
     live: dict[str, Any] = {}
@@ -85,10 +86,11 @@ def finish(plan: MutationPlan, dry_run: bool, created: list[dict[str, Any]]) -> 
     preview = plan.preview()
     if editor is not None:
         note = {"label": live_kicad.APPROVAL_REQUIRED_LABEL, "before": None}
-        preview = [*preview, {**note, "after": live_kicad.PREVIEW_NOTE}]
+        note_text = live_kicad.BOARD_PREVIEW_NOTE if is_board else live_kicad.PREVIEW_NOTE
+        preview = [*preview, {**note, "after": note_text}]
     return {
         "changed": changed,
-        "schematic_path": plan.path,
+        "board_path" if is_board else "schematic_path": plan.path,
         "before_fingerprint": plan.before_fingerprint,
         "after_fingerprint": plan.after_fingerprint,
         "created": created,

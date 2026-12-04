@@ -20,9 +20,10 @@ from test_sol_reasoner import _ctx, _run
         # P6's SSH host tools; SOLUSDEV-330 P1's nine bench tools: 23,000 with both merged; P7's
         # two look tools: 24,000; P9's save-test card: 25,000; main's final hardware onboarding
         # merged in (SOLUSDEV-326 P7-T13's servo-bus opt-in measured with the bench): 26,000;
-        # with the routine host bound too, so `hardware.run_routine` counts: 27,000).
-        (ActionMode.GUIDE, (5, 8, 120, 59_000, 6, 1, 2)),
-        (ActionMode.DO, (16, 24, 300, 75_000, 18, 1, 2)),
+        # with the routine host bound too, so `hardware.run_routine` counts: 27,000; the merge
+        # of main into the Onshape branch, both tool sets together: 32,000).
+        (ActionMode.GUIDE, (5, 8, 120, 64_000, 6, 1, 2)),
+        (ActionMode.DO, (16, 24, 300, 80_000, 18, 1, 2)),
     ],
 )
 def test_server_owned_limits(mode: ActionMode, expected: tuple[int, ...]) -> None:
@@ -43,7 +44,7 @@ def test_a_measured_fixed_part_replaces_the_default() -> None:
     from solus_api.orchestration.enums import Complexity
 
     default = turn_limits(ActionMode.GUIDE, Complexity.STANDARD)
-    assert default.max_input_tokens == 24_000 + 27_000 + 8 * 1_000
+    assert default.max_input_tokens == 24_000 + 32_000 + 8 * 1_000
     big = turn_limits(ActionMode.GUIDE, Complexity.STANDARD, fixed_tokens=20_000)
     assert big.max_input_tokens == 24_000 + 20_000 + 8 * 1_000
     assert big == replace(default, max_input_tokens=big.max_input_tokens)

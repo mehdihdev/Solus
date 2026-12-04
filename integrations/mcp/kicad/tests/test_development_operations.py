@@ -504,3 +504,152 @@ def test_symbol_refused_while_schematic_is_open_in_kicad(
     with pytest.raises(DevelopmentError, match="open_in_editor"):
         add_symbol(**args)
     assert path.read_bytes() == original
+
+
+def _header_library(pins: int) -> bytes:
+    rows = b"".join(
+        b'(pin passive line (at %s %s 0) (name "P%d") (number "%d"))'
+        % (
+            b"-5.08" if n % 2 else b"5.08",
+            str(round(-1.27 * 2 * ((n - 1) // 2), 2)).encode(),
+            n,
+            n,
+        )
+        for n in range(1, pins + 1)
+    )
+    return (
+        b'(kicad_symbol_lib (version 20250114) (generator "test")\n'
+        b'(symbol "Hdr" (property "Reference" "J") (property "Value" "Hdr")\n'
+        b'(symbol "Hdr_1_1" ' + rows + b")))"
+    )
+
+
+def test_a_40_pin_header_places_and_its_card_still_lists_every_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live 2026-11-29: a Jetson's 40-pin header needed 44 card rows, past the plan's
+    36-row bound, so SOL could never place one. Pins pack into rows; none is hidden."""
+    from solus.development import schematic
+
+    libraries = tmp_path / "libraries"
+    libraries.mkdir()
+    (libraries / "Conn.kicad_sym").write_bytes(_header_library(40))
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(schematic, "installed_library_root", lambda: libraries)
+    created = create_schematic("hdr.kicad_sch", "Header", True)
+    definition = get_symbol_definition("Conn:Hdr")
+    preview = add_symbol(
+        "hdr.kicad_sch",
+        created["after_fingerprint"],
+        "Conn:Hdr",
+        definition["library_fingerprint"],
+        "J1",
+        "Jetson Orin Nano 40-pin header",
+        {"x_mm": 100, "y_mm": 100},
+        0,
+        dry_run=True,
+    )
+    shown = " ".join(str(row["after"]) for row in preview["preview"])
+    for n in range(1, 41):
+        assert f"P{n} (passive)" in shown
+    assert len(preview["preview"]) <= 36
+    assert all(len(str(row["after"])) <= 400 for row in preview["preview"])
+
+
+def _rotated_resistor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, angle: int) -> str:
+    from solus.development import schematic
+
+    libraries = tmp_path / "libraries"
+    libraries.mkdir()
+    (libraries / "Device.kicad_sym").write_bytes(LIBRARY)
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(schematic, "installed_library_root", lambda: libraries)
+    result = create_schematic("label.kicad_sch", "Label test", True)
+    definition = get_symbol_definition("Device:R")
+    result = add_symbol(
+        "label.kicad_sch",
+        result["after_fingerprint"],
+        "Device:R",
+        definition["library_fingerprint"],
+        "R1",
+        "10k",
+        {"x_mm": 20, "y_mm": 20},
+        angle,
+    )
+    return str(result["after_fingerprint"])
+
+
+@pytest.mark.parametrize(
+    "symbol_angle,pin,expected",
+    [
+        (0, "1", b"20 16.19 90) (effects (font (size 1.27 1.27)) (justify left bottom))"),
+        (0, "2", b"20 23.81 270) (effects (font (size 1.27 1.27)) (justify right bottom))"),
+        (90, "1", b"16.19 20 180) (effects (font (size 1.27 1.27)) (justify right bottom))"),
+        (90, "2", b"23.81 20 0) (effects (font (size 1.27 1.27)) (justify left bottom))"),
+    ],
+)
+def test_pin_label_points_away_from_its_symbol(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symbol_angle: int, pin: str, expected: bytes
+) -> None:
+    from solus.development.wiring import add_net_label
+
+    fingerprint_now = _rotated_resistor(tmp_path, monkeypatch, symbol_angle)
+    add_net_label(
+        "label.kicad_sch",
+        fingerprint_now,
+        "SDA",
+        {"pin": {"reference": "R1", "pin_number": pin}},
+        0,
+    )
+    raw = (tmp_path / "label.kicad_sch").read_bytes()
+    assert b'(label "SDA" (at ' + expected in raw
+
+
+TALL_LIBRARY = b"""(kicad_symbol_lib (version 20250114) (generator "test")
+(symbol "Tall" (property "Reference" "J") (property "Value" "Tall")
+(symbol "Tall_1_1" (pin passive line (at -5.08 7.62 0) (name "TOP") (number "1"))
+(pin passive line (at -5.08 -7.62 0) (name "BOTTOM") (number "2"))
+(pin passive line (at 5.08 7.62 180) (name "RIGHT") (number "3")))))"""
+
+
+@pytest.mark.parametrize(
+    "pin,expected",
+    [
+        ("1", b"12.7 12.38 180) (effects (font (size 1.27 1.27)) (justify right bottom))"),
+        ("2", b"12.7 27.62 180) (effects (font (size 1.27 1.27)) (justify right bottom))"),
+        ("3", b"22.86 12.38 0) (effects (font (size 1.27 1.27)) (justify left bottom))"),
+    ],
+)
+def test_pin_label_follows_the_pin_direction_not_its_offset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str, expected: bytes
+) -> None:
+    """A connector's far-off-centre side pins still point sideways: the label must too."""
+    from solus.development import schematic
+    from solus.development.wiring import add_net_label
+
+    libraries = tmp_path / "libraries"
+    libraries.mkdir()
+    (libraries / "Conn.kicad_sym").write_bytes(TALL_LIBRARY)
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(schematic, "installed_library_root", lambda: libraries)
+    result = create_schematic("tall.kicad_sch", "Tall", True)
+    definition = get_symbol_definition("Conn:Tall")
+    result = add_symbol(
+        "tall.kicad_sch",
+        result["after_fingerprint"],
+        "Conn:Tall",
+        definition["library_fingerprint"],
+        "J1",
+        "Tall",
+        {"x_mm": 17.78, "y_mm": 20},
+        0,
+    )
+    add_net_label(
+        "tall.kicad_sch",
+        result["after_fingerprint"],
+        "SIG",
+        {"pin": {"reference": "J1", "pin_number": pin}},
+        0,
+    )
+    raw = (tmp_path / "tall.kicad_sch").read_bytes()
+    assert b'(label "SIG" (at ' + expected in raw

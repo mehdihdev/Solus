@@ -56,10 +56,23 @@ models to use these filters before editing rather than reasoning from truncated
 feature collections.
 
 After a successful native write approval, the existing confirmation result adds
-`value.graph_sync`: `{status: "queued", job_id}` or `{status: "failed" |
+`value.graph_sync`: `{status: "scheduled", after_seconds}` or `{status: "failed" |
 "unavailable", message}`. The CAD result remains successful when scheduling
 fails. The persisted tool turn distinguishes applied CAD from pending or failed
 graph synchronization. The existing source sync endpoint is the recovery action.
+
+SOLUSDEV-330 (ADR-038 §2): an approved write never queues its own manual sync.
+It records a change hint (a new dirty generation, `last_hint_at`) and joins the
+source's one deferred quiet-period job (`onshape-quiet:<source_id>`, deferred by
+`onshape_quiet_period_seconds`, label `agent_write`; the in-process quiet task
+when there is no Redis). Approvals inside the window therefore collapse into ONE
+sync after it, bounded by the 10-minute maximum wait. `after_seconds` is the
+quiet time remaining when the result was produced; no job id exists yet. A write
+inside a SOL turn reports `{status: "deferred", after_seconds, message}` and is
+scheduled the same way when the turn releases its hold. An approval while a sync
+is already running, or a lost or unqueued job, leaves the generation dirty, so the
+recovery cron queues the quiet job again: a write is never left unsynced. The
+explicit "Sync now" (`POST /sources/{id}/sync`) is unchanged and immediate.
 This changes no route, request schema, or approval requirement. Only the current
 project's connected, nonrevision source tracking the written document is eligible;
 the bound account must still be connected and match the source's grant reference.
@@ -132,6 +145,50 @@ with instructions to inspect before retrying, never a retryable credential error
 that could repeat the mutation. Graph synchronization uses the existing successful
 native-write hook. The tool retains requires_confirmation and write tags.
 
+## Blind extrusion to a new body — SOLUSDEV-330 (tier-1 amendment)
+
+`onshape.extrude_new` adds one built-in `extrude` feature that creates a NEW solid
+part from all regions of an existing sketch. It exists because `extrude_cut`
+could only remove material, so SOL had no native way to add geometry (a sensor
+pad) to a tracked Part Studio. Required: document_id, element_id,
+sketch_feature_id, name (1..120 characters), depth_mm (finite >0 and <=10000),
+opposite_direction. workspace_id is optional. There is no part_id: a new body
+merges into nothing. Unknown fields are rejected.
+
+It shares `extrude_cut`'s implementation and every safeguard: tracked-document
+scoping, the fresh feature-tree read, the verified built-in specification and
+its fingerprint, the bound preview (stale previews refuse), sourceMicroversion
+with rejectMicroversionSkew, one POST, readback verification of the exact
+feature and parameters, and `mutation_unverified` with no replay on any
+uncertainty. Payload differences from the cut: operationType
+NewBodyOperationType=NEW, and no booleanScope or defaultScope (both stay at their
+verified vendor defaults). Verified live on 2026-11-24 against a real Part
+Studio: NewBodyOperationType options NEW, ADD, REMOVE, INTERSECT (default NEW).
+
+The preview states "NEW; creates a new part, merged into no existing part". On
+success the tool re-reads the parts list and returns `new_part_ids` (parts
+absent before the write). A write that verifies but shows no new part is
+`mutation_unverified`. The intended chain for adding a part to an assembly is
+`create_circle_sketch` → `extrude_new` → `insert_part` → a mate.
+
+## Planar faces of one part — SOLUSDEV-330 (tier-1 amendment)
+
+`onshape.find_planar_faces` is a read (no confirmation) that returns a part's
+largest flat faces from ONE `GET /api/v6/partstudios/d/{d}/w/{w}/e/{e}/bodydetails`
+with includeGeometricData=true. It exists because SOL had no direct way to pick a
+face for `create_circle_sketch` and spent whole turns paging
+`inspect_assembly_geometry` circles. Arguments: document_id, element_id,
+optional workspace_id, exactly one of part_id or part_name (a case-insensitive
+name fragment, 1..120 characters), min_area_mm2 (>=0, default 0) and limit
+(1..25, default 8). Unknown fields are rejected before any read.
+
+Each matching part returns part_id, its printable name (bounded), the count of
+planar faces, and up to `limit` planar faces sorted by area, largest first:
+face_id, area_mm2, origin_mm, unit normal and box_mm. Units are converted from
+Onshape's metres. Coordinates are Part Studio coordinates, not assembly ones.
+Faces with a non-finite or malformed area, origin or normal are skipped, never
+trusted. No match is an empty list, not an error.
+
 ## Circle sketch on an observed planar face
 
 `onshape.create_circle_sketch` adds one `newSketch` to the chosen Part Studio.
@@ -145,7 +202,10 @@ body/face with planar surface and finite origin/normal, and verifies the live
 newSketch specification's sketchPlane query type. It includes document/element,
 body/face, plane origin/normal, the geometry fingerprint and source microversion,
 name and centre/radius in mm. It must not infer a deterministic face ID from a
-name or accept arbitrary query strings. The write repeats the same validation and
+name or accept arbitrary query strings. The body is read from the one-part
+`GET /api/v6/parts/d/{d}/w/{w}/e/{e}/partid/{body_id}/bodydetails` (SOLUSDEV-330:
+the whole-studio read was 55.85 MB / 9.34 s on a real imported model and broke the
+10 s preview bound). The write repeats the same validation and
 uses sourceMicroversion/rejectMicroversionSkew in the feature POST.
 
 Published payload: BTMSketch-151, featureType=newSketch; sketchPlane query list
@@ -340,9 +400,9 @@ account isolation and complete-snapshot semantics remain unchanged.
 
 `immutable_feature_specs` uses the documented Part Studio or Assembly
 `/d/{did}/m/{revision}/e/{eid}/featurespecs` route. The caller first reads a fresh
-feature tree and supplies its validated `sourceMicroversion`. Six production sites
-use it: `_get_feature_specs`, `_preview_add_feature`, `_add_feature`, sketch
-observation, cut observation, and mate observation. Cache identity includes
+feature tree and supplies its validated `sourceMicroversion`. Production sites
+include `_get_feature_specs`, `onshape_add_feature` (its shared preview/write
+plan), sketch observation, cut observation, and mate observation. Cache identity includes
 account, document, element, revision, collection and default configuration. Error,
 partial, malformed parameter collections, invalid numeric metadata and nonfinite
 JSON values are refused before caching; the existing parameter validator remains
@@ -520,8 +580,15 @@ It does not claim that SOL received an image or screenshot.
 
 ### Large immutable donor inspection payloads (SOLUSDEV-261)
 
-Immutable donor geometry may be acquired and validated up to 32 MiB of serialized
-JSON; feature specifications retain their 8 MiB bound. Cache storage retains its
+Immutable donor geometry and feature specifications may each be acquired and
+validated up to 32 MiB of serialized JSON (SOLUSDEV-330: specifications were
+8 MiB until a real imported-STEP Part Studio returned a 9.57 MB table, which
+refused every specification-verified write on that document). A specification
+table above the shared cache's storage ceiling is kept in a bounded in-process memo
+(at most 2 tables, 40 MiB, keyed like the cache) so the decide-time preview, which
+runs under a row lock with a 10 s bound, reuses the park-time download. Every
+preview keeps the 10 s bound: the park-time one also runs under the conversation's
+row lock (SEC-M3). Cache storage retains its
 8 MiB per-entry ceiling. A valid donor above that storage ceiling is returned
 without caching, rather than failing inspection. Requests above the acquisition
 ceiling fail with a specific size diagnostic, never an assertion that the CAD
@@ -683,17 +750,44 @@ before and after and returns `downstream_errors: [{feature_id, name, status}]`
 for anything that newly entered a non-OK state. A nonempty list is a successful
 write with a warning, never an automatic revert.
 
-### Move an assembly instance — `onshape.transform_instance` (PENDING EVIDENCE)
+### Move an assembly instance — `onshape.move_instance` (SOLUSDEV-330)
 
-Intended: params identify one occurrence path and take a relative translation in
-millimetres and rotation in degrees; Solus builds the vendor matrix itself (the
-model never supplies a raw matrix). Endpoint `POST
-/assemblies/d/{d}/w/{w}/e/{e}/occurrencetransforms` (`transformOccurrences`).
-Fixed occurrences refuse; mated occurrences warn that mates may override the
-pose. Readback compares the fresh occurrence transform within tolerance. The
-public spec does not state the matrix layout or units, so the schema is frozen
-only after a live capture against a scratch document; until then the operation
-is not registered.
+Replaces the pending `transform_instance` plan (design approved in-chat 2026-11-25:
+snap + relative modes, two cards, on SOLUSDEV-330). Params: document_id,
+element_id, workspace_id?, instance_id (a top-level **part** instance), `mode`:
+
+- `snap` + `source_connector_id` (a mate connector on that instance) +
+  `target_connector_id` (a connector on a different occurrence). Solus computes
+  the pose that puts the source face to face on the target: same origin, Z axes
+  opposed, X axes aligned, i.e. `P' = T·diag(1,-1,-1)·L⁻¹` with T the target's
+  world frame and L the source's frame in its part. This is exactly the pose
+  `create_fastened_mate` accepts (`PLUS_X`), so attaching an inserted part is
+  connector on each → snap → fasten, two cards.
+- `relative` + `translate_mm` ([x,y,z], each within ±5000) and/or `rotate_deg`
+  (±360) about world `rotate_axis` (x|y|z, default z) through the instance's own
+  origin, then the translation. A zero move is refused.
+
+The model never supplies a matrix. `POST /assemblies/d/{d}/w/{w}/e/{e}/occurrencetransforms`
+with `{"occurrences":[{"path":[id]}],"transform":[16],"isRelative":false}`, the
+transform in Onshape's occurrence layout (row-major 4x4, metres, translation at
+3/7/11 — the layout every assembly read already measures). Refused before any
+write: fixed or suppressed instances, sub-assemblies, a source connector not on
+the instance, a target on the instance itself. Preview rows: instance name,
+how (face-to-face onto which connector, or the nudge), origin in mm before →
+after, orientation before → after, mates referencing the instance (named; "may
+hold it in place"), and that Onshape's history keeps the old position. The write
+is bound to the approved card (live pre-write read with the same microversion and
+poses), POSTed once, and read back: the instance pose must equal the computed
+pose within 1e-8 and every other occurrence must be unchanged, else
+`mutation_unverified` with no replay. Live evidence (2026-11-25, the SO101
+gripper): both FSR pads snapped from the origin onto their jaw connectors
+(origins 37.06/20.368/20.25 mm and 21.64/20.368/19.75 mm), the readback matched
+the computed pose within 1e-8, and `create_fastened_mate` then accepted each pair
+(`PLUS_X`, pose preserved) — confirming the body and matrix layout above. Two
+moves proposed together: the second card goes stale once the first lands (the
+microversion row changed) and SOL re-proposes it, as for every bound write.
+The tool layer must list the operation in its preview-binding set
+(`onshape_tools.py`), or every approved move refuses as stale.
 
 ### Part metadata — `onshape.get_part_metadata`, `onshape.set_part_metadata` (PENDING EVIDENCE)
 

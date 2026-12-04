@@ -341,7 +341,7 @@ const SAVED_NOTICE_MS = 8000
 /** "Edit documents · N" — only when the CONNECTOR declares a selection, per the
  *  live registry; a new connector gains the action for free. A save is
  *  acknowledged on the row while the re-sync it started runs. */
-function SelectionAction({
+export function SelectionAction({
   source,
   entry,
   projectId,

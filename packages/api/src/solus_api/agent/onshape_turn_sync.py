@@ -2,31 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import BackgroundTasks, Response
-
 from solus_api.agent.tools.shapes import ToolCall, ToolResult
 
 logger = logging.getLogger("solus.onshape_turn_sync")
-_FALLBACK_TASKS: set[asyncio.Task[Any]] = set()
-
-
-def _fallback_done(task: asyncio.Task[Any]) -> None:
-    _FALLBACK_TASKS.discard(task)
-    if not task.cancelled() and task.exception() is not None:
-        logger.warning("Deferred graph reconciliation task failed")
-
-
-def launch_background(background: BackgroundTasks) -> None:
-    if background.tasks:
-        task = asyncio.create_task(background())
-        _FALLBACK_TASKS.add(task)
-        task.add_done_callback(_fallback_done)
 
 
 class OnshapeTurnSync:
@@ -62,14 +45,21 @@ class OnshapeTurnSync:
                 update={
                     "value": {
                         **result.value,
-                        "graph_sync": {
-                            "status": "deferred",
-                            "message": "Graph reconciliation will run after this turn finishes.",
-                        },
+                        "graph_sync": self._deferred(),
                     }
                 }
             )
         return result
+
+    def _deferred(self) -> dict[str, Any]:
+        from solus_api.services.onshape_write_sync import quiet_seconds_of
+
+        after = quiet_seconds_of(self.enqueue)
+        return {
+            "status": "deferred",
+            "after_seconds": after,
+            "message": f"Graph sync is scheduled for about {after} s after this turn finishes.",
+        }
 
     async def flush(self) -> None:
         from solus_api.services.onshape_write_sync import release_onshape_write_sync
@@ -90,27 +80,14 @@ class OnshapeTurnSync:
 
 
 def create_turn_sync(request: Any, settings: Any, ctx: Any, maker: Any) -> OnshapeTurnSync:
-    async def enqueue(session: Any, source: Any) -> uuid.UUID:
-        from solus_api.routers.sources import enqueue_sync
-
-        background = BackgroundTasks()
-        job = await enqueue_sync(
-            session,
-            ctx,
-            source,
-            request,
-            background,
-            settings.model_copy(update={"sync_inline": False}),
-            Response(),
-            after_write=True,
-        )
-        launch_background(background)
-        return job
+    """SOLUSDEV-330: a turn's release joins the source's quiet-period job, so writes
+    across turns inside the window are one sync (ADR-038 §2)."""
+    from solus_api.services.onshape_write_sync import QuietSyncScheduler
 
     return OnshapeTurnSync(
         maker,
         project_id=ctx.project.id,
         team_id=ctx.team.id,
         store=getattr(request.app.state, "integration_store", None),
-        enqueue=enqueue,
+        enqueue=QuietSyncScheduler(request.app, settings),
     )

@@ -89,6 +89,12 @@ def test_roster_is_exposed_upstream_plus_solus_authored() -> None:
         "add_wire",
         "add_net_label",
         "mark_no_connect",
+        # SOLUSDEV-330: the PCB layout writes, approved in chat 2026-11-30
+        "sync_board_from_schematic",
+        "set_board_outline",
+        "place_footprints",
+        "add_tracks",
+        "add_zone",
     }
     assert not (WRITE_ROSTER & READ_ROSTER)
 
@@ -107,10 +113,20 @@ def test_exposed_upstream_names_exist_in_the_vendored_tree() -> None:
         # SOLUSDEV-321 P5: the two PDF exports SOL's render reads, flagged for ratification too
         "export_schematic_pdf",
         "export_board_pdf",
+        # SOLUSDEV-330: the board DRC and the 3D render, approved in chat 2026-11-30
+        "check_board_drc",
+        "render_board",
+        # SOLUSDEV-330: the 3D model export for the orbit viewer, approved in chat 2026-12-02
+        "export_board_glb",
+        # SOLUSDEV-330: the read SOL plans board edits from, approved in chat 2026-12-01
+        "get_board_geometry",
     }
     assert "export_netlist" not in UPSTREAM_REGISTERED_TOOLS
     assert "export_spice_netlist" not in UPSTREAM_REGISTERED_TOOLS
     assert not {"export_schematic_pdf", "export_board_pdf"} & UPSTREAM_REGISTERED_TOOLS
+    assert not {"check_board_drc", "render_board", "export_board_glb", "get_board_geometry"} & (
+        UPSTREAM_REGISTERED_TOOLS
+    )
 
 
 # --- registration through the trimming registrar ------------------------------
@@ -122,6 +138,7 @@ def test_registered_tool_set_equals_the_full_roster() -> None:
     assert set(fake.tools) == FULL_ROSTER
     # SOLUSDEV-321 P4-T3 and P5: the tools this branch adds, flagged for the humans to ratify
     assert {"export_spice_netlist", "export_schematic_pdf", "export_board_pdf"} <= set(fake.tools)
+    assert {"check_board_drc", "render_board", "add_zone", "add_tracks"} <= set(fake.tools)
 
 
 def test_set_symbol_property_is_registered_and_confirmation_gated() -> None:
@@ -351,8 +368,21 @@ _PROJECT_PATH_TOOLS = (
     "export_spice_netlist",
     "export_schematic_pdf",
     "export_board_pdf",
+    "render_board",
+    "export_board_glb",
 )
 _SCHEMATIC_PATH_TOOLS = ("analyze_schematic_connections",)
+
+
+async def _escape_reason(tool: Any, **kwargs: Any) -> str:
+    """The refusal code: the structured envelope for plain tools, the raised refusal text for
+    the strict owned tools (`render_board`)."""
+    if getattr(tool, "__name__", "") in {"render_board", "export_board_glb"}:
+        with pytest.raises(ValueError) as raised:
+            await _call(tool, **kwargs)
+        return str(raised.value).split(":")[0]
+    result = await _call(tool, **kwargs)
+    return str(result["reason"])
 
 
 @pytest.mark.parametrize("tool_name", _PROJECT_PATH_TOOLS)
@@ -368,9 +398,9 @@ async def test_project_path_tools_refuse_an_absolute_path_outside_the_workspace(
     fake = FakeMCP()
     register_allowlisted_tools(fake)
 
-    result = await _call(fake.tools[tool_name], project_path=str(outside))
+    reason = await _escape_reason(fake.tools[tool_name], project_path=str(outside))
 
-    assert result["reason"] == REASON_PATH_ESCAPES_WORKSPACE
+    assert reason == REASON_PATH_ESCAPES_WORKSPACE
 
 
 @pytest.mark.parametrize("tool_name", _PROJECT_PATH_TOOLS)
@@ -383,11 +413,11 @@ async def test_project_path_tools_refuse_a_traversal_escape(
     fake = FakeMCP()
     register_allowlisted_tools(fake)
 
-    result = await _call(
+    reason = await _escape_reason(
         fake.tools[tool_name], project_path=str(workspace / ".." / "escape.kicad_pro")
     )
 
-    assert result["reason"] == REASON_PATH_ESCAPES_WORKSPACE
+    assert reason == REASON_PATH_ESCAPES_WORKSPACE
 
 
 @pytest.mark.parametrize("tool_name", _PROJECT_PATH_TOOLS)
@@ -404,9 +434,9 @@ async def test_project_path_tools_refuse_a_symlink_escape(
     fake = FakeMCP()
     register_allowlisted_tools(fake)
 
-    result = await _call(fake.tools[tool_name], project_path=str(link))
+    reason = await _escape_reason(fake.tools[tool_name], project_path=str(link))
 
-    assert result["reason"] == REASON_PATH_ESCAPES_WORKSPACE
+    assert reason == REASON_PATH_ESCAPES_WORKSPACE
 
 
 @pytest.mark.parametrize("tool_name", _PROJECT_PATH_TOOLS)
@@ -423,6 +453,7 @@ async def test_project_path_tools_still_run_when_the_project_is_inside_the_works
     monkeypatch.setattr("solus.netlist_export.detect_kicad_cli", lambda: None)
     monkeypatch.setattr("solus.spice_export.detect_kicad_cli", lambda: None)
     monkeypatch.setattr("solus.pdf_export.detect_kicad_cli", lambda: None)
+    monkeypatch.setattr("solus.development.board_render.detect_kicad_cli", lambda: None)
     fake = FakeMCP()
     register_allowlisted_tools(fake)
 

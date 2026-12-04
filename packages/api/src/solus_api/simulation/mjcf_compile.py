@@ -40,7 +40,7 @@ from xml.etree import ElementTree as ET  # noqa: S405
 
 from solus_api.livebench.scene.meshes import MAX_BYTES as MAX_MESH_BYTES
 from solus_api.livebench.scene.parser import parse_model
-from solus_api.simulation.providers.ngspice_provider import limit_child, log_tail
+from solus_api.simulation.providers.ngspice_provider import CHILD_PATH, limit_child, log_tail
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +167,12 @@ def _run_child(work: Path) -> int:
             done = subprocess.run(  # noqa: S603 — this interpreter and this module, no shell
                 [sys.executable, "-I", "-m", __name__],
                 cwd=work,
-                env={"HOME": str(work), "LC_ALL": "C", "OPENBLAS_NUM_THREADS": "1"},
+                env={
+                    "HOME": str(work),
+                    "LC_ALL": "C",
+                    "OPENBLAS_NUM_THREADS": "1",
+                    "PATH": CHILD_PATH,
+                },
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=err,

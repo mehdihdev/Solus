@@ -93,6 +93,8 @@ _MAX_PREVIEW_ROWS: Final = 50
 #: SEC-M3: a preview is a live network read, and the decide-time call runs
 #: under a FOR UPDATE row lock — it must never hang the connection.
 _PREVIEW_TIMEOUT_SECONDS: Final = 10.0
+#: Tool refusals whose Solus-authored reason reaches SOL instead of "unavailable".
+_REASONED_REFUSALS: Final = frozenset({ToolErrorCode.INVALID_ARGS, ToolErrorCode.NOT_FOUND})
 
 
 @dataclass(frozen=True)
@@ -155,6 +157,27 @@ class QuotaPreviewUnavailable(PreviewRefusal):
         )
 
 
+def _reasoned_refusal(
+    name: object, error: Exception, *, required: bool, reasons: list[str] | None
+) -> bool:
+    """SOLUSDEV-330: a complete-preview tool's own deterministic refusal is
+    Solus-authored (connectors never echo upstream text), so its reason reaches SOL
+    instead of a bare "preview unavailable" it can only guess at. True if recorded."""
+    if not isinstance(error, ToolException):
+        logger.warning("preview failed for %s (complete preview required=%s)", name, required)
+        return False
+    logger.warning(
+        "preview refused for %s (%s, complete preview required=%s)",
+        name,
+        error.code.value,
+        required,
+    )
+    if not required or error.code not in _REASONED_REFUSALS or reasons is None:
+        return False
+    reasons.append(error.message[:_SUMMARY_CAP])
+    return True
+
+
 async def _build_preview(
     tool: Any,
     args: dict[str, Any],
@@ -197,8 +220,9 @@ async def _build_preview(
         if quota_failures is not None:
             quota_failures.append(error.safe_message)
         return []
-    except Exception:
-        logger.warning("preview failed for %s (complete preview required=%s)", name, required)
+    except Exception as error:
+        if _reasoned_refusal(name, error, required=required, reasons=quota_failures):
+            return []
         if planned and quota_failures is not None:
             # A code.plan card never degrades to argument rows (§9 item 2).
             quota_failures.append(PLAN_UNAVAILABLE_MESSAGE)

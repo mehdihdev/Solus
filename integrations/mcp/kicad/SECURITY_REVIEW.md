@@ -799,3 +799,120 @@ None — PENDING re-review by both developers (record the result in PROVENANCE.m
   1.9.0 has no wheel, so the fork could not install under `--only-binary=:all:` anywhere. Pure
   Python, same upstream (asweigart/pyperclip, BSD-3-Clause); fastmcp's constraint is `>=1.9.0`.
   Part of the same PENDING re-review.
+
+## 2026-12-01 — KiCad PCB tools and the PCB Editor live handshake (SOLUSDEV-330, ADR-040 amendments 2–3) — PENDING re-review
+
+> **STATUS: PENDING human re-review by BOTH developers.** New write tools, a new synthetic-input
+> target and an allowlist widening are re-review triggers. Nothing here is signed — signing is a
+> human-only act. Drafted by the agent at the humans' request (2026-12-01).
+
+### What changed and why
+
+SOL lays out a small PCB in an open KiCad 10 PCB Editor (demo: a Jetson 22-pin to camera 15-pin
+CSI adapter). All code is Solus-authored under `solus/`; `upstream/` is untouched (tree hash
+`56f30452214d88aa6b84807d6df7a6e903c48e52`, unchanged).
+
+- **Five write tools** (`requires_confirmation: true`, complete previews, dry runs, batches ≤ 20):
+  `sync_board_from_schematic`, `set_board_outline`, `place_footprints` (back side = KiCad's own
+  flip, verified against KiCad-made fixtures), `add_tracks` (45°/orthogonal, vias),
+  `add_zone` (filled by `kicad-cli pcb drc --refill-zones --save-board` on a private copy; only the
+  zone node is lifted back).
+- **Three read tools:** `check_board_drc` (kicad-cli on a private snapshot, never writes the
+  design), `get_board_geometry` (no-follow confined read, bounded output), `render_board`
+  (`returns_image`, PNG ≤ 2 MiB, 3D models stripped to the pinned KiCad library).
+- **Live handshake (ADR-040 amendment 2):** the save → write → Revert → re-save steps now also
+  target the window titled exactly "<board> — PCB Editor" in `kicad`/`pcbnew`; the Revert
+  prompt must name the exact board path; editor kind is a fixed argv value.
+- **View zoom after reload (ADR-040 amendment 3):** Schematic Editor clicks only View → "Zoom to
+  All Objects"; PCB Editor only View → "Zoom to Fit". View only; a missing item never fails a write.
+- **Allowlist:** eight entries added (approved in chat 2026-11-30 and 2026-12-01).
+- **Cloud:** the five writes are complete-preview/dry-run tools with pinned schema hashes; Build
+  mode runs them without a card only when the board is closed (ratified in chat 2026-12-01, as for
+  the sheet writes); an open board's preview asks for approval and keeps its card.
+
+### Security assessment
+
+Independent review (agent, 2026-12-01) — initial verdict FAIL (0 critical, 2 high), then fixed:
+
+- **H1 red-team tests** — added `tests/test_board_redteam.py` + `fixtures/pcb/hostile.kicad_pcb`:
+  hostile net/library/value/reference text returns only as capped data; malformed tokens refuse
+  with fixed text.
+- **M1 raw exception text** — finite-checked number reads; `_guard` maps ValueError/IndexError/
+  KeyError/TypeError to `guard_failed`, so no design text reaches the model through errors.
+- **M3 3D-model file read** — `render_board` strips every non-pinned `model` node at any depth
+  (including legacy `module`) in the private copy and re-scans; a surviving one is refused.
+- **L2–L4** — references on cards validated or a fixed placeholder; every string in geometry
+  capped at 256 chars; `render_board` registered strict behind `_guard`.
+- **Code review MEDIUMs** — per-editor zoom; boards older than the KiCad 10 format
+  (`version` < 20260206, or numeric `(net N "…")`) refused with `unsupported_board_version`.
+- **M2 (policy, ratified):** closed-board Build auto-run, as above.
+
+Residuals for reviewers: the PCB Editor Revert dialog wording and the "Zoom to Fit" menu title
+are verified only by simulated tests until the live run; `check_board_drc`/`render_board` hand
+older boards to kicad-cli unparsed (they never interpret nets themselves).
+
+### Re-review triggers — HIT
+
+- New Solus-authored write tools; allowlist widened by eight entries.
+- New synthetic-input target (PCB Editor) and new view clicks (ADR-040 amendments 2–3).
+- New kicad-cli operations: `pcb drc --refill-zones --save-board` (private copies only),
+  `pcb render`.
+
+### Evidence
+
+`uv run pytest integrations/mcp/kicad/tests` → 898 passed, 2 skipped, 1 xfailed (2026-12-01),
+including `test_board_real_kicad.py` (outline, sync, flip, route, filled zone, DRC and render
+against installed KiCad 10.0.1) and the red-team suite. API: `test_build_execution_policy`,
+`test_bridge_allowlist`, `test_render_view`, `test_registry`, `test_machine_path_redaction` → 107
+passed. Commits 8e6ff192…9bd04dc1, 2ef9e40f, fe119984. **PENDING(human):** live PCB Editor
+handshake run; ratify the allowlist additions; re-sign PROVENANCE.md.
+
+### Sign-off
+
+None — PENDING re-review by both developers (record the result in PROVENANCE.md).
+
+## 2026-12-02 — export_board_glb (SOLUSDEV-330) — PENDING re-review
+
+> **STATUS: PENDING human re-review by BOTH developers.** A new Solus-authored read tool, a new
+> kicad-cli operation and an allowlist widening are re-review triggers. Nothing here is signed —
+> signing is a human-only act. Drafted by the agent at the humans' request (2026-12-02).
+
+### What changed and why
+
+SOL's chat opens an orbit viewer (three.js) of the routed board. `export_board_glb` hands the
+companion's board to the cloud as binary glTF, uploaded as this call's one artifact exactly as
+`render_board` uploads its PNG. All code is Solus-authored (`solus/development/board_glb.py`);
+`upstream/` is untouched. Read-only: the design is never written.
+
+- **Argument:** `project_path` only (the project's `.kicad_pro`), validated as `render_board`'s;
+  registered strict behind `_guard`; errors carry fixed refusal text, never design text.
+- **Snapshot:** the saved board is read no-follow into a private copy outside the workspace
+  (`_board_snapshot`); a symlinked board is refused.
+- **Model strip:** `strip_foreign_models` runs on the copy; only `${KICADn_3DMODEL_DIR}` models
+  survive, the result is re-scanned and refused if a foreign model remains.
+- **argv (fixed, no shell, pinned binary):** `pcb drc --format json --refill-zones --save-board`
+  (copy only, 60 s) then `pcb export glb --subst-models --include-tracks --include-pads
+  --include-zones --include-silkscreen --include-soldermask -o <copy dir>/board.glb <copy>` (60 s).
+- **Size and header checks:** the output is read through a no-follow directory descriptor, capped
+  at 8 MiB (the cloud's artifact upload bound), and must carry `glTF`, version 2 and a length
+  field equal to the file size; anything
+  else is `degraded: true` with a fixed reason and nothing is published.
+- **Allowlist:** `export_board_glb` added, `requires_confirmation: false`, new `returns_model: true`
+  flag (approved in chat 2026-12-02). The cloud `AllowedTool` model gained `returns_model`, and
+  the cloud re-checks the GLB header and the 8 MiB bound itself (`bridge.service.consume_tool_model`)
+  before anything reads the bytes; such a tool is never offered to the model.
+
+### Re-review triggers — HIT
+
+- Allowlist widened by one entry (new flag); new kicad-cli operation `pcb export glb`.
+
+### Evidence
+
+`tests/test_board_glb.py` (argv, header/size rejection with no artifact, foreign-model strip,
+design byte-identical, symlink refusal, degraded postures), roster and registration pins, and an
+opt-in real kicad-cli check in `test_board_real_kicad.py`. **PENDING(human):** ratify the
+allowlist entry; re-sign PROVENANCE.md.
+
+### Sign-off
+
+None — PENDING re-review by both developers (record the result in PROVENANCE.md).

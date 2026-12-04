@@ -10,6 +10,7 @@ from typing import Any
 
 from solus_api.agent.command_auto import (
     AUTO_COMMAND_TOOL,
+    AUTO_INPUT_TOOL,
     AUTO_TOOLS,
     SYSTEM_SCOPE,
     auto_judge,
@@ -58,8 +59,22 @@ _BRIDGE_SCHEMAS = {
     "kicad.add_wire": "5e6e4a48cc7945f30ca4e991d6957455bf12b97cfa3369bd084819f4f8711b3a",
     "kicad.add_net_label": "a33b8244417c825119c92bbf85cb2ef83dd4063af4eeb948ff2cc57dc3b50b49",
     "kicad.mark_no_connect": "17ad67f23274702a4adf46d6a03f140a7465c8fa448dfd4d79f379be357bff81",
+    # SOLUSDEV-330 board writes (ADR-040 amendment 2), hashed from the fork's advertised schemas.
+    # Ratified in chat 2026-12-01: like the sheet writes, Build runs them without a card when the
+    # board is closed; an open board's preview asks for approval, so it keeps its card.
+    "kicad.sync_board_from_schematic": (
+        "14d987d1b241f3df608319ed21b6bfe430d5ab542885a25fc36d980dacc66eb6"
+    ),
+    "kicad.set_board_outline": "72ba4e1eab3c4bbbf15f1472c27b032572b39821c741cbf7f80d795930630711",
+    "kicad.place_footprints": "9b697d638b5a1d23933e0fbcdb263d730666e6303a6f2b677ff358b6e0429f86",
+    "kicad.add_tracks": "25bfb08e0078f9bfdc03392e1aa67ce95c225d5c87221678fa7c5534b35f6f1a",
+    "kicad.add_zone": "8bab677cec25ea7c288952161a64dbf71743ff768bbd1b0873895d289ebe7e2f",
     "code.git_commit": "4e10d162cd7921a0ea88d7b2440421d2818da182c2d82cc0b07ad863d4195665",
 }
+#: Reviewed KiCad writes whose fork commits nothing when `dry_run` is true
+#: (`development/common.finish`); their schemas are pinned above. Only these may run
+#: the model's own dry run without the card their live preview asks for.
+_DRY_RUN_WRITES_NOTHING = frozenset(name for name in _BRIDGE_SCHEMAS if name.startswith("kicad."))
 
 
 def _canonical(value: Any) -> str:
@@ -119,11 +134,21 @@ class BuildExecutionPolicy:
     """One turn's authorizations; consuming before await prevents parallel replay."""
 
     def __init__(
-        self, registry: ToolRegistry, mode: ActionMode, *, force_confirmation: bool = False
+        self,
+        registry: ToolRegistry,
+        mode: ActionMode,
+        *,
+        force_confirmation: bool = False,
+        enter_only_process: str | None = None,
     ) -> None:
         self.registry = registry
         self.mode = mode
         self._force_confirmation = force_confirmation
+        #: A wake turn (§11.2, Phase 4 M1) forces every card except a bare Enter to the process
+        #: that woke it, which still passes `auto_judge` and the two-preview waiting check below.
+        #: The caller sets it only when the wake alone forced the turn, never over a surface's
+        #: own review-only flag; an Enter to any other process parks a card.
+        self._enter_only_process = enter_only_process
         self._consumed: set[str] = set()
         self._consumed_ids: set[str] = set()
         #: Command keys whose plan kept the card (§10.1): later identical calls
@@ -131,6 +156,14 @@ class BuildExecutionPolicy:
         self._deferred: set[str] = set()
         self.executed_calls: set[str] = set()
         self._keys: dict[str, str] = {}  # call_id -> consumed key, for `finish`
+
+    def _enter_exempt(self, call: ToolCall) -> bool:
+        return (
+            self._enter_only_process is not None
+            and call.tool == AUTO_INPUT_TOOL
+            and call.args.get("process_id") == self._enter_only_process
+            and auto_judge(call.tool, call.args)
+        )
 
     async def prepare(self, call: ToolCall) -> bool | ToolResult:
         from solus_api.agent.firmware_recipe import routed_by_firmware
@@ -143,7 +176,7 @@ class BuildExecutionPolicy:
         # write a firmware recipe routed this turn to (P6, R134): the person
         # asked for firmware, not for a write.
         forced = (
-            self._force_confirmation
+            (self._force_confirmation and not self._enter_exempt(call))
             or routed_by_simulation(call.tool)
             or routed_by_firmware(call.tool)
         )
@@ -187,7 +220,10 @@ class BuildExecutionPolicy:
                 "The routine changed during validation. "
                 "Nothing was executed; inspect current state.",
             )
-        if any(row.get("label") == APPROVAL_REQUIRED_LABEL for row in before):
+        # A reviewed KiCad call the model itself made with dry_run=True writes nothing, so
+        # the approval row (a live KiCad sheet always shows it) belongs to the real write.
+        dry_run = call.tool in _DRY_RUN_WRITES_NOTHING and call.args.get("dry_run") is True
+        if not dry_run and any(row.get("label") == APPROVAL_REQUIRED_LABEL for row in before):
             self._deferred.add(claimed)
             return False
         if command and scopes != [SYSTEM_SCOPE, SYSTEM_SCOPE]:

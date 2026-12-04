@@ -14,7 +14,7 @@ generator opens after the response has started streaming.
 import uuid
 from typing import Any, Final
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from solus_api.models import Conversation, ConversationTurn, TurnRole
@@ -23,6 +23,10 @@ from solus_api.models import Conversation, ConversationTurn, TurnRole
 #: them is billed on every turn and is attacker-influenceable text that would
 #: otherwise replay forever (CLAUDE.md §7).
 HISTORY_TURN_LIMIT: Final = 20
+#: Tool turns (a call + its result) are bounded on their own: a reviewed KiCad
+#: harness spends ~4 per approval card, and counting them against
+#: HISTORY_TURN_LIMIT pushed the person's own request out of context.
+HISTORY_TOOL_TURN_LIMIT: Final = 40
 
 
 class ConversationService:
@@ -128,6 +132,7 @@ class ConversationService:
         conversation_id: uuid.UUID,
         project_id: uuid.UUID,
         limit: int = HISTORY_TURN_LIMIT,
+        tool_limit: int = HISTORY_TOOL_TURN_LIMIT,
     ) -> list[ConversationTurn]:
         """The recent ordered turn history, for the runner's live context.
 
@@ -136,18 +141,32 @@ class ConversationService:
         bomb on a long thread and a permanent injection foothold — one poisoned
         turn replaying into every future prompt forever.
 
-        The newest `limit` turns are taken (DESC + limit, then re-sorted into
-        chronological order), because dropping the OLDEST is what keeps the live
-        thread coherent. The paginated `/turns` endpoint is unaffected: it reads
-        `turns_query` directly and still serves the full transcript.
+        The newest `limit` user/assistant turns are taken, plus at most `tool_limit`
+        of the newest tool turns inside that window. The newest turns are taken
+        (DESC + limit, then re-sorted into chronological order), because dropping
+        the OLDEST is what keeps the live thread coherent. The paginated `/turns`
+        endpoint is unaffected: it reads `turns_query` directly and still serves
+        the full transcript.
         """
-        rows = (
-            await session.scalars(
-                self.turns_query(
-                    conversation_id=conversation_id, project_id=project_id, newest_first=True
-                ).limit(limit)
-            )
+        newest = self.turns_query(
+            conversation_id=conversation_id, project_id=project_id, newest_first=True
+        )
+        talk = (
+            await session.scalars(newest.where(ConversationTurn.role != TurnRole.TOOL).limit(limit))
         ).all()
+        tools = newest.where(ConversationTurn.role == TurnRole.TOOL)
+        if len(talk) == limit:  # only tool turns inside the kept conversation window
+            oldest = talk[-1]
+            tools = tools.where(
+                or_(
+                    ConversationTurn.created_at > oldest.created_at,
+                    and_(
+                        ConversationTurn.created_at == oldest.created_at,
+                        ConversationTurn.id > oldest.id,
+                    ),
+                )
+            )
+        rows = [*talk, *(await session.scalars(tools.limit(tool_limit))).all()]
         return sorted(rows, key=lambda turn: (turn.created_at, turn.id))
 
 

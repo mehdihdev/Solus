@@ -20,6 +20,7 @@ from fixtures.onshape_sample import DOCUMENT_LIST, VARIABLES, WORKSPACE_INFO
 from solus_api.agent.tools.onshape_tools import build_onshape_tools
 from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolCall, ToolErrorCode
+from solus_api.agent.tools.tool import ToolException
 from solus_api.connectors.contracts import Credentials
 from solus_api.connectors.onshape import ONSHAPE_API_BASE, OnshapeConnector
 from solus_api.connectors.onshape_confirmation import ConfirmedOnshapeTool
@@ -130,18 +131,45 @@ async def test_read_tools_are_not_confirmation_gated(
         "onshape.update_feature",
         "onshape.insert_part",
         "onshape.extrude_cut",
+        # SOLUSDEV-330: a new solid part from a sketch.
+        "onshape.extrude_new",
         "onshape.create_circle_sketch",
         "onshape.create_face_mate_connector",
         "onshape.create_circle_mate_connector",
         "onshape.create_fastened_mate",
+        "onshape.move_instance",
         "onshape.restore_fastened_pose",
         "onshape.create_revolute_mate",
+        # SOLUSDEV-330: general sketches and the remaining mate types.
+        "onshape.create_sketch",
+        "onshape.create_slider_mate",
+        "onshape.create_cylindrical_mate",
+        "onshape.create_planar_mate",
+        "onshape.create_ball_mate",
         # SOLUSDEV-319: removal and rename.
         "onshape.suppress_feature",
         "onshape.rename_feature",
         "onshape.delete_feature",
         "onshape.delete_instance",
     }
+
+
+async def test_every_gated_tool_has_a_short_solus_written_card_summary(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The approval card reads the Solus summary, not the model-facing description
+    (which teaches the model how to call the tool and runs to a paragraph)."""
+    project_id, _ref = await _seed(maker)
+
+    for descriptor in _registry(maker, project_id, InMemorySecretStore()).list():
+        if not descriptor.requires_confirmation:
+            assert descriptor.consent_summary is None, descriptor.name
+            continue
+        summary = descriptor.consent_summary
+        assert summary, f"{descriptor.name} has no card summary"
+        assert len(summary) <= 80, descriptor.name
+        assert "Onshape" in summary, descriptor.name
+        assert summary != descriptor.description
 
 
 async def test_removal_tools_bind_the_approved_preview(
@@ -161,6 +189,15 @@ async def test_removal_tools_bind_the_approved_preview(
         "onshape.rename_feature",
         "onshape.delete_feature",
         "onshape.delete_instance",
+        # SOLUSDEV-330 live run: without the binding every approved move refused as stale.
+        "onshape.move_instance",
+        # SOLUSDEV-330: these runners call require_matching_preview too.
+        "onshape.add_feature",
+        "onshape.create_sketch",
+        "onshape.create_slider_mate",
+        "onshape.create_cylindrical_mate",
+        "onshape.create_planar_mate",
+        "onshape.create_ball_mate",
     ):
         assert isinstance(tools[name], ConfirmedOnshapeTool), name
 
@@ -451,7 +488,15 @@ async def test_write_tools_are_registered_and_gated(
     by_name = {d.name: d for d in _registry(maker, project_id, InMemorySecretStore()).list()}
 
     assert by_name["onshape.set_variable"].requires_confirmation is True
-    assert by_name["onshape.add_feature"].requires_confirmation is True
+    for name in (
+        "onshape.add_feature",
+        "onshape.create_sketch",
+        "onshape.create_slider_mate",
+        "onshape.create_cylindrical_mate",
+        "onshape.create_planar_mate",
+        "onshape.create_ball_mate",
+    ):
+        assert by_name[name].requires_confirmation is True, name
 
 
 async def test_a_read_only_grant_refuses_writes(
@@ -601,10 +646,82 @@ async def test_the_guard_covers_reads_not_only_writes(
         ("onshape.get_body_details", {"document_id": "untracked", "element_id": "e1"}),
         ("onshape.get_variables", {"document_id": "untracked", "element_id": "e1"}),
         ("onshape.get_feature_tree", {"document_id": "untracked", "element_id": "e1"}),
+        # SOLUSDEV-330 security review H1: the new face read is guarded the same way.
+        (
+            "onshape.find_planar_faces",
+            {"document_id": "untracked", "element_id": "e1", "part_name": "finger"},
+        ),
     ):
         result = await registry.invoke(ToolCall(tool=tool, args=args))
         assert result.error is not None, tool
         assert result.error.code is ToolErrorCode.NOT_FOUND, tool
+
+
+_NEW_BODY_ARGS = {
+    "workspace_id": "w1",
+    "element_id": "e1",
+    "sketch_feature_id": "sketch1",
+    "name": "FSR pad",
+    "depth_mm": 0.5,
+    "opposite_direction": False,
+}
+
+
+@respx.mock
+async def test_extrude_new_refuses_an_untracked_document_before_vendor_io(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """SOLUSDEV-330 security review H1: the new write's preview (what parks the card)
+    is scoped to the project's tracked documents like every other operation."""
+    project_id, ref = await _seed_access(maker, "write")
+    store = InMemorySecretStore()
+    await store.put(ref, "token")
+    tools = {
+        tool.descriptor.name: tool
+        for tool in build_onshape_tools(
+            maker, project_id, secret_store=store, connectors=_connectors()
+        )
+    }
+    with pytest.raises(ToolException) as caught:
+        await tools["onshape.extrude_new"].preview(  # type: ignore[attr-defined]
+            {**_NEW_BODY_ARGS, "document_id": "untracked"}
+        )
+    assert caught.value.code is ToolErrorCode.NOT_FOUND
+    assert len(respx.calls) == 0
+
+
+@respx.mock
+async def test_new_tools_never_reach_another_projects_document(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The cross-tenant invariant for both new tools: project B's registry cannot
+    read or preview a write against the document project A tracks."""
+    _project_a, ref_a = await _seed(maker, documents=["docA"])
+    # B may edit its own models, so a refusal can only come from the scoping.
+    project_b, ref_b = await _seed_access(maker, "write")
+    store = InMemorySecretStore()
+    await store.put(ref_a, "token-a")
+    await store.put(ref_b, "token-b")
+    registry = _registry(maker, project_b, store)
+    read = await registry.invoke(
+        ToolCall(
+            tool="onshape.find_planar_faces",
+            args={"document_id": "docA", "element_id": "e1", "part_name": "finger"},
+        )
+    )
+    assert read.error is not None and read.error.code is ToolErrorCode.NOT_FOUND
+    tools = {
+        tool.descriptor.name: tool
+        for tool in build_onshape_tools(
+            maker, project_b, secret_store=store, connectors=_connectors()
+        )
+    }
+    with pytest.raises(ToolException) as caught:
+        await tools["onshape.extrude_new"].preview(  # type: ignore[attr-defined]
+            {**_NEW_BODY_ARGS, "document_id": "docA"}
+        )
+    assert caught.value.code is ToolErrorCode.NOT_FOUND
+    assert len(respx.calls) == 0
 
 
 @respx.mock
@@ -972,7 +1089,8 @@ async def test_variable_replacement_requires_complete_preview(maker: Any) -> Non
 @respx.mock
 @pytest.mark.parametrize("status", list(SourceStatus))
 @pytest.mark.parametrize(
-    "error_code", [None, "revision_changed", "oauth_invalid_grant", "quota_exhausted"]
+    "error_code",
+    [None, "revision_changed", "rate_limited", "oauth_invalid_grant", "quota_exhausted"],
 )
 async def test_graph_sync_preserves_live_onshape_read_authority(
     maker: Any, status: Any, error_code: Any
@@ -993,8 +1111,9 @@ async def test_graph_sync_preserves_live_onshape_read_authority(
             args={"document_id": "d1", "workspace_id": "w1", "element_id": "e1"},
         )
     )
+    # SOLUSDEV-330: a rate limit is transient; the tools stay and report it.
     usable = status in {SourceStatus.CONNECTED, SourceStatus.SYNCING} or (
-        status is SourceStatus.ERROR and error_code == "revision_changed"
+        status is SourceStatus.ERROR and error_code in {"revision_changed", "rate_limited"}
     )
     assert result.ok is usable
     assert read.call_count == int(usable)
@@ -1002,7 +1121,8 @@ async def test_graph_sync_preserves_live_onshape_read_authority(
 
 @pytest.mark.parametrize("status", list(SourceStatus))
 @pytest.mark.parametrize(
-    "error_code", [None, "revision_changed", "oauth_invalid_grant", "quota_exhausted"]
+    "error_code",
+    [None, "revision_changed", "rate_limited", "oauth_invalid_grant", "quota_exhausted"],
 )
 async def test_refresh_admission_keeps_syncing_source_but_rejects_unusable_states(
     maker: Any, status: Any, error_code: Any
@@ -1033,7 +1153,7 @@ async def test_refresh_admission_keeps_syncing_source_but_rejects_unusable_state
             db, InMemorySecretStore(), source, {"document_id": "d1"}, is_write=True
         )
         if status in {SourceStatus.CONNECTED, SourceStatus.SYNCING} or (
-            status is SourceStatus.ERROR and error_code == "revision_changed"
+            status is SourceStatus.ERROR and error_code in {"revision_changed", "rate_limited"}
         ):
             await guard._admit()
         else:

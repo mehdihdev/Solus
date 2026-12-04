@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -55,6 +56,8 @@ _REQUEST_TIMEOUT = httpx.Timeout(15.0)
 _EXPIRY_SKEW_SECONDS = 60.0
 #: fs-mcp's DCR response is small; anything larger is not a client registration.
 _MAX_RESPONSE_BYTES = 64_000
+#: A scope name is logged only in this shape; vendor text never forges log lines.
+_SCOPE_NAME = re.compile(r"^OAuth2[A-Za-z]{1,32}$")
 
 #: The redirect a hosted server's DCR client is registered with, and the ONLY
 #: one it will accept. Must equal the desktop's `connectorRedirectUrl()`
@@ -120,6 +123,12 @@ class HostedToken:
     access_token: str
     refresh_token: str | None
     expires_at: float
+    #: The RFC 8707 resource the grant was issued for. A server that changes its
+    #: identifier refuses grants for the old one, so a mismatch means reconnect.
+    resource: str = ""
+    #: What the server says it granted, sorted. Recorded because a vendor may
+    #: grant wider than we asked (ADR-035 §4 amendment, SOLUSDEV-330).
+    scopes: tuple[str, ...] = ()
 
     def expired(self, *, now: float) -> bool:
         return now >= self.expires_at - _EXPIRY_SKEW_SECONDS
@@ -130,6 +139,8 @@ class HostedToken:
                 "access_token": self.access_token,
                 "refresh_token": self.refresh_token,
                 "expires_at": self.expires_at,
+                "resource": self.resource,
+                "scopes": list(self.scopes),
             }
         )
 
@@ -140,7 +151,47 @@ class HostedToken:
             access_token=str(data["access_token"]),
             refresh_token=data.get("refresh_token"),
             expires_at=float(data.get("expires_at", 0.0)),
+            resource=str(data.get("resource") or ""),
+            scopes=tuple(str(scope) for scope in data.get("scopes") or ()),
         )
+
+
+_RECONNECT_MESSAGE = (
+    "Your FeatureScript sign-in expired. Reconnect FeatureScript on the "
+    "Onshape source to keep using it."
+)
+
+
+def load_token(raw: str, spec: RemoteMCPSpec) -> HostedToken:
+    """A stored grant, only if it is still usable against `spec`'s resource.
+
+    SOLUSDEV-330: Onshape retired fs-mcp's bare-origin resource identifier, and
+    grants issued for it (or stored before grants recorded one) are refused. That
+    is a reconnect, not a transient 401 for SOL to retry.
+    """
+    try:
+        token = HostedToken.from_json(raw)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _fail("reconnect_required", _RECONNECT_MESSAGE) from exc
+    if spec.resource and token.resource != spec.resource:
+        logger.info("stored grant for %r predates its current resource; reconnect", spec.name)
+        raise _fail("reconnect_required", _RECONNECT_MESSAGE)
+    return token
+
+
+async def load_grant(store: SecretStore, ref: str, spec: RemoteMCPSpec) -> HostedToken:
+    """`load_token` from the store; a grant for a retired resource is DELETED too.
+
+    Its refresh token is useless to Solus but still a live credential at the
+    vendor, so it does not stay at rest (security review L4). A missing ref
+    raises `SecretNotFoundError` for the caller to map.
+    """
+    raw = await store.get(ref)
+    try:
+        return load_token(raw, spec)
+    except RemoteAuthError:
+        await store.delete(ref)
+        raise
 
 
 def _fail(code: str, message: str, *, retryable: bool = False) -> RemoteAuthError:
@@ -169,19 +220,35 @@ def _granted_scopes(data: dict[str, Any], spec: RemoteMCPSpec) -> frozenset[str]
 
 
 def _refuse_escalation(granted: frozenset[str], spec: RemoteMCPSpec) -> None:
-    """STOP AND ESCALATE, mechanically.
+    """STOP AND ESCALATE, mechanically — unless the spec's vendor is approved to.
 
     The approved decision pins this client to Read + Write and says to stop if
     the server ever insists on `OAuth2Delete` or `OAuth2ReadPII`. A grant wider
     than we asked for is exactly that, and storing it would leave a delete-capable
     token on a customer's documents that no one decided to accept.
+
+    ADR-035 §4 amendment (SOLUSDEV-330): a spec's `tolerated_extra_scopes` (fs-mcp:
+    Delete and ReadPII, the two observed live) are kept, logged here and recorded
+    on the token, because that vendor grants them to every subscribed account. Any
+    OTHER extra scope is still refused. The tolerated ones stay unreachable: the
+    token goes only to that server, and SOL can call only the Solus-authored
+    allowlist, every mutating tool behind a confirmation card.
     """
     extra = granted - frozenset(spec.scopes)
+    tolerated = extra & spec.tolerated_extra_scopes
+    if tolerated:
+        logger.warning(
+            "hosted server %r granted tolerated scopes beyond the pinned set "
+            "(ADR-035 amendment): %s",
+            spec.name,
+            ",".join(sorted(tolerated)),
+        )
+    extra -= spec.tolerated_extra_scopes
     if extra:
         logger.error(
             "hosted server %r granted scopes beyond the pinned set: %s",
             spec.name,
-            ",".join(sorted(extra)),
+            ",".join(sorted(scope for scope in extra if _SCOPE_NAME.fullmatch(scope))),
         )
         raise _fail(
             "scope_escalation",
@@ -320,7 +387,8 @@ def authorize_url(
 
 
 def _token_from(data: dict[str, Any], spec: RemoteMCPSpec, *, now: float) -> HostedToken:
-    _refuse_escalation(_granted_scopes(data, spec), spec)
+    granted = _granted_scopes(data, spec)
+    _refuse_escalation(granted, spec)
     access = data.get("access_token")
     if not isinstance(access, str) or not access:
         raise _fail("token_failed", "The FeatureScript service returned no access token.")
@@ -333,6 +401,8 @@ def _token_from(data: dict[str, Any], spec: RemoteMCPSpec, *, now: float) -> Hos
         access_token=access,
         refresh_token=refresh if isinstance(refresh, str) and refresh else None,
         expires_at=now + lifetime,
+        resource=spec.resource,
+        scopes=tuple(sorted(granted)),
     )
 
 
@@ -386,11 +456,7 @@ async def refresh_token(
     now: float | None = None,
 ) -> HostedToken:
     if not token.refresh_token:
-        raise _fail(
-            "reconnect_required",
-            "Your FeatureScript sign-in expired. Reconnect FeatureScript on the "
-            "Onshape source to keep using it.",
-        )
+        raise _fail("reconnect_required", _RECONNECT_MESSAGE)
     response = await _post(
         spec.token_url,
         data={
@@ -403,11 +469,7 @@ async def refresh_token(
         code="token_unreachable",
     )
     if response.status_code >= 400:
-        raise _fail(
-            "reconnect_required",
-            "Your FeatureScript sign-in expired. Reconnect FeatureScript on the "
-            "Onshape source to keep using it.",
-        )
+        raise _fail("reconnect_required", _RECONNECT_MESSAGE)
     fresh = _token_from(_body(response, code="reconnect_required"), spec, now=now or time.time())
     # A server that rotates its refresh token has already killed the old one; a
     # server that does not returns nothing here and the existing one stays valid.
@@ -416,6 +478,8 @@ async def refresh_token(
             access_token=fresh.access_token,
             refresh_token=token.refresh_token,
             expires_at=fresh.expires_at,
+            resource=fresh.resource,
+            scopes=fresh.scopes,
         )
     return fresh
 
@@ -428,6 +492,8 @@ __all__ = [
     "ensure_client",
     "exchange_code",
     "hosted_refs",
+    "load_grant",
+    "load_token",
     "new_pkce",
     "refresh_token",
     "token_secret_ref",

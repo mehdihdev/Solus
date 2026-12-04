@@ -146,3 +146,66 @@ async def test_sweep_ignores_live_artifacts(
     store: LocalArtifactStore = app.state.artifact_store
     processed = await sweep_expired_artifacts(db, store, ttl_seconds=3600)
     assert processed == 0
+
+
+async def test_a_sol_chat_picture_lives_sixty_days_and_a_handoff_still_one_hour(
+    client: AsyncClient, alice_headers: dict[str, str], db: AsyncSession, app: FastAPI
+) -> None:
+    """SOLUSDEV-330: a picture SOL shows in the chat (`render_view`, `make_diagram`) stays
+    readable for `CHAT_PICTURE_TTL_SECONDS` (60 days), so a reopened chat still shows it; any
+    other artifact keeps the one-hour hand-off TTL, in the read check and the sweep alike."""
+    from solus_api.services.artifacts import CHAT_PICTURE_TTL_SECONDS, create_artifact
+
+    assert CHAT_PICTURE_TTL_SECONDS == 60 * 24 * 3600
+    project_id = await _project(client, alice_headers)
+    user = (await me(client, alice_headers))["id"]
+    store: LocalArtifactStore = app.state.artifact_store
+
+    async def made(source_tool: str, media_type: str, age: timedelta) -> uuid.UUID:
+        row = await create_artifact(
+            db,
+            store,
+            project_id=uuid.UUID(project_id),
+            created_by=uuid.UUID(user),
+            data=b"\x89PNG\r\n\x1a\n",
+            media_type=media_type,
+            source_tool=source_tool,
+            tool_call_id=None,
+        )
+        row.created_at = utcnow() - age
+        await db.commit()
+        return row.id
+
+    render = await made("render_view", "image/png", timedelta(days=59))
+    diagram = await made("make_diagram", "image/svg+xml", timedelta(days=30))
+    stale = await made("render_view", "image/png", timedelta(days=61))
+    handoff = await made("kicad.export_project", "application/zip", timedelta(hours=2))
+    untagged = await made("", "image/png", timedelta(hours=2))
+    row = await db.get(Artifact, untagged)
+    assert row is not None
+    row.source_tool = None  # a NULL tool is never mistaken for a chat picture
+    await db.commit()
+
+    async def status(artifact_id: uuid.UUID) -> int:
+        url = f"/api/v1/projects/{project_id}/artifacts/{artifact_id}/content"
+        return (await client.get(url, headers=alice_headers)).status_code
+
+    assert [await status(a) for a in (render, diagram, stale, handoff)] == [200, 200, 404, 404]
+    assert await sweep_expired_artifacts(db, store, ttl_seconds=3600) == 3
+    assert [await status(a) for a in (render, diagram)] == [200, 200]
+
+
+async def test_an_upload_cannot_claim_a_chat_picture_tool_to_outlive_the_handoff_ttl(
+    client: AsyncClient, alice_headers: dict[str, str]
+) -> None:
+    """Review (SOLUSDEV-330): `source_tool` is client text on the upload route; the chat-picture
+    names are reserved for the server's own tools, so no upload earns the 60-day lifetime."""
+    project_id = await _project(client, alice_headers)
+    for name in ("render_view", "make_diagram"):
+        resp = await client.post(
+            f"/api/v1/projects/{project_id}/artifacts",
+            data={"media_type": "image/png", "source_tool": name},
+            files={"file": ("x.png", io.BytesIO(b"\x89PNG\r\n\x1a\n"), "image/png")},
+            headers=alice_headers,
+        )
+        assert resp.status_code == 422, resp.text

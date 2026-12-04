@@ -6,7 +6,7 @@
 // connected accounts. Offline (dev bypass / unreachable API) shows an honest sign-in state —
 // never a demo project (SOLUSDEV-152); a team that is gone says so.
 import './home.css'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { Spinner } from '../../components/ui/Spinner'
@@ -27,7 +27,13 @@ import { ConnectedAccountsCard } from './ConnectedAccountsCard'
 import { GitHubInviteTokenHost } from './githubInviteTokenStore'
 import { HomeAccountNav, type AccountsPosition, type HomePaneView } from './HomeAccountNav'
 import { useAccountConnections } from './useAccountConnections'
-import { linkedRepos, useProjectRepos, type ReposByProject } from './useProjectRepos'
+import {
+  reposByProject,
+  sourceLookupOf,
+  useProjectSourceLists,
+  type ReposByProject
+} from './useProjectRepos'
+import type { SourceLookup } from '../team/activityItems'
 import { useProjectSources } from '../project/useProjectSources'
 import { HomeProjectPage } from './HomeProjectPage'
 import { HomeTeamModals, type HomeTeamModal } from './HomeTeamModals'
@@ -124,6 +130,8 @@ interface LiveProps {
   onUpgrade: (() => void) | undefined
   /** Linked git repos per live project, shared by the list and the pane. */
   repos: ReposByProject
+  /** Every live project's sources by id, naming syncs in the team feed. */
+  sources: SourceLookup
   /** Connected accounts was opened from the project ("Add additional sources"). */
   backToProject: boolean
   /** Open Connected accounts from the project, with a way back. */
@@ -182,14 +190,24 @@ function Sidebar(props: LiveProps): React.JSX.Element {
   )
 }
 
-/** Each live project's linked repos — read once per project, with the current
- *  project's taken from its live source list so a repo picked here shows at once. */
-function useReposByProject(home: HomeData, currentId: string | null): ReposByProject {
+/** Each live project's sources — read once per project, with the current project's taken from
+ *  its live list so a repo picked here shows at once — as repo lines and a source-name lookup. */
+function useHomeSources(
+  home: HomeData,
+  currentId: string | null
+): { repos: ReposByProject; sources: SourceLookup } {
   const ids = home.projects.filter((p) => !p.archived_at).map((p) => p.id)
-  const read = useProjectRepos(ids)
+  const read = useProjectSourceLists(ids)
   const live = useProjectSources()
-  if (!currentId || live.status !== 'ready') return read
-  return { ...read, [currentId]: linkedRepos(live.sources) }
+  const liveSources = live.status === 'ready' ? live.sources : null
+  const lists = useMemo(
+    () => (currentId && liveSources ? { ...read, [currentId]: liveSources } : read),
+    [read, currentId, liveSources]
+  )
+  return useMemo(
+    () => ({ repos: reposByProject(lists), sources: sourceLookupOf(Object.values(lists).flat()) }),
+    [lists]
+  )
 }
 
 /** "← Back to <project>" above Connected accounts when it was opened from there. */
@@ -338,6 +356,7 @@ function ProjectPageView(props: LiveProps): React.JSX.Element {
       activityByProject={home.activityByProject}
       current={current}
       repos={current ? (props.repos[current.id] ?? []) : []}
+      sources={props.sources}
       onSelect={switchHomeProject}
       onBack={() => onShow('team')}
       onNewProject={props.onNewProject}
@@ -380,7 +399,7 @@ function ProjectColumn(props: LiveProps & { project: WorkspaceProject | null }):
 
 /** SOLUSDEV-319 (design D): the active team's overview, Home's default pane. */
 function TeamView(props: LiveProps): React.JSX.Element {
-  const { home, team, repos, openModal, onShow } = props
+  const { home, team, repos, sources, openModal, onShow } = props
   if (home.team === null) return <NoTeams />
   const activeTeam = home.team
   // SOLUSDEV-328: the current project, only when it belongs to the team on show.
@@ -415,6 +434,7 @@ function TeamView(props: LiveProps): React.JSX.Element {
       menu={teamMenu(openModal)}
       onInvite={() => openModal('invite')}
       onManageMembers={() => onShow('members')}
+      sources={sources}
     />
   )
 }
@@ -516,7 +536,7 @@ function LiveHome({
       setBackToProject(false)
       setView(next)
     })
-  const repos = useReposByProject(home, currentProject?.id ?? null)
+  const { repos, sources } = useHomeSources(home, currentProject?.id ?? null)
   const switchTeam = home.actions.switchTeam
   // An accepted invitation lands me on the team I joined.
   const onJoined = useCallback(
@@ -550,6 +570,7 @@ function LiveHome({
     openModal: setModal,
     onUpgrade,
     repos,
+    sources,
     onNewProject: () => setCreatingProject(true),
     invites,
     sizes

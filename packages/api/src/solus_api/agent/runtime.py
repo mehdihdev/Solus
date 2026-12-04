@@ -763,8 +763,11 @@ def _internal_only(spec: "BridgeToolSpec") -> bool:
     # that wrapper's internal dispatch, never as a model-visible fallback.
     # The separate general machine.read_file remains confirmation-gated.
     # SOLUSDEV-321 P5 (D2, R125): a `returns_image` export is reached only through
-    # `render_view`, which consumes and checks its one artifact; never the model.
-    return spec.descriptor.name == "machine.read_code_file" or spec.returns_image
+    # `render_view`, which consumes and checks its one artifact; never the model. SOLUSDEV-330:
+    # a `returns_model` export likewise, through the board model route.
+    return (
+        spec.descriptor.name == "machine.read_code_file" or spec.returns_image or spec.returns_model
+    )
 
 
 def _register_bridge_tools(
@@ -1414,6 +1417,8 @@ def build_dispatch(
                 if routine_start is not None:
                     await routine_start(call)
             except Exception:
+                # Logged, not swallowed (SOLUSDEV-330): this refusal was invisible.
+                logger.warning("build bookkeeping failed for %s", call.tool, exc_info=True)
                 return routine_policy.finish(
                     ToolResult.failure(
                         call.call_id,
@@ -1619,7 +1624,9 @@ def _terminal_reply(
         )
     if not completion.tool_calls:
         prose, cited = citations.reply_parts(completion.text, context, waiting=waiting)
-        return AgentEvent.message(prose, citations=cited)
+        return AgentEvent.message(
+            prose, citations=cited, citation_labels=citations.citation_labels(cited, context)
+        )
     return None
 
 
@@ -2162,7 +2169,9 @@ class LlmRunner:
 
         final = (completion.text if completion else "") or _ROUND_LIMIT
         prose, cited = citations.reply_parts(final, context)
-        yield AgentEvent.message(prose, citations=cited)
+        yield AgentEvent.message(
+            prose, citations=cited, citation_labels=citations.citation_labels(cited, context)
+        )
 
     async def _with_screen_read(
         self,

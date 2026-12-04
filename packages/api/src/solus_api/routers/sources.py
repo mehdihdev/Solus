@@ -84,6 +84,7 @@ from solus_api.services.installation_sources import (
     recheck_bound_repo,
 )
 from solus_api.services.limits import check_can_add_integration
+from solus_api.services.onshape_webhooks import hint_state, save_state, state_for
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -386,7 +387,12 @@ async def get_source(source_id: uuid.UUID, ctx: ProjectCtx, session: SessionDep)
 
 @router.patch("/{source_id}")
 async def update_source(
-    body: SourceUpdate, source_id: uuid.UUID, request: Request, ctx: ProjectCtx, session: SessionDep
+    body: SourceUpdate,
+    source_id: uuid.UUID,
+    request: Request,
+    ctx: ProjectCtx,
+    session: SessionDep,
+    settings: SettingsDep,
 ) -> dict[str, Any]:
     require_role(ctx, Role.MEMBER)
     source = await _scoped_source(session, ctx, source_id, lock=True)
@@ -416,7 +422,17 @@ async def update_source(
                 )
         else:
             merged.update(incoming)
+        changed_selection = merged.get("documents") != source.config.get("documents")
         source.config = merged
+        if source.type is SourceType.ONSHAPE and changed_selection:
+            # SOLUSDEV-330: a sync already running read the OLD selection and the
+            # follow-up `POST /sync` is refused as in progress. A new dirty
+            # generation is one that running sync never acknowledges, so the
+            # recovery cron queues a follow-up the moment it finishes.
+            save_state(
+                source,
+                hint_state(state_for(source), quiet_seconds=settings.onshape_quiet_period_seconds),
+            )
     await session.commit()
     await session.refresh(source)
     return envelope(serialize_source(source))

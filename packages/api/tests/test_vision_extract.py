@@ -8,6 +8,7 @@ Outside a turn nothing is called. Every failure is honest text, never an excepti
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import uuid
@@ -25,6 +26,7 @@ from solus_api.agent.tools import InProcessTool, ToolDescriptor, ToolRegistry
 from solus_api.agent.turn_budget import TurnBudget
 from solus_api.agent.turn_context import PerceptionTurn, bind_perception, bind_turn_id
 from solus_api.agent.turn_limits import turn_limits
+from solus_api.agent.vision import vision_extract as vision_extract_module
 from solus_api.agent.vision.vision_extract import (
     EXTRACT_MAX_TOKENS,
     MAX_READ_CHARS,
@@ -245,3 +247,67 @@ async def test_a_failed_read_is_honest_and_never_raises(
     assert read == RenderRead(VISION_UNAVAILABLE, False)
     logged = " ".join(record.getMessage() for record in caplog.records)
     assert "RuntimeError" in logged and "iVBOR" not in logged
+
+
+async def test_a_hung_read_gives_up_inside_the_render_budget(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Live (SOLUSDEV-330): a vision provider that never answered held `render_view` until its own
+    timeout, so the drawn board never reached the chat. The read now gives up first, honestly,
+    and leaves the export and the rest of the tool room inside the tool's budget."""
+
+    async def hung(query: str, **kwargs: Any) -> Any:
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(gateway, "complete", hung)
+    monkeypatch.setattr(vision_extract_module, "VISION_TIMEOUT_SECONDS", 0.05)
+    with (
+        caplog.at_level(logging.WARNING, logger="solus.agent.vision"),
+        bind_turn_id(uuid.uuid4()),
+        bind_perception(PerceptionTurn(_turn_budget(6))),
+    ):
+        read = await vision_extract(
+            _render_png(),
+            secret_store=InMemorySecretStore(),
+            user_id=uuid.uuid4(),
+            session=object(),  # type: ignore[arg-type]
+        )
+
+    assert read == RenderRead(VISION_UNAVAILABLE, False)
+    assert "TimeoutError" in " ".join(record.getMessage() for record in caplog.records)
+
+
+async def test_an_abandoned_read_rolls_back_its_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review (SOLUSDEV-330): a deadline can land inside the gateway's credit debit. The caller
+    commits this same session afterwards, so whatever the read left half-written is rolled back."""
+
+    class _Session:
+        rollbacks = 0
+
+        async def rollback(self) -> None:
+            self.rollbacks += 1
+
+    async def hung(query: str, **kwargs: Any) -> Any:
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(gateway, "complete", hung)
+    monkeypatch.setattr(vision_extract_module, "VISION_TIMEOUT_SECONDS", 0.05)
+    session = _Session()
+    with bind_turn_id(uuid.uuid4()), bind_perception(PerceptionTurn(_turn_budget(6))):
+        read = await vision_extract(
+            _render_png(),
+            secret_store=InMemorySecretStore(),
+            user_id=uuid.uuid4(),
+            session=session,  # type: ignore[arg-type]
+        )
+
+    assert read == RenderRead(VISION_UNAVAILABLE, False) and session.rollbacks == 1
+
+
+def test_the_read_and_the_export_fit_inside_the_render_tool_budget() -> None:
+    from solus_api.agent.vision.render_view import RENDER_TIMEOUT_SECONDS
+    from solus_api.agent.vision.renderers import EXPORT_TIMEOUT_SECONDS
+
+    read = vision_extract_module.VISION_TIMEOUT_SECONDS
+    spare = RENDER_TIMEOUT_SECONDS - EXPORT_TIMEOUT_SECONDS - read
+    assert spare >= 10.0  # room to label the picture and store it for the chat

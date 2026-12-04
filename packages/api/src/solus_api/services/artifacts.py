@@ -61,6 +61,12 @@ def validate_media_type(value: str | None) -> str:
     return value
 
 
+#: SOLUSDEV-330: the pictures SOL shows in the chat. A reopened chat shows them again, so they live
+#: `CHAT_PICTURE_TTL_SECONDS` rather than the hand-off TTL; every other artifact is unchanged.
+CHAT_PICTURE_TOOLS: Final = frozenset({"render_view", "make_diagram"})
+CHAT_PICTURE_TTL_SECONDS: Final = 60 * 24 * 3600
+
+
 def validate_source_tool(value: str | None) -> str | None:
     """An upload's `source_tool`. The owned kinds (`OWNED_TOOLS`: a run's manifest, full-rate
     segment and sensor file, a presence plan's source and binary) are reserved: the upload
@@ -71,6 +77,9 @@ def validate_source_tool(value: str | None) -> str | None:
         raise _validation_error(f"source_tool must be at most {MAX_SOURCE_TOOL_LEN} characters")
     if value in OWNED_TOOLS:
         raise _validation_error("source_tool is reserved")
+    if value in CHAT_PICTURE_TOOLS:
+        # SOLUSDEV-330: the chat-picture lifetime is the server's own tools' alone.
+        raise _validation_error("source_tool names a tool reserved to Solus")
     return value
 
 
@@ -168,9 +177,15 @@ async def add_artifact_row(
     return artifact
 
 
+def _is_chat_picture(artifact: Artifact) -> bool:
+    return artifact.source_tool in CHAT_PICTURE_TOOLS and artifact.media_type.startswith("image/")
+
+
 def _is_expired(artifact: Artifact, ttl_seconds: int, *, now: datetime | None = None) -> bool:
     if artifact.retained:  # a `.solus` document is kept, not a hand-off buffer (SOLUSDEV-240)
         return False
+    if _is_chat_picture(artifact):
+        ttl_seconds = max(ttl_seconds, CHAT_PICTURE_TTL_SECONDS)
     return ensure_utc(artifact.created_at) + timedelta(seconds=ttl_seconds) <= (now or utcnow())
 
 
@@ -488,13 +503,22 @@ async def sweep_expired_artifacts(
     """ARQ cron target (§4.2): soft-deletes any live artifact past its TTL and
     removes its bytes. Registration is deferred — see the T4c completion
     report (the cron list lives in connectors/worker.py, owned by T4b)."""
-    cutoff = (now or utcnow()) - timedelta(seconds=ttl_seconds)
+    at = now or utcnow()
+    cutoff = at - timedelta(seconds=ttl_seconds)
+    picture_cutoff = at - timedelta(seconds=max(ttl_seconds, CHAT_PICTURE_TTL_SECONDS))
+    # Spelled without NOT(... IN ...): a NULL source_tool must still read as "not a picture".
+    not_a_chat_picture = or_(
+        Artifact.source_tool.is_(None),
+        Artifact.source_tool.not_in(CHAT_PICTURE_TOOLS),
+        Artifact.media_type.not_like("image/%"),
+    )
     candidates = (
         await session.scalars(
             select(Artifact).where(
                 Artifact.deleted_at.is_(None),
                 Artifact.retained.is_(False),
                 Artifact.created_at <= cutoff,
+                or_(not_a_chat_picture, Artifact.created_at <= picture_cutoff),
             )
         )
     ).all()

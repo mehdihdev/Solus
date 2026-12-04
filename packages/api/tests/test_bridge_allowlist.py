@@ -150,3 +150,19 @@ def test_the_chip_read_requires_the_complete_preview_as_compile_and_upload_do() 
         assert entry.supports_dry_run is True, name
         assert supports_dry_run(f"code.{name}"), name
         assert requires_complete_preview(f"code.{name}"), name
+
+
+def test_kicad_board_writes_carry_complete_previews_and_dry_runs() -> None:
+    from solus_api.bridge.allowlist import requires_complete_preview, supports_dry_run
+
+    for name in (
+        "sync_board_from_schematic",
+        "set_board_outline",
+        "place_footprints",
+        "add_tracks",
+        "add_zone",
+    ):
+        assert requires_complete_preview(f"kicad.{name}"), name
+        assert supports_dry_run(f"kicad.{name}"), name
+    for read in ("check_board_drc", "get_board_geometry", "render_board"):
+        assert not requires_complete_preview(f"kicad.{read}"), read

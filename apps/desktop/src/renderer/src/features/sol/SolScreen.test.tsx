@@ -405,7 +405,12 @@ describe('SolScreen — citation pills (SOLUSDEV-321 P7)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(streamSolMessage).toHaveBeenCalledTimes(1))
     const region = await screen.findByTestId('citations-region')
-    expect(within(region).getAllByRole('button')).toHaveLength(3)
+    // SOLUSDEV-330: the sources sit behind their toggle until asked for.
+    fireEvent.click(within(region).getByRole('button', { name: '4 sources' }))
+    const pills = within(region)
+      .getAllByRole('button')
+      .filter((b) => b.textContent !== '4 sources')
+    expect(pills).toHaveLength(3)
     expect(within(region).getByText('[kicad:U4]').closest('button')).toBeNull()
 
     // The Bench opens ON the cited finding: the shell carries it there (BenchScreen.test.tsx).

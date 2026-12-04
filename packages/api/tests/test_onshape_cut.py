@@ -145,7 +145,11 @@ async def test_cut_has_exact_scope_and_echoes_microversion_then_verifies_readbac
     assert fields["depth"]["expression"] == "2.5 mm"
     assert fields["oppositeDirection"]["value"] is True
     assert fields["entities"]["queries"] == [
-        {"btType": "BTMIndividualSketchRegionQuery-140", "featureId": "sketch1"}
+        {
+            "btType": "BTMIndividualSketchRegionQuery-140",
+            "featureId": "sketch1",
+            "filterInnerLoops": True,
+        }
     ]
     assert fields["booleanScope"]["queries"] == [
         {"btType": "BTMIndividualQuery-138", "deterministicIds": ["part1"]}

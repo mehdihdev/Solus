@@ -31,7 +31,8 @@ def install(
 
 
 async def account(client: AsyncClient, headers: dict[str, str]) -> dict[str, Any]:
-    return (await _connect_account(client, headers))["connection"]
+    connection: dict[str, Any] = (await _connect_account(client, headers))["connection"]
+    return connection
 
 
 def base(connection: dict[str, Any]) -> str:
@@ -49,7 +50,8 @@ async def enable(
         f"{path}/oauth/exchange", json={"state": body["state"], "code": "code"}, headers=headers
     )
     assert response.status_code == 200, response.text
-    return response.json()["data"]
+    data: dict[str, Any] = response.json()["data"]
+    return data
 
 
 async def test_account_status_and_enable_are_owner_only(
@@ -73,6 +75,27 @@ async def test_account_status_and_enable_are_owner_only(
     assert len(row.config["_hosted"][SERVER]["tools"]) == 2
     for forbidden in ("secret_ref", "access_token", "client_secret", "code_verifier"):
         assert forbidden not in (await client.get(path, headers=alice_headers)).text
+
+
+async def test_an_unsubscribed_account_is_not_ready(
+    client: AsyncClient,
+    alice_headers: dict[str, str],
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SOLUSDEV-330. Without an App Store subscription fs-mcp still lists
+    `whoami` and `logout`. Solus never exposes `logout`, so `whoami` alone used to
+    read as "ready" while SOL had nothing that could edit a document."""
+    _install_fake_server(monkeypatch, ["whoami", "logout"])
+    connection = await account(client, alice_headers)
+
+    data = await enable(client, alice_headers, connection)
+
+    assert data["state"] == "subscription_required"
+    assert data["tool_count"] == 0
+    row = await db.get(AccountConnection, uuid.UUID(connection["id"]))
+    assert row is not None
+    assert SERVER not in (row.config.get("_hosted") or {})
 
 
 async def test_account_hosted_refuses_wrong_provider_unknown_server_and_strict_body(
@@ -432,7 +455,8 @@ async def test_revoke_waits_for_inflight_refresh_then_deletes_refreshed_token(
     assert row is not None
     ref = hosted_oauth.token_secret_ref(row.secret_ref or "", SERVER)
     await app.state.secret_store.put(
-        ref, hosted_oauth.HostedToken("expired", "refresh", 0).to_json()
+        ref,
+        hosted_oauth.HostedToken("expired", "refresh", 0, resource=FS_MCP.resource).to_json(),
     )
     entered, release = asyncio.Event(), asyncio.Event()
     original = hosted_oauth.refresh_token
@@ -478,8 +502,8 @@ async def test_foreign_account_mutations_touch_no_secrets_or_vendor_and_preserve
         guard.setattr(hosted_oauth, "ensure_client", forbidden)
         guard.setattr(hosted_oauth, "exchange_code", forbidden)
         for suffix in ("oauth/start", "probe", "oauth/exchange"):
-            kwargs = {"json": {"state": state, "code": "c"}} if suffix == "oauth/exchange" else {}
-            response = await client.post(f"{path}/{suffix}", headers=bob_headers, **kwargs)
+            body = {"state": state, "code": "c"} if suffix == "oauth/exchange" else None
+            response = await client.post(f"{path}/{suffix}", headers=bob_headers, json=body)
             assert response.status_code == 404
     owner = await client.post(
         f"{path}/oauth/exchange", json={"state": state, "code": "c"}, headers=alice_headers

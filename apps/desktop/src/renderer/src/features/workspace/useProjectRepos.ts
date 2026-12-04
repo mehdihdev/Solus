@@ -1,11 +1,14 @@
 // The git repos linked to each project, for Home's project list (SOLUSDEV-317):
-// a project row names its repo under the project name. There is no team-wide
+// a project row names its repo under the project name. The same lists name each
+// source in the team activity feed (SOLUSDEV-330). There is no team-wide
 // sources route, so each project's sources are read ONCE per Home mount (no
 // polling — this desktop has 429'd itself before, SOLUSDEV-234); the current
 // project's live list overrides its entry in HomeScreen. A failed read leaves
 // that project without a line rather than guessing.
 import { useEffect, useState } from 'react'
 import { listSources, type Source } from '../../lib/api/resources'
+import type { SourceLookup } from '../team/activityItems'
+import { sourceLabel } from './sourceGroups'
 import { useWorkspaceFetchEnabled } from './workspaceOnline'
 
 export interface LinkedRepo {
@@ -44,9 +47,24 @@ export function linkedRepos(sources: readonly Source[]): LinkedRepo[] {
   })
 }
 
-export function useProjectRepos(projectIds: readonly string[]): ReposByProject {
+export type SourcesByProject = Readonly<Record<string, readonly Source[]>>
+
+/** Each project's repo lines, from its source list. */
+export function reposByProject(lists: SourcesByProject): ReposByProject {
+  return Object.fromEntries(
+    Object.entries(lists).map(([id, sources]) => [id, linkedRepos(sources)])
+  )
+}
+
+/** Source id → display name and type, for naming syncs in activity (SOLUSDEV-330). */
+export function sourceLookupOf(sources: readonly Source[]): SourceLookup {
+  return Object.fromEntries(sources.map((s) => [s.id, { name: sourceLabel(s), type: s.type }]))
+}
+
+/** Each project's sources, read once per set of projects; a failed read is left out. */
+export function useProjectSourceLists(projectIds: readonly string[]): SourcesByProject {
   const fetchEnabled = useWorkspaceFetchEnabled()
-  const [repos, setRepos] = useState<ReposByProject>({})
+  const [lists, setLists] = useState<SourcesByProject>({})
   // A stable key: re-read only when the SET of projects changes.
   const key = [...projectIds].sort().join(',')
 
@@ -56,20 +74,19 @@ export function useProjectRepos(projectIds: readonly string[]): ReposByProject {
     void Promise.all(
       key.split(',').map(async (id) => {
         try {
-          return [id, linkedRepos(await listSources(id))] as const
+          return [id, await listSources(id)] as const
         } catch {
           return null
         }
       })
     ).then((rows) => {
       if (stale) return
-      const found = rows.filter((r): r is readonly [string, LinkedRepo[]] => r !== null)
-      setRepos(Object.fromEntries(found))
+      setLists(Object.fromEntries(rows.filter((r) => r !== null)))
     })
     return () => {
       stale = true
     }
   }, [fetchEnabled, key])
 
-  return fetchEnabled ? repos : {}
+  return fetchEnabled ? lists : {}
 }

@@ -69,3 +69,21 @@ describe('activityText — connections (SOLUSDEV-242)', () => {
     ).toBe('revoked the github account')
   })
 })
+
+describe('activityText — syncs (SOLUSDEV-330)', () => {
+  it('words a sync by what it changed', () => {
+    expect(activityText(row('sync.completed', { entities_created: 3, relations_deleted: 1 }))).toBe(
+      'synced · +3 entities, −1 relation'
+    )
+    expect(activityText(row('sync.completed', { entities_created: 0 }))).toBe(
+      'synced · nothing new'
+    )
+  })
+
+  it('words a failed sync with its message, or bare when it has none', () => {
+    expect(activityText(row('sync.failed', { code: 'rate_limited', message: 'Wait a bit' }))).toBe(
+      'sync failed · Wait a bit'
+    )
+    expect(activityText(row('sync.failed', {}))).toBe('sync failed')
+  })
+})

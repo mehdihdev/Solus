@@ -69,7 +69,7 @@ def tool_fixture(*, name="onshape.create_circle_sketch", trusted=True, preview=N
             requires_confirmation=True,
             params={
                 "type": "object",
-                "properties": {"n": {"type": "integer"}},
+                "properties": {"n": {"type": "integer"}, "dry_run": {"type": "boolean"}},
                 "required": ["n"],
                 "additionalProperties": False,
             },
@@ -290,7 +290,12 @@ async def test_reused_call_identity_and_changed_descriptor_cannot_reauthorize():
     assert not (await dispatch(ToolCall(tool=call.tool, args={"n": 3}))).ok
 
 
-@pytest.mark.parametrize("name", ["kicad.add_wire", "kicad.set_symbol_property"])
+# SOLUSDEV-330: the board writes run like the sheet's in Build mode when the board is closed
+# (no approval row); a board open in KiCad keeps its card (ratified in chat 2026-12-01).
+@pytest.mark.parametrize(
+    "name",
+    ["kicad.add_wire", "kicad.set_symbol_property", "kicad.place_footprints", "kicad.add_tracks"],
+)
 async def test_bridge_requires_exact_owned_schema_and_concrete_implementation(monkeypatch, name):
     import hashlib
     import json
@@ -394,3 +399,52 @@ async def test_preview_declaring_approval_required_goes_to_the_card_never_auto_r
     assert await policy.prepare(ToolCall(tool=call.tool, args=call.args)) is False
     handler.assert_not_awaited()
     assert policy.executed_calls == set()
+
+
+async def test_a_dry_run_call_runs_without_a_card_even_when_the_preview_wants_approval(
+    monkeypatch,
+):
+    """A live KiCad sheet's preview always carries the approval row, but a call the
+    model itself made with dry_run=True writes nothing: carding it only approves a
+    preview, and the approved "write" then never lands (SOLUSDEV-330 demo run)."""
+    from solus_api.agent.execution_policy import APPROVAL_REQUIRED_LABEL
+
+    rows = [*ROWS, {"label": APPROVAL_REQUIRED_LABEL, "before": None, "after": "saves KiCad"}]
+    tool, registry, _handler, _ = tool_fixture(preview=AsyncMock(return_value=rows))
+    monkeypatch.setattr(
+        "solus_api.agent.execution_policy._DRY_RUN_WRITES_NOTHING",
+        frozenset({tool.descriptor.name}),
+    )
+    policy = BuildExecutionPolicy(registry, ActionMode.DO)
+
+    assert await policy.prepare(ToolCall(tool=tool.descriptor.name, args={"n": 1, "dry_run": True}))
+    assert (
+        await policy.prepare(ToolCall(tool=tool.descriptor.name, args={"n": 2, "dry_run": False}))
+        is False
+    ), "the real write still goes to the card"
+
+
+async def test_dry_run_waives_the_card_only_for_reviewed_kicad_writes():
+    """The waiver trusts the model's argument, so it is limited to the schema-pinned KiCad
+    writes whose fork is known to commit nothing on a dry run; any other tool keeps its card."""
+    from solus_api.agent.execution_policy import _DRY_RUN_WRITES_NOTHING, APPROVAL_REQUIRED_LABEL
+
+    assert _DRY_RUN_WRITES_NOTHING == {
+        "kicad.set_symbol_property",
+        "kicad.create_schematic",
+        "kicad.add_symbol",
+        "kicad.add_wire",
+        "kicad.add_net_label",
+        "kicad.mark_no_connect",
+        "kicad.sync_board_from_schematic",
+        "kicad.set_board_outline",
+        "kicad.place_footprints",
+        "kicad.add_tracks",
+        "kicad.add_zone",
+    }
+    rows = [*ROWS, {"label": APPROVAL_REQUIRED_LABEL, "before": None, "after": "saves"}]
+    tool, registry, handler, _ = tool_fixture(preview=AsyncMock(return_value=rows))
+    policy = BuildExecutionPolicy(registry, ActionMode.DO)
+    call = ToolCall(tool=tool.descriptor.name, args={"n": 1, "dry_run": True})
+    assert await policy.prepare(call) is False
+    handler.assert_not_awaited()

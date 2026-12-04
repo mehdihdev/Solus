@@ -163,3 +163,19 @@ def test_partial_approved_file_still_cannot_close_history_fence() -> None:
     assert fenced.count("<<<END-SOLUS-DATA n>>>") == 1
     assert "not complete file" in fenced
     assert isinstance(json.loads(fenced.splitlines()[1]), list)
+
+
+def test_the_request_outlives_a_run_of_large_tool_results() -> None:
+    """SOLUSDEV-330: a KiCad harness re-reads schematic geometry before every card. Spent
+    newest-first on full evidence, the 7,000-character budget dropped the person's own
+    pin map after three cards and SOL invented one. Every row's text fits first; tool
+    evidence gets what is left, newest first."""
+    request = ("user", "J1 pin 2 SDA, J2 pin 4 SDA; then run ERC", None)
+    rows = [request, *(tool({"geometry": "g" * 2500}) for _ in range(12))]
+    output = enrich_history(rows)
+    assert output[0] == ("user", request[1])
+    assert len(output) == len(rows)
+    assert "g" * 100 in output[-1][1], "the newest result keeps its evidence"
+    assert "g" * 100 not in output[1][1], "older evidence gives way"
+    payload = [{"role": role, "content": content} for role, content in output]
+    assert len(json.dumps(payload).replace("<", "\\u003c")) <= 7002

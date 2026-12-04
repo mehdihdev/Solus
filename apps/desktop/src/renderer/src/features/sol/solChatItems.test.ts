@@ -10,6 +10,7 @@ import {
   applyEvent,
   applyReasoningFrame,
   blankItem,
+  decidedContent,
   turnFailureText,
   turnToReasonedItem,
   withRestored,
@@ -243,6 +244,48 @@ describe('turnToReasonedItem', () => {
     expect(item).toMatchObject({ id: 't1', role: 'assistant', content: 'The IMU is at 0x4A.' })
   })
 
+  it("restores the reply's citations, their names and its picture cards (SOLUSDEV-330)", () => {
+    const id = '01a239b0-4f81-7edd-8e92-a450a419c916'
+    const token = `[entity:${id}]`
+    const item = turnToReasonedItem(
+      turn('assistant', {
+        citations: [token],
+        citation_labels: { [token]: 'camera-adapter', '[entity:other]': 'never cited' },
+        artifacts: [
+          {
+            artifact_id: 'a1',
+            uri: '/api/v1/projects/p1/artifacts/a1/content',
+            media_type: 'image/png',
+            title: 'camera-adapter (board3d)',
+            source_tool: 'render_view',
+            summary: 'A labelled board3d render by the kicad renderer.',
+            model_entity_id: id
+          },
+          { artifact_id: 7 },
+          'junk'
+        ]
+      })
+    )
+    expect(item.citations).toEqual([token])
+    expect(item.citationLabels).toEqual({ [token]: 'camera-adapter' })
+    expect(item.artifacts).toHaveLength(1)
+    expect(item.artifacts?.[0]).toMatchObject({
+      artifactId: 'a1',
+      mediaType: 'image/png',
+      modelEntityId: id,
+      filedTo: null
+    })
+  })
+
+  it('ignores stored citations and artifacts that do not validate', () => {
+    const item = turnToReasonedItem(
+      turn('assistant', { citations: [1, 2], citation_labels: 'x', artifacts: { a: 1 } })
+    )
+    expect(item.citations).toEqual([])
+    expect(item.citationLabels ?? {}).toEqual({})
+    expect(item.artifacts).toEqual([])
+  })
+
   it('reads a stored answer source that carries no fact sources as none', () => {
     const item = turnToReasonedItem(turn('assistant', { answer_source: 'graph' }))
     expect(item.answerSource).toEqual({ source: 'graph', sources: [] })
@@ -281,5 +324,37 @@ describe('turnToReasonedItem', () => {
     const item = turnToReasonedItem(turn('user', {}))
     expect(item).not.toHaveProperty('answerSource')
     expect(item).not.toHaveProperty('budgetReached')
+  })
+})
+
+describe('decidedContent — SOLUSDEV-330', () => {
+  const withCard = (tool: string): ChatItem => ({
+    ...blankItem('a', 'assistant', 'Waiting for your approval.'),
+    confirmations: [{ confirmationId: 'c1', tool, summary: 's', preview: [] }]
+  })
+
+  it('shows the stored outcome line for an approved action, not a client-only note', () => {
+    const content = decidedContent(withCard('onshape_fs.test_feature'), 'c1', 'approve')
+    expect(content).toBe(
+      'Waiting for your approval.\n\nonshape_fs.test_feature → approved by you and applied ok'
+    )
+    expect(content).not.toMatch(/Approval update/)
+  })
+
+  it('shows the stored line for a rejection', () => {
+    expect(decidedContent(withCard('machine.read_file'), 'c1', 'reject')).toBe(
+      'Waiting for your approval.\n\nmachine.read_file → rejected by you; nothing was applied'
+    )
+  })
+
+  it('leaves a command approval to its exit-status strip', () => {
+    expect(decidedContent(withCard('code.exec'), 'c1', 'approve')).toMatch(
+      /code\.exec approval recorded/
+    )
+  })
+
+  it('keeps a restored approvals item to its one line', () => {
+    const restored = { ...withCard('onshape_fs.test_feature'), id: 'approvals-1' }
+    expect(decidedContent(restored, 'c1', 'approve')).toBe('Approval recorded.')
   })
 })

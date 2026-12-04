@@ -6,6 +6,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { EditSelectionModal } from './EditSelectionModal'
 import * as resources from '../../lib/api/resources'
+import { ApiError } from '../../lib/api/envelope.types'
 import type { IntegrationSelection, SelectableItem } from '../../lib/api/resources'
 
 vi.mock('../../lib/api/resources', async (importOriginal) => {
@@ -134,6 +135,39 @@ describe('EditSelectionModal', () => {
 
     expect(await screen.findByText(/Could not save the selection/i)).toBeInTheDocument()
     expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  it('counts the selection as saved when a sync is already running', async () => {
+    // SOLUSDEV-330: the PATCH landed; the server owes a follow-up sync itself.
+    vi.mocked(resources.triggerSync).mockRejectedValue(
+      new ApiError(409, 'sync_in_progress', 'A sync is already running for this source')
+    )
+    const onSaved = vi.fn()
+    const onClose = vi.fn()
+    renderModal([], onSaved, onClose)
+    await screen.findByLabelText('Arm')
+
+    await userEvent.click(screen.getByLabelText('Arm'))
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith({ added: 1, removed: 0 }))
+    expect(onClose).toHaveBeenCalled()
+    expect(screen.queryByText(/Could not save the selection/i)).not.toBeInTheDocument()
+  })
+
+  it('says the selection saved when only starting the sync fails', async () => {
+    vi.mocked(resources.triggerSync).mockRejectedValue(new Error('500'))
+    const onSaved = vi.fn()
+    renderModal([], onSaved)
+    await screen.findByLabelText('Arm')
+
+    await userEvent.click(screen.getByLabelText('Arm'))
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect(await screen.findByText(/selection was saved, but the sync/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Could not save the selection/i)).not.toBeInTheDocument()
+    // Code review M2: the selection IS saved, so the row must refresh its count.
+    expect(onSaved).toHaveBeenCalledWith({ added: 1, removed: 0 })
   })
 })
 

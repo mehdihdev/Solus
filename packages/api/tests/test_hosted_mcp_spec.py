@@ -51,8 +51,12 @@ def test_fs_mcp_oauth_endpoints_are_pinned_to_onshapes_auth_host() -> None:
     assert FS_MCP.token_url == "https://mcp-auth.labs.onshape.app/token"  # noqa: S105
     assert FS_MCP.register_url == "https://mcp-auth.labs.onshape.app/register"
     # RFC 8707: the auth host refuses an authorize request without it. This is
-    # the `resource` fs-mcp's protected-resource metadata advertises.
-    assert FS_MCP.resource == "https://fs-mcp.labs.onshape.app"
+    # the `resource` fs-mcp's protected-resource metadata advertises
+    # (`/.well-known/oauth-protected-resource/mcp`). SOLUSDEV-330: Onshape moved
+    # it from the bare origin to the `/mcp` endpoint, and the auth host answers
+    # the old one with "This resource identifier has been retired".
+    assert FS_MCP.resource == "https://fs-mcp.labs.onshape.app/mcp"
+    assert FS_MCP.resource == FS_MCP.url
 
 
 def test_fs_mcp_never_requests_delete_or_pii() -> None:
@@ -61,6 +65,23 @@ def test_fs_mcp_never_requests_delete_or_pii() -> None:
     advertises all four scopes, and the MCP SDK would have asked for all four —
     the whole reason the endpoints are pinned instead of discovered."""
     assert FS_MCP.scopes == ("OAuth2Read", "OAuth2Write")
+
+
+def test_only_fs_mcp_tolerates_extra_scopes_and_only_the_approved_two() -> None:
+    """ADR-035 §4 amendment (SOLUSDEV-330): per spec, opt-in, and exactly the two
+    scopes observed live — never "anything wider"."""
+    for spec in HOSTED_SERVERS.values():
+        expected = {"OAuth2Delete", "OAuth2ReadPII"} if spec is FS_MCP else set()
+        assert spec.tolerated_extra_scopes == expected
+    default = RemoteMCPSpec(name="x", url="https://x", source_type=FS_MCP.source_type)
+    assert default.tolerated_extra_scopes == frozenset()
+
+
+def test_whoami_is_not_exposed_under_a_readpii_grant() -> None:
+    """Security review M2: with ReadPII granted, whoami returns the account's name and
+    email; an injected instruction could route that into a model turn. The probe
+    does not need it registered."""
+    assert not FS_MCP.exposes("whoami")
 
 
 def test_session_ending_and_billing_tools_are_not_exposed_at_all() -> None:

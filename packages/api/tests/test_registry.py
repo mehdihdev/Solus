@@ -134,6 +134,7 @@ def test_providers_of_asks_capabilities_not_names() -> None:
     assert dict(getattr(registry.create("kicad"), "render_tools", {})) == {
         "sheet": "kicad.export_schematic_pdf",
         "board": "kicad.export_board_pdf",
+        "board3d": "kicad.render_board",
     }
     assert callable(getattr(registry.create("onshape"), "render_view", None))
     catalog = {c["type"]: c for c in registry.catalog()}

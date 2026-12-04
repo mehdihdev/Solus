@@ -9,8 +9,10 @@ accepted here.
 """
 
 import asyncio
+import functools
 import json
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -20,19 +22,57 @@ from typing import Any, Final, Literal, cast
 import httpx
 
 from solus_api.connectors.contracts import ConnectorError
-from solus_api.connectors.integration_cache import IntegrationCache
+from solus_api.connectors.integration_cache import DEFAULT_MAX_PAYLOAD_BYTES, IntegrationCache
 from solus_api.connectors.onshape import ONSHAPE_ID_RE
 
-_MAX_SPEC_BYTES = 8 * 1024 * 1024
+#: SOLUSDEV-330: a real imported-STEP Part Studio returned a 9.57 MB spec table, so
+#: specs share the donor ceiling. Above the cache's 8 MiB storage ceiling they are
+#: returned uncached, exactly as large donors are.
+_MAX_SPEC_BYTES = 32 * 1024 * 1024
 _MAX_DONOR_BYTES = 32 * 1024 * 1024
 
 
-def _snapshot(value: Any, *, max_bytes: int = _MAX_SPEC_BYTES) -> Any:
+#: Immutable spec tables too big for the shared cache's per-entry ceiling, kept
+#: in-process as encoded JSON so decide's locked preview reuses park time's
+#: download (SOLUSDEV-330). Keyed by the same account-isolated cache key; bounded.
+_OVERSIZED_MAX_ENTRIES: Final = 2
+_OVERSIZED_MAX_BYTES: Final = 40 * 1024 * 1024
+_OVERSIZED: "OrderedDict[str, str]" = OrderedDict()
+#: One shielded download per immutable spec key, shared by concurrent callers.
+_INFLIGHT: "dict[str, asyncio.Future[Any]]" = {}
+
+
+def _forget_inflight(key: str, _done: "asyncio.Future[Any]") -> None:
+    _INFLIGHT.pop(key, None)
+
+
+def _remember_oversized(key: str, value: Any) -> None:
+    encoded = json.dumps(value, allow_nan=False, separators=(",", ":"))
+    if len(encoded) <= DEFAULT_MAX_PAYLOAD_BYTES or len(encoded) > _OVERSIZED_MAX_BYTES:
+        return  # the shared cache holds it, or it is too big to hold at all
+    _OVERSIZED[key] = encoded
+    _OVERSIZED.move_to_end(key)
+    while len(_OVERSIZED) > _OVERSIZED_MAX_ENTRIES or (
+        sum(len(v) for v in _OVERSIZED.values()) > _OVERSIZED_MAX_BYTES
+    ):
+        _OVERSIZED.popitem(last=False)
+
+
+class PayloadTooLargeError(ValueError):
+    """Above the acquisition ceiling: a size problem, never malformed CAD data."""
+
+    def __init__(self, size: int) -> None:
+        super().__init__("immutable payload exceeds the bounded acquisition size")
+        self.size = size
+
+
+def _snapshot(value: Any, *, max_bytes: int | None = None) -> Any:
     if not isinstance(value, (dict, list)):
         raise ValueError("immutable specification must be a JSON object or array")
     encoded = json.dumps(value, allow_nan=False, separators=(",", ":"))
-    if len(encoded.encode("utf-8")) > max_bytes:
-        raise ValueError("immutable payload exceeds the bounded acquisition size")
+    size = len(encoded.encode("utf-8"))
+    if size > (_MAX_SPEC_BYTES if max_bytes is None else max_bytes):
+        raise PayloadTooLargeError(size)
     return json.loads(encoded)
 
 
@@ -60,6 +100,7 @@ class OnshapeReadCache:
         kind: Literal["donor_geometry", "feature_spec"],
         fetch: Callable[[], Awaitable[Any]],
         collection: Literal["partstudios", "assemblies"] | None = None,
+        part_id: str | None = None,
     ) -> Any:
         if revision_kind not in ("m", "v") or kind not in ("donor_geometry", "feature_spec"):
             raise ValueError("only immutable donor revisions and specifications may be reused")
@@ -81,6 +122,8 @@ class OnshapeReadCache:
             kind,
             "default-configuration",
             *([collection] if collection else []),
+            # A one-part read is its own entry (SOLUSDEV-330); the whole studio is not.
+            *([f"part:{part_id}"] if part_id else []),
         )
 
         # Acquisition is bounded independently of cache admission. Large donor
@@ -91,10 +134,31 @@ class OnshapeReadCache:
         async def acquire() -> Any:
             return _snapshot(await fetch(), max_bytes=max_bytes)
 
-        result = await self._cache.fetch(
-            key, ttl_seconds=self._cache.payload_ttl_seconds, fetch=acquire
-        )
-        return _snapshot(result.value, max_bytes=max_bytes)
+        async def load() -> Any:
+            result = await self._cache.fetch(
+                key, ttl_seconds=self._cache.payload_ttl_seconds, fetch=acquire
+            )
+            value = _snapshot(result.value, max_bytes=max_bytes)
+            if kind == "feature_spec":
+                _remember_oversized(key, value)
+            return value
+
+        if kind != "feature_spec":
+            return await load()
+        if key in _OVERSIZED:
+            _OVERSIZED.move_to_end(key)
+            return json.loads(_OVERSIZED[key])
+        # Shielded (SOLUSDEV-330): a spec table at an immutable revision is worth
+        # finishing even when the caller's bounded preview gives up on it, so the
+        # retry is served from the memo instead of downloading it cold again. The
+        # task holds no DB session or lock; concurrent callers share one download.
+        task = _INFLIGHT.get(key)
+        if task is None:
+            task = asyncio.ensure_future(load())
+            _INFLIGHT[key] = task
+            task.add_done_callback(functools.partial(_forget_inflight, key))
+        value = await asyncio.shield(task)
+        return json.loads(json.dumps(value)) if key in _OVERSIZED else value
 
 
 def validated_feature_specs(body: Any) -> dict[str, Any]:
@@ -119,6 +183,12 @@ def validated_feature_specs(body: Any) -> dict[str, Any]:
         _validate_parameter_collection(spec)
     try:
         return cast(dict[str, Any], _snapshot(body))
+    except PayloadTooLargeError as exc:
+        raise ConnectorError(
+            "api_error",
+            f"Onshape's feature specification table is too large to read "
+            f"({exc.size / 1_000_000:.1f} MB).",
+        ) from None
     except (ValueError, TypeError, OverflowError):
         raise ConnectorError(
             "api_error", "Onshape returned invalid feature specification values"

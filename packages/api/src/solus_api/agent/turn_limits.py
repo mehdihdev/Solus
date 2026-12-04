@@ -48,10 +48,14 @@ GUIDE_TOOL_CALLS: Final = 8
 #: `hardware_bus_writes` on AND the bench's deps bound): 25,840. That measure, like main's own
 #: before it, bound no routine host, so `hardware.run_routine` (registered only where a watcher
 #: runs) was never counted: with `routine_host=RoutineHost(...)` bound too it is 26,267, so
-#: 27,000 (found by the review of the merge's seams).
+#: 27,000 (found by the review of the merge's seams). On the Onshape side, SOLUSDEV-330 added
+#: `onshape.extrude_new` and `onshape.find_planar_faces` (22,272 measured, 23,000) and general
+#: authoring (add_feature references, create_sketch, move_instance, four mate types: 25,778,
+#: 27,000), measured without the bench. The merge of main (the bench) into the Onshape branch
+#: (2026-12-03) puts both tool sets in one registry: 31,186 measured, so 27,000 -> 32,000.
 #: `tests/test_sol_turn_limits.py` re-measures it and fails when the default no longer covers
 #: the measurement or sits more than 2,000 tokens above it.
-FIXED_PROMPT_TOKENS: Final = 27_000
+FIXED_PROMPT_TOKENS: Final = 32_000
 
 
 @dataclass(frozen=True, slots=True)

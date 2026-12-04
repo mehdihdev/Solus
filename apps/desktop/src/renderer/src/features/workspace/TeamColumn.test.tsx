@@ -106,6 +106,29 @@ describe('TeamColumn', () => {
     expect(team.actions.loadMoreActivity).toHaveBeenCalled()
   })
 
+  it('groups a source’s repeated no-change syncs instead of listing "Someone sync: completed"', () => {
+    const sync = (n: number): ActivityApi => ({
+      ...row(n),
+      type: 'sync.completed',
+      actor_id: null,
+      domain: 'electrical',
+      payload: { source_id: 'kicad-1' }
+    })
+    render(
+      <TeamColumn
+        team={ARM}
+        homeTeam={homeTeam({ activity: [sync(10), sync(11), sync(12), sync(13)] })}
+        sources={{ 'kicad-1': { name: 'lerobot-stuff', type: 'kicad' } }}
+        onManageMembers={vi.fn()}
+      />
+    )
+    const feed = screen.getByRole('region', { name: 'Team activity' })
+    expect(within(feed).getByText('lerobot-stuff')).toBeInTheDocument()
+    expect(within(feed).getAllByTestId('feed-item')).toHaveLength(1)
+    expect(within(feed).getByText('synced 4 times · nothing new')).toBeInTheDocument()
+    expect(within(feed).queryByText('Someone')).toBeNull()
+  })
+
   it('says so when there is no activity, and offers no paging', () => {
     render(
       <TeamColumn

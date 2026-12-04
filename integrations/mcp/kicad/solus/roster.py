@@ -32,7 +32,10 @@ EXPOSED_UPSTREAM_TOOLS: frozenset[str] = frozenset(
 # Solus-authored tools this overlay adds. `export_spice_netlist` (SOLUSDEV-321 P4-T3,
 # solus/spice_export.py) and `export_schematic_pdf` / `export_board_pdf` (SOLUSDEV-321 P5,
 # solus/pdf_export.py) widen an existing allowlist: drafted in-branch and flagged for the
-# humans to ratify (integrations/mcp/CLAUDE.md rule 2).
+# humans to ratify (integrations/mcp/CLAUDE.md rule 2). The PCB layout tools (SOLUSDEV-330: the
+# five board writes in WRITE_ROSTER plus `check_board_drc` and `render_board`) were approved in
+# chat 2026-11-30; `get_board_geometry` was approved in chat 2026-12-01 and
+# `export_board_glb` in chat 2026-12-02 (SOLUSDEV-330).
 SOLUS_AUTHORED_TOOLS: frozenset[str] = frozenset(
     {
         "export_netlist",
@@ -42,6 +45,10 @@ SOLUS_AUTHORED_TOOLS: frozenset[str] = frozenset(
         "export_spice_netlist",
         "export_schematic_pdf",
         "export_board_pdf",
+        "check_board_drc",
+        "render_board",
+        "export_board_glb",
+        "get_board_geometry",
     }
 )
 
@@ -59,6 +66,11 @@ WRITE_ROSTER: frozenset[str] = frozenset(
         "add_wire",
         "add_net_label",
         "mark_no_connect",
+        "sync_board_from_schematic",
+        "set_board_outline",
+        "place_footprints",
+        "add_tracks",
+        "add_zone",
     }
 )
 

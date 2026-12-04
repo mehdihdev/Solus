@@ -59,6 +59,8 @@ class CircleConnectorArgs(_Args):
     occurrence_path: Annotated[list[TopologyIdentity], Field(min_length=1, max_length=8)] | None = (
         None
     )
+    #: Reverse Z; only after a fastened mate reports both connectors facing the same way.
+    flip_primary: bool = False
 
     @model_validator(mode="after")
     def one_occurrence(self) -> "CircleConnectorArgs":
@@ -87,7 +89,9 @@ class RevoluteMateArgs(FastenedMateArgs):
     ) = None
 
 
-MateType = Literal["FASTENED", "REVOLUTE"]
+MateType = Literal["FASTENED", "REVOLUTE", "SLIDER", "CYLINDRICAL", "PLANAR", "BALL"]
+#: Types whose payload carries mateOffsetDistanceZ (and so need it in the live spec).
+_OFFSET_TYPES = ("REVOLUTE", "CYLINDRICAL", "PLANAR")
 
 
 _FLAGS = {
@@ -158,7 +162,7 @@ def _spec(body: Any, kind: str, mate_type: MateType = "FASTENED") -> dict[str, d
     for key in _FLAGS[kind]:
         if parameters.get(key, {}).get("btType") != "BTParameterSpecBoolean-170":
             raise _invalid()
-    if mate_type == "REVOLUTE":
+    if mate_type in _OFFSET_TYPES:
         offset = parameters.get("mateOffsetDistanceZ", {})
         if (
             offset.get("btType") != "BTParameterSpecQuantity-173"
@@ -261,6 +265,7 @@ async def _part(
         document_id=instance["documentId"],
         element_id=instance["elementId"],
         microversion_id=instance["documentMicroversion"],
+        part_id=part_id,
     )
     if (
         not isinstance(body, dict)
@@ -330,6 +335,7 @@ async def _circle(
             document_id=instance.document,
             element_id=instance.element,
             microversion_id=instance.revision,
+            part_id=instance.body,
         )
     )
     if _microversion(body) != instance.revision:
@@ -351,6 +357,7 @@ def _selected_connectors(
     features: list[dict[str, Any]],
     tree: dict[str, Any],
     root: dict[str, Any],
+    mate_type: MateType = "FASTENED",
 ) -> dict[str, Any]:
     selected = {}
     for label, identity in (
@@ -365,6 +372,10 @@ def _selected_connectors(
         ):
             raise _invalid()
         selected[label] = matches[0]
+    if mate_type not in ("FASTENED", "REVOLUTE"):
+        from solus_api.connectors.onshape_mate_types import measure_mate_type
+
+        return {**selected, **measure_mate_type(root, mate_type, args)}
     if isinstance(args, RevoluteMateArgs):
         from solus_api.connectors.onshape_mate_offsets import measure_revolute_offset
 
@@ -405,7 +416,7 @@ class _Mate:
         model: type[FaceConnectorArgs | CircleConnectorArgs | FastenedMateArgs] = (
             FaceConnectorArgs if kind == "mateConnector" else FastenedMateArgs
         )
-        if mate_type == "REVOLUTE":
+        if mate_type in _OFFSET_TYPES:
             model = RevoluteMateArgs
         if circle:
             model = CircleConnectorArgs
@@ -448,7 +459,7 @@ class _Mate:
         elif isinstance(args, FaceConnectorArgs):
             selected = await _face(connector, client, args, root, raw.get("_documents"))
         else:
-            selected = _selected_connectors(args, features, tree, root)
+            selected = _selected_connectors(args, features, tree, root, mate_type)
         spec = _spec(
             await connector.immutable_feature_specs(
                 client,
@@ -514,7 +525,9 @@ class _Mate:
             },
         )
         flags = dict(_FLAGS[self.kind])
-        if self.mate_type == "REVOLUTE":
+        if isinstance(self.args, CircleConnectorArgs):
+            flags["flipPrimary"] = self.args.flip_primary
+        if "offset" in self.selected:
             offset = self.selected["offset"]["applied_offset_m"]
             flags["mateOffsetEnabled"] = offset != 0
             flags["primaryAxisAlignment"] = self.selected["offset"]["primary_axis_alignment"]
@@ -581,6 +594,7 @@ class _Mate:
                 [
                     ("Circle edge", self.args.edge_id),
                     ("Origin", "CENTER of an observed complete circle; no offsets or realignment"),
+                    ("Primary axis", "flipped" if self.args.flip_primary else "as observed"),
                     ("Expected world center (m)", str(self.selected["frame"]["origin"])),
                     ("Expected world primary axis", str(self.selected["frame"]["axis"])),
                 ]
@@ -593,19 +607,19 @@ class _Mate:
                     (
                         "Constraint",
                         f"{self.mate_type}; no "
-                        + ("" if self.mate_type == "REVOLUTE" else "offset, ")
+                        + ("" if "offset" in self.selected else "offset, ")
                         + "limits or functional connection; "
                         "preserve observed occurrence poses",
                     ),
                 ]
             )
-        if self.mate_type == "REVOLUTE":
+        if self.mate_type != "FASTENED":
+            from solus_api.connectors.onshape_mate_types import MOTION
+
             values.append(
-                (
-                    "Motion",
-                    "One rotational degree of freedom; preserve every observed occurrence pose",
-                )
+                ("Motion", MOTION[self.mate_type] + "; preserve every observed occurrence pose")
             )
+        if "offset" in self.selected:
             values.append(
                 ("Measured axial offset (m)", str(self.selected["offset"]["applied_offset_m"]))
             )
@@ -649,17 +663,19 @@ class _Mate:
             from solus_api.connectors.onshape_mate_offsets import verify_revolute_poses
 
             verify_revolute_poses(self.root, root)
-            if not isinstance(self.args, RevoluteMateArgs):
+            if "offset" in self.selected:
+                return {
+                    "pose_preserved": True,
+                    "axial_offset_m": self.selected["offset"]["applied_offset_m"],
+                }
+            if "alignment" in self.selected:
                 return {
                     "pose_preserved": True,
                     "secondary_axis_alignment": self.selected["alignment"][
                         "secondary_axis_alignment"
                     ],
                 }
-            return {
-                "pose_preserved": True,
-                "axial_offset_m": self.selected["offset"]["applied_offset_m"],
-            }
+            return {"pose_preserved": True}
         observed = _circle_instance(self.args, body, list(self.selected["tracked"]))
         if observed.ancestors != tuple(
             self._post_reference(ref, root) for ref in self.selected["ancestors"]
@@ -803,7 +819,9 @@ MATE_OPERATIONS = (
         name="onshape.create_fastened_mate",
         description=(
             "Fasten two distinct, observed assembly-local mate connectors without "
-            "offsets or limits. Requires preview and approval."
+            "offsets or limits. They must already sit face to face (coincident, Z opposed); "
+            "if not, onshape.move_instance mode=snap places one first. Requires preview "
+            "and approval."
         ),
         params=FastenedMateArgs.model_json_schema(),
         returns={"type": "object"},
@@ -834,7 +852,9 @@ MATE_OPERATIONS = (
             "Create a CENTER mate connector on a verified complete circular edge of one "
             "part occurrence. Supply exactly one root instance_id or complete occurrence_path "
             "(up to eight segments); all ancestor and donor documents must be tracked. "
-            "No offsets or realignment. Verifies actual world "
+            "No offsets or realignment. Leave flip_primary off: the edge normal does not "
+            "predict the connector's Z. Set it only when create_fastened_mate reports the two "
+            "connectors point the same way. Verifies actual world "
             "center/axis and unchanged occurrence poses. Requires a bound complete preview."
         ),
         params=CircleConnectorArgs.model_json_schema(),

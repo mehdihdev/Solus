@@ -20,6 +20,7 @@ planner keeps those questions off the renderer), and the graph's numbers win ove
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -43,6 +44,9 @@ VISION_UNAVAILABLE: Final = "(render read unavailable)"
 #: An output ceiling, not a cost knob: a reasoning-capable vision model spends tokens before it
 #: writes (SOLUSDEV-252 found a 900-token ceiling truncating reads).
 EXTRACT_MAX_TOKENS: Final = 1500
+#: The read gives up well inside `render_view`'s budget, after the companion export's: a hung
+#: provider (seen live, SOLUSDEV-330) must cost the read, never the picture.
+VISION_TIMEOUT_SECONDS: Final = 45.0
 MAX_READ_CHARS: Final = 2400
 _CONTROL: Final = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -89,25 +93,36 @@ async def vision_extract(
         logger.info("render read skipped: turn %s has only its closing call left", turn_id)
         return RenderRead(f"{VISION_UNAVAILABLE}: this turn's model-call budget is spent", False)
     try:
-        completion = await gateway.complete(
-            _PROMPT,
-            secret_store=secret_store,
-            complexity=Complexity.STANDARD,
-            type=RouteType.VISUAL_LOG,
-            images=[ImageBlock(media_type="image/png", data=png)],
-            adapters=adapters,
-            user_id=user_id,
-            session=session,
-            redis=redis,
-            enqueue=enqueue,
-            max_tokens=EXTRACT_MAX_TOKENS,
-            purpose="vision",
-            turn_id=turn_id,
-            project_id=current_project_id(),
-        )
+        async with asyncio.timeout(VISION_TIMEOUT_SECONDS):
+            completion = await gateway.complete(
+                _PROMPT,
+                secret_store=secret_store,
+                complexity=Complexity.STANDARD,
+                type=RouteType.VISUAL_LOG,
+                images=[ImageBlock(media_type="image/png", data=png)],
+                adapters=adapters,
+                user_id=user_id,
+                session=session,
+                redis=redis,
+                enqueue=enqueue,
+                max_tokens=EXTRACT_MAX_TOKENS,
+                purpose="vision",
+                turn_id=turn_id,
+                project_id=current_project_id(),
+            )
     except Exception as exc:  # noqa: BLE001 — vision is best-effort, never load-bearing
         # Class name only: a provider's message can quote the request body, the pixels.
         logger.warning("render read failed for user %s (%s)", user_id, type(exc).__name__)
+        await _discard(session)
         return RenderRead(VISION_UNAVAILABLE, False)
     text = _CONTROL.sub(" ", completion.text).strip()[:MAX_READ_CHARS]
     return RenderRead(text, True) if text else RenderRead(VISION_UNAVAILABLE, False)
+
+
+async def _discard(session: AsyncSession) -> None:
+    """A read abandoned mid-call (the deadline can land inside the gateway's credit debit) leaves
+    nothing half-written for the caller's later commit on this session."""
+    try:
+        await session.rollback()
+    except Exception as exc:  # noqa: BLE001 — the read already failed; never raise past it
+        logger.warning("render read rollback failed (%s)", type(exc).__name__)

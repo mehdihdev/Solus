@@ -282,6 +282,16 @@ def call_display_paths(tool_name: object, args: object) -> frozenset[str]:
         "kicad.set_symbol_property",
     }:
         key = "schematic_path"
+    elif tool_name in {
+        "kicad.sync_board_from_schematic",
+        "kicad.set_board_outline",
+        "kicad.place_footprints",
+        "kicad.add_tracks",
+        "kicad.add_zone",
+        "kicad.check_board_drc",
+        "kicad.get_board_geometry",
+    }:
+        key = "board_path"
     else:
         return frozenset()
     path = safe_relative_display_path(args.get(key))

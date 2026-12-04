@@ -12,10 +12,9 @@ event.
 
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Final
 
-from fastapi import APIRouter, BackgroundTasks, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Query, Request
 from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,12 +48,16 @@ from solus_api.deps import (
 from solus_api.hardware.device_memory import dismiss
 from solus_api.hardware.guided import LIMP_LINE
 from solus_api.hardware.host_topology import LocalHostProvider
-from solus_api.models import ConfirmationStatus, Role, Source, ToolConfirmation, TurnRole
+from solus_api.models import ConfirmationStatus, Role, ToolConfirmation, TurnRole
 from solus_api.orchestration.config import load_orchestration_config
 from solus_api.orchestration.gates import FrequencyCapExceededError, check_frequency_cap
 from solus_api.schemas import ConfirmationDecision
 from solus_api.services.events import emit_event
-from solus_api.services.onshape_write_sync import schedule_onshape_write_sync
+from solus_api.services.onshape_write_sync import (
+    Enqueue,
+    QuietSyncScheduler,
+    schedule_onshape_write_sync,
+)
 from solus_api.services.outcomes import (
     outcome_decision,
     record_outcome,
@@ -70,28 +73,21 @@ _ORCHESTRATION_LIMITS = load_orchestration_config().limits
 #: Call arguments a decision turn may keep: validated, call-bound display paths.
 _DISPLAY_ARGS = frozenset({"path", "schematic_path"})
 
-SyncEnqueue = Callable[[AsyncSession, Source], Awaitable[uuid.UUID]]
+SyncEnqueue = Enqueue
 
 
 def sync_enqueuer(
     request: Request, background_tasks: BackgroundTasks, settings: SettingsDep, ctx: ProjectCtx
-) -> SyncEnqueue:
-    """The post-write graph sync enqueue, shared by the decide route and Build."""
-    from solus_api.routers.sources import enqueue_sync
+) -> QuietSyncScheduler:
+    """The post-write graph sync, shared by the decide route and Build (SOLUSDEV-330).
 
-    async def enqueue_after_write(sync_session: AsyncSession, source: Source) -> uuid.UUID:
-        return await enqueue_sync(
-            sync_session,
-            ctx,
-            source,
-            request,
-            background_tasks,
-            settings.model_copy(update={"sync_inline": False}),
-            Response(),
-            after_write=True,
-        )
-
-    return enqueue_after_write
+    It joins the source's quiet-period job instead of queuing a manual sync, so a burst of
+    approvals is one sync. `background_tasks` and `ctx` are kept for the callers'
+    signature; the quiet job runs on the worker, or in-process without Redis. Like main's
+    `after_write=True` reconcile, it never goes through `enqueue_sync`, so the P8-29 spender
+    check (an approved write already ran on the owner's connection) is not applied to it."""
+    del background_tasks, ctx
+    return QuietSyncScheduler(request.app, settings)
 
 
 ROUTINE_STOP_SUMMARY: Final = (
@@ -137,8 +133,8 @@ def _decision_summary(
         sync_note = ""
         if isinstance(sync, dict):
             sync_note = (
-                "; graph sync queued"
-                if sync.get("status") == "queued"
+                f"; graph sync scheduled in about {sync.get('after_seconds')} s"
+                if sync.get("status") == "scheduled"
                 else "; graph sync unavailable — retry source sync, not the CAD change"
             )
         return "approved by you and applied ok" + sync_note

@@ -102,6 +102,16 @@ describe('toPendingConfirmation', () => {
 // (docs/contracts/agent-tool.md §4). The payload crosses a process boundary,
 // so anything that cannot prove the ArtifactRef shape is dropped.
 describe('toSolArtifact', () => {
+  it('keeps a model entity id only when it is a UUID (SOLUSDEV-330)', () => {
+    const id = '01a239b0-4f81-7edd-8e92-a450a419c916'
+    const ok = toSolArtifact({ type: 'artifact', data: { ...DATA, model_entity_id: id } })
+    expect(ok?.modelEntityId).toBe(id)
+    for (const bad of ['../x', 7, null]) {
+      const odd = toSolArtifact({ type: 'artifact', data: { ...DATA, model_entity_id: bad } })
+      expect(odd && 'modelEntityId' in odd).toBe(false)
+    }
+  })
+
   const DATA = {
     artifact_id: 'a1',
     uri: '/api/v1/projects/p1/artifacts/a1/content',

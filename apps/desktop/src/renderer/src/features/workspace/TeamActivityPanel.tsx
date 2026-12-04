@@ -1,14 +1,12 @@
 // The team's humanised activity feed on Home (SOLUSDEV-244 / HOME H5) —
-// extracted from the retired Team screen, unchanged in behaviour: a six-row
-// preview with actor attribution, and the view-all dialog carrying the server
+// extracted from the retired Team screen: a six-item preview with actor attribution
+// (SOLUSDEV-330: repeated syncs grouped per source), and the view-all dialog carrying the server
 // total and cursor paging (docs/wireflows/activity-feed.md).
 import { useState } from 'react'
-import { Avatar } from '../../components/ui/Avatar'
 import { Card } from '../../components/ui/Card'
 import { Mono } from '../../components/ui/Mono'
-import { relativeTime } from '../../lib/relativeTime'
 import type { ActivityApi, TeamMemberApi } from '../../lib/api/resources'
-import { activityText, actorName } from '../team/activityText'
+import { TeamFeedRows } from '../team/ActivityFeedRows'
 import { ActivityModal, ViewAllActivityButton } from '../team/ActivityModal'
 import { ACTIVITY_PREVIEW_COUNT } from '../team/activityFeed.constants'
 
@@ -20,37 +18,6 @@ export interface TeamActivityPanelProps {
   onLoadMore: () => Promise<void>
 }
 
-/** One team feed row with its actor; shared by Home's team column (SOLUSDEV-328). */
-export function ActivityRow({
-  row,
-  members
-}: {
-  row: ActivityApi
-  members: readonly TeamMemberApi[]
-}): React.JSX.Element {
-  const actor = actorName(row.actor_id, members)
-  return (
-    <div
-      style={{
-        display: 'flex',
-        gap: 12,
-        padding: '12px 16px',
-        borderBottom: '1px solid var(--bd)'
-      }}
-    >
-      <Avatar name={actor} size={26} />
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>
-          <strong style={{ fontWeight: 600 }}>{actor}</strong> {activityText(row)}
-        </div>
-        <div style={{ fontSize: 10, color: 'var(--mut)', marginTop: 4 }}>
-          {relativeTime(row.created_at)}
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export function TeamActivityPanel({
   activity,
   members,
@@ -59,7 +26,6 @@ export function TeamActivityPanel({
   onLoadMore
 }: TeamActivityPanelProps): React.JSX.Element {
   const [showAll, setShowAll] = useState(false)
-  const preview = activity.slice(0, ACTIVITY_PREVIEW_COUNT)
   return (
     <Card pad={0}>
       <div
@@ -79,9 +45,7 @@ export function TeamActivityPanel({
           No activity yet. Syncs, invites, and project changes will show up here.
         </div>
       )}
-      {preview.map((row) => (
-        <ActivityRow key={row.id} row={row} members={members} />
-      ))}
+      <TeamFeedRows rows={activity} members={members} limit={ACTIVITY_PREVIEW_COUNT} padX={16} />
       {total > ACTIVITY_PREVIEW_COUNT && (
         <ViewAllActivityButton total={total} onClick={() => setShowAll(true)} />
       )}

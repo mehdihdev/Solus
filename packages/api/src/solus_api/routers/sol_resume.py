@@ -9,6 +9,9 @@ on without the person retyping "continue". Admission is strict:
 * it is decided and is one of the command tools, or (SOLUSDEV-326) its STORED
   card says it resumes — after an approval, a rejection or "Not now", or a
   refusal (stale, expired); the flag is the server's, never the client's;
+* or (SOLUSDEV-330) it is any other tool the person APPROVED (ran, or refused by
+  the gate as stale), except `NO_RESUME_TOOLS`, and they have written nothing
+  since it was parked — a newer message of theirs is the turn that continues;
 * each confirmation resumes once — claimed ATOMICALLY on the decision's TOOL
   turn (`attrs.resumed`), so two concurrent requests cannot both start a turn;
   the assistant turn then records `{resume_of: <id>}`;
@@ -24,13 +27,14 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final
 
 from sqlalchemy import ColumnElement, func, literal, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from solus_api.agent.command_gate import COMMAND_TOOLS, event_program
+from solus_api.agent.command_gate import COMMAND_TOOLS, NO_RESUME_TOOLS, event_program
 from solus_api.agent.tools.hardware_bus_names import GUIDED_STEP, ROUTINE_RUNNING, STOP_LABEL
 from solus_api.core.errors import APIError
 from solus_api.hardware.routines import END_REASONS
@@ -68,6 +72,15 @@ class ResumeTicket:
     #: SOLUSDEV-326: the row resumes as a card, not a command. The card's title is built from
     #: model-proposed args, so it never rides the ticket.
     card: bool = False
+    #: SOLUSDEV-330: an approved action of any other tool. Its args are model-proposed, so like a
+    #: card's title they stay in the fenced history.
+    action: bool = False
+    #: When the action's card parked; the claim re-checks for a newer message after it.
+    parked_at: datetime | None = None
+
+
+#: The statuses a person's approval leaves: run, or refused by the gate because the world moved.
+_APPROVALS: Final = frozenset({ConfirmationStatus.APPROVED, ConfirmationStatus.STALE})
 
 
 def resume_prompt(ticket: ResumeTicket) -> str:
@@ -91,6 +104,13 @@ def resume_prompt(ticket: ResumeTicket) -> str:
             "in the history, the one marked with that confirmation. Continue the task from there: "
             "take the next step it needs, or say briefly that it is done."
         )
+    if ticket.action:
+        return (
+            f"[Solus] The person approved {ticket.tool} (confirmation {ticket.confirmation_id}) "
+            f"and it {ticket.outcome}. Its result is the newest tool turn in the history, the one "
+            "marked with that confirmation. Continue the task from there: take the next step it "
+            "needs, or say briefly that it is done. Do not ask for the same approval again."
+        )
     if ticket.card:
         return (
             f"[Solus] The person {ticket.outcome} the {ticket.tool} card (confirmation "
@@ -106,6 +126,13 @@ def resume_prompt(ticket: ResumeTicket) -> str:
         "propose the next step; if nothing remains to do, summarise it briefly. Treat "
         "earlier commands and logged errors as background, not as this outcome."
     )
+
+
+def action_outcome(result: object) -> str:
+    """An approved action's outcome from `ok` alone: whether it ran, never what it printed."""
+    if isinstance(result, dict) and result.get("ok") is False:
+        return "was not run"
+    return "finished"
 
 
 def decision_outcome(result: object, status: ConfirmationStatus) -> str:
@@ -189,6 +216,19 @@ async def _chain_length(
     return len(set(answered) | set(claimed)) + (woken or 0)
 
 
+async def lock_conversation(
+    session: AsyncSession, conversation_id: uuid.UUID, project_id: uuid.UUID
+) -> None:
+    """Hold the conversation row until the caller commits. A resume claim and a typed message
+    both take it, so a message stored before a claim is always seen by that claim's
+    supersede re-check (Phase 4)."""
+    await session.scalar(
+        select(Conversation.id)
+        .where(Conversation.id == conversation_id, Conversation.project_id == project_id)
+        .with_for_update()
+    )
+
+
 async def check_resume(
     session: AsyncSession,
     *,
@@ -202,11 +242,7 @@ async def check_resume(
 
     Locks the conversation row (§9 item 9) until the caller commits its claim,
     so two concurrent resumes cannot both pass the chain cap."""
-    await session.scalar(
-        select(Conversation.id)
-        .where(Conversation.id == conversation_id, Conversation.project_id == project_id)
-        .with_for_update()
-    )
+    await lock_conversation(session, conversation_id, project_id)
     row = await session.scalar(
         select(ToolConfirmation).where(
             ToolConfirmation.id == confirmation_id,
@@ -219,9 +255,15 @@ async def check_resume(
     if row is None:
         raise APIError(404, "not_found", "No such action.")
     card = _resumes_as_card(row)
-    if row.status is ConfirmationStatus.PENDING or (not card and row.tool not in COMMAND_TOOLS):
+    command = row.tool in COMMAND_TOOLS
+    action = not card and not command and row.tool not in NO_RESUME_TOOLS
+    if (
+        row.status is ConfirmationStatus.PENDING
+        or (not card and not command and not action)
+        or (action and row.status not in _APPROVALS)
+    ):
         raise APIError(
-            422, "validation_error", "Only a decided command or card can continue the turn."
+            422, "validation_error", "Only a decided command, card or approval can continue."
         )
     decision = await session.scalar(
         select(ConversationTurn).where(
@@ -242,6 +284,8 @@ async def check_resume(
     )
     if row.tool == ROUTINE_RUNNING and routine_end is None:
         raise APIError(422, "validation_error", "This routine has not ended yet.")
+    if action and await _written_since(session, conversation_id, project_id, row.created_at):
+        raise APIError(409, "superseded", "A newer message already continued the conversation.")
     chain = await _chain_length(session, conversation_id, project_id)
     if chain >= (MAX_CARD_RESUMES if card else MAX_CONSECUTIVE_RESUMES):
         raise APIError(
@@ -251,7 +295,11 @@ async def check_resume(
         confirmation_id=confirmation_id,
         tool=row.tool,
         chain=chain + 1,
-        program=event_program(row.args.get("argv") if isinstance(row.args, dict) else None)
+        program=(
+            event_program(row.args.get("argv") if isinstance(row.args, dict) else None)
+            if command
+            else None
+        )
         or "other",
         outcome=(
             routine_end
@@ -260,10 +308,33 @@ async def check_resume(
             if step_outcome is not None
             else _CARD_DECISIONS.get(row.status, "answered")
             if card
+            else action_outcome(decision.attrs.get("result"))
+            if action
             else decision_outcome(decision.attrs.get("result"), row.status)
         ),
         card=card,
+        action=action,
+        parked_at=row.created_at if action else None,
     )
+
+
+async def _written_since(
+    session: AsyncSession, conversation_id: uuid.UUID, project_id: uuid.UUID, parked_at: Any
+) -> bool:
+    """Whether the person wrote a message after the action was parked. A turn Solus wrote (a
+    device notice) is no message of theirs, the same rule `_chain_length` applies."""
+    found = await session.scalar(
+        select(ConversationTurn.id)
+        .where(
+            ConversationTurn.conversation_id == conversation_id,
+            ConversationTurn.project_id == project_id,
+            ConversationTurn.role == TurnRole.USER,
+            ConversationTurn.attrs["authored_by"].astext.is_distinct_from("solus"),
+            ConversationTurn.created_at > parked_at,
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _routine_end(
@@ -318,7 +389,12 @@ async def claim_resume(
     project_id: uuid.UUID,
 ) -> None:
     """Atomically mark the decision turn resumed; 409 if another request won.
-    The caller commits with the rest of its admission writes."""
+    The caller commits with the rest of its admission writes. An action resume re-checks,
+    under the conversation lock, that the person has not written since its card parked."""
+    if ticket.action:
+        await lock_conversation(session, conversation_id, project_id)
+        if await _written_since(session, conversation_id, project_id, ticket.parked_at):
+            raise APIError(409, "superseded", "A newer message already continued the conversation.")
     claimed = await session.scalar(
         update(ConversationTurn)
         .where(

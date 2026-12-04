@@ -19,6 +19,7 @@ import { ProjectSourcesSummary } from './ProjectSourcesSummary'
 import { RepoLine } from './RepoLine'
 import { SolusCard } from './SolusCard'
 import type { ActivityByProject } from './projectActivity'
+import type { SourceLookup } from '../team/activityItems'
 import type { LinkedRepo } from './useProjectRepos'
 
 /** The activity column's fixed width beside the fluid project (the team column's). */
@@ -40,6 +41,8 @@ export interface HomeProjectPageProps {
   onOpen: () => void
   onBench: () => void
   onManageSources: () => void
+  /** Names sources in the project feed (SOLUSDEV-330). */
+  sources?: SourceLookup
   /** Overrides the measured layout (tests, stories). */
   layout?: ProjectPageLayout
 }
@@ -62,7 +65,7 @@ export function HomeProjectPage(props: HomeProjectPageProps): React.JSX.Element 
           data-testid="project-page-activity"
           style={ACTIVITY_COLUMN}
         >
-          <ActivityFeed project={props.current} team={props.team} />
+          <ActivityFeed project={props.current} team={props.team} sources={props.sources} compact />
         </aside>
       )}
     </div>
@@ -232,7 +235,9 @@ function Detail(props: WithLive & { layout: ProjectPageLayout }): React.JSX.Elem
               <SolusCard key={current.id} projectId={current.id} projectName={current.name} />
             </div>
           </div>
-          {layout !== 'full' && <ActivityFeed project={current} team={props.team} />}
+          {layout !== 'full' && (
+            <ActivityFeed project={current} team={props.team} sources={props.sources} />
+          )}
         </>
       ) : (
         <Card pad={24}>
@@ -280,12 +285,23 @@ function Header({
 /** `current` is only ever a project of `team` (the caller checks), so the team is the page's. */
 function ActivityFeed({
   project,
-  team
+  team,
+  sources,
+  compact = false
 }: {
   project: WorkspaceProject
   team: TeamSummary
+  sources?: SourceLookup
+  /** The fixed-width side column (full layout). */
+  compact?: boolean
 }): React.JSX.Element {
-  return <ProjectActivityFeed project={{ id: project.id, teamId: team.team_id }} />
+  return (
+    <ProjectActivityFeed
+      project={{ id: project.id, teamId: team.team_id }}
+      sources={sources}
+      compact={compact}
+    />
+  )
 }
 
 const SCROLL: React.CSSProperties = { minWidth: 0, minHeight: 0, overflowY: 'auto' }

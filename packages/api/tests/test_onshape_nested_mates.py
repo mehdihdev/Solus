@@ -2,6 +2,7 @@
 
 import copy
 import json
+from typing import Any
 
 import httpx
 import pytest
@@ -11,13 +12,13 @@ from solus_api.connectors.contracts import ConnectorError, Credentials
 from solus_api.connectors.onshape import OnshapeConnector
 from solus_api.connectors.onshape_mates import MATE_OPERATIONS, CircleConnectorArgs, _Mate
 from test_onshape_circle_connector import TRANSFORM, part, roots
-from test_onshape_mates import BASE, COMMON, DONOR, assembly, call, reads, tree
+from test_onshape_mates import BASE, COMMON, DONOR_ANY, assembly, call, reads, tree
 
 PATH = ["sub+/", "part+1"]
 ARGS = {**COMMON, "occurrence_path": PATH, "edge_id": "circle+/"}
 
 
-def nested():
+def nested() -> dict[str, Any]:
     payload = assembly()
     root = payload["rootAssembly"]
     leaf = root["instances"][0]
@@ -50,17 +51,19 @@ def nested():
     return payload
 
 
-async def observe(payload, args=None):
+async def observe(payload: Any, args: Any = None) -> Any:
     reads()
     respx.get(BASE).respond(200, json=payload)
-    respx.get(DONOR).respond(200, json={"microversionId": "pinned", "bodies": [part()]})
+    respx.get(url__regex=DONOR_ANY).respond(
+        200, json={"microversionId": "pinned", "bodies": [part()]}
+    )
     connector = OnshapeConnector(client_id="fixture", client_secret="fixture")
     async with connector.http(Credentials(token="fixture")) as client:
         return await _Mate.observe(connector, client, args or ARGS, "mateConnector", circle=True)
 
 
 @respx.mock
-async def test_nested_preview_and_query_bind_full_path_ancestors_and_world_transform():
+async def test_nested_preview_and_query_bind_full_path_ancestors_and_world_transform() -> None:
     mate = await observe(nested())
     query = next(p for p in mate.parameters() if p["parameterId"] == "originQuery")["queries"][0]
     assert query["path"] == PATH and query["inferenceType"] == "CENTER"
@@ -70,14 +73,14 @@ async def test_nested_preview_and_query_bind_full_path_ancestors_and_world_trans
 
 
 @pytest.mark.parametrize("path", [[], ["x"] * 9, [""], ["bad\n"], ["x" * 129]])
-def test_invalid_nested_paths_are_rejected(path):
+def test_invalid_nested_paths_are_rejected(path: list[str]) -> None:
     with pytest.raises(ValidationError):
         CircleConnectorArgs.model_validate(
             {k: v for k, v in {**ARGS, "occurrence_path": path}.items() if k != "_documents"}
         )
 
 
-def test_root_alias_and_full_path_are_mutually_exclusive():
+def test_root_alias_and_full_path_are_mutually_exclusive() -> None:
     with pytest.raises(ValidationError):
         CircleConnectorArgs.model_validate(
             {
@@ -104,7 +107,7 @@ def test_root_alias_and_full_path_are_mutually_exclusive():
     ],
 )
 @respx.mock
-async def test_nested_authority_and_revision_faults_refuse_before_write(fault):
+async def test_nested_authority_and_revision_faults_refuse_before_write(fault: str | None) -> None:
     payload = nested()
     parent = payload["rootAssembly"]["instances"][0]
     if fault == "untracked":
@@ -128,11 +131,13 @@ async def test_nested_authority_and_revision_faults_refuse_before_write(fault):
 
 @pytest.mark.parametrize("fault", [None, "path", "ancestor", "donor", "pose"])
 @respx.mock
-async def test_created_nested_connector_requires_exact_actual_path_readback(fault):
+async def test_created_nested_connector_requires_exact_actual_path_readback(
+    fault: str | None,
+) -> None:
     payload = nested()
     await observe(payload)
 
-    def post(request):
+    def post(request: Any) -> Any:
         feature = json.loads(request.content)["feature"]
         feature["featureId"] = "created"
         after = tree()
@@ -169,7 +174,7 @@ async def test_created_nested_connector_requires_exact_actual_path_readback(faul
 
 
 @respx.mock
-async def test_same_leaf_identity_in_other_branch_is_not_aliased():
+async def test_same_leaf_identity_in_other_branch_is_not_aliased() -> None:
     payload = nested()
     root = payload["rootAssembly"]
     other = {**root["instances"][0], "id": "other"}
@@ -187,7 +192,7 @@ async def test_same_leaf_identity_in_other_branch_is_not_aliased():
 
 
 @respx.mock
-async def test_depth_eight_long_identity_preview_remains_complete():
+async def test_depth_eight_long_identity_preview_remains_complete() -> None:
     payload = nested()
     leaf = payload["subAssemblies"][0]["instances"][0]
     path = [str(i) + "x" * 127 for i in range(8)]
@@ -224,7 +229,7 @@ async def test_depth_eight_long_identity_preview_remains_complete():
     assert all(segment in [row["after"] for row in rows] for segment in path)
 
 
-def test_feature_page_reads_nested_connector_frame():
+def test_feature_page_reads_nested_connector_frame() -> None:
     from solus_api.connectors.onshape_assembly_read import AssemblyFeaturePage
     from test_onshape_assembly_read import fixture
 
@@ -237,7 +242,7 @@ def test_feature_page_reads_nested_connector_frame():
 
 
 @respx.mock
-async def test_changed_ancestor_invalidates_bound_preview_before_post():
+async def test_changed_ancestor_invalidates_bound_preview_before_post() -> None:
     from solus_api.connectors.onshape_confirmation import PreviewBinding
 
     payload = nested()
@@ -272,7 +277,9 @@ async def test_changed_ancestor_invalidates_bound_preview_before_post():
     ],
 )
 @respx.mock
-async def test_postwrite_same_document_revisions_follow_only_anchored_root(fault):
+async def test_postwrite_same_document_revisions_follow_only_anchored_root(
+    fault: str | None,
+) -> None:
     from dataclasses import replace
 
     mate = await observe(nested())

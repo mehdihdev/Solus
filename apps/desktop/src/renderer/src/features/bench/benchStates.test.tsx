@@ -700,6 +700,8 @@ async function everyPlace(): Promise<{ list: HTMLElement; picker: HTMLElement; s
   })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   const sol = await screen.findByTestId('citations-region')
+  // SOLUSDEV-330: SOL's chips sit behind the "N sources" toggle until it is opened.
+  fireEvent.click(within(sol).getByRole('button', { name: /^\d+ sources?$/ }))
   // Every read the screen started has answered before the test looks.
   await waitFor(() => expect(checksRead()).toBeGreaterThan(0))
   await act(async () => {})

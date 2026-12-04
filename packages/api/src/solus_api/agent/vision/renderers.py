@@ -36,19 +36,29 @@ from solus_api.agent.vision import body_key
 from solus_api.agent.vision.render_annotate import MAX_LABELS, Box
 from solus_api.bridge.service import (
     MAX_TOOL_IMAGE_BYTES,
+    MAX_TOOL_MODEL_BYTES,
     PDF_MEDIA_TYPE,
     ImageRefusedError,
     checked_image,
     consume_tool_image,
+    consume_tool_model,
     dispatch,
 )
 from solus_api.connectors.contracts import Capability, ConnectorError
+from solus_api.connectors.local_folder import PROJECT_KINDS
 from solus_api.core.errors import APIError
 from solus_api.graph import kinds
 from solus_api.graph.neighborhood import load_neighborhood, to_graph_context
 from solus_api.graph.read_scope import GraphReadScope, current_scope
 from solus_api.livebench.scene.service import digest
-from solus_api.models import AccountConnection, GraphEdge, GraphEntity, Source
+from solus_api.models import (
+    AccountConnection,
+    GraphEdge,
+    GraphEntity,
+    Source,
+    SourceStatus,
+    SourceType,
+)
 from solus_api.services.artifacts import fetch_artifact_bytes
 from solus_api.simulation.sim_capability import SimulationFailedError, SimulationRefusedError
 
@@ -74,7 +84,15 @@ REASON_CHARS: Final = 200
 #: A joint name the offscreen renderer takes as a target; any other falls back to the name match.
 _TARGET_JOINT: Final = re.compile(r"[A-Za-z0-9_\-]{1,128}")
 
-type ViewKind = Literal["face", "bounds", "iso", "sheet", "board"]
+type ViewKind = Literal["face", "bounds", "iso", "sheet", "board", "board3d"]
+
+#: A folder scan's tool-project kinds, by the source type of the same tool, whose `project_path`
+#: link names the project's file: the scanned project draws through that source (SOLUSDEV-330).
+_SCANNED_PROJECTS: Final[Mapping[str, SourceType]] = {
+    kind: SourceType(tool)
+    for tool, kind in PROJECT_KINDS.items()
+    if tool in {member.value for member in SourceType}
+}
 
 
 class RenderRefusedError(Exception):
@@ -106,6 +124,8 @@ class RenderPlan:
     scene_artifact: uuid.UUID | None = None
     bindings: Mapping[str, str] = field(default_factory=dict)
     source_id: uuid.UUID | None = None
+    #: SOLUSDEV-330: the companion export of this source's 3D model, when its connector names one.
+    model_tool: str | None = None
 
     @property
     def sheets(self) -> bool:
@@ -200,7 +220,28 @@ class Renderers:
     async def _source_plan(self, session: AsyncSession, subject: EntityRead) -> RenderPlan | None:
         if self.connectors is None:
             return None
-        source = await session.scalar(
+        source = await self._drawing_source(session, subject)
+        if source is None or source.type.value not in self.connectors.providers_of(
+            Capability.RENDER
+        ):
+            return None
+        provider = source.type.value
+        connector = self.connectors.create(provider)
+        tools = getattr(connector, "render_tools", None)
+        model_tool = getattr(connector, "model_tool", None)
+        return RenderPlan(
+            renderer=provider,
+            revision=f"{provider}:{digest(source.cursor)}",
+            labelled=(subject,),
+            tools=dict(tools) if isinstance(tools, Mapping) else {},
+            source_id=source.id,
+            model_tool=model_tool if isinstance(model_tool, str) else None,
+        )
+
+    async def _drawing_source(self, session: AsyncSession, subject: EntityRead) -> Source | None:
+        """The subject's own source; for a folder scan's tool project, this project's source of
+        that tool whose project link is the scanned project's file (none when no link matches)."""
+        own = await session.scalar(
             select(Source)
             .join(GraphEntity, GraphEntity.source_id == Source.id)
             .where(
@@ -209,19 +250,47 @@ class Renderers:
                 Source.project_id == self.project_id,
             )
         )
-        if source is None or source.type.value not in self.connectors.providers_of(
-            Capability.RENDER
-        ):
+        linked = _SCANNED_PROJECTS.get(subject.kind)
+        if own is None or linked is None or own.type != SourceType.LOCAL:
+            return own
+        project_file = subject.attrs.get("project_file")
+        if not isinstance(project_file, str) or not project_file:
             return None
-        provider = source.type.value
-        tools = getattr(self.connectors.create(provider), "render_tools", None)
-        return RenderPlan(
-            renderer=provider,
-            revision=f"{provider}:{digest(source.cursor)}",
-            labelled=(subject,),
-            tools=dict(tools) if isinstance(tools, Mapping) else {},
-            source_id=source.id,
+        if await self._scanned_more_than_once(session, subject.kind, project_file):
+            return None  # a link names a relative path only: it cannot say whose board this is
+        candidates = await session.scalars(
+            select(Source)
+            .where(
+                Source.project_id == self.project_id,
+                Source.type == linked,
+                Source.status != SourceStatus.DISCONNECTED,
+                Source.revision_base_source_id.is_(None),
+            )
+            .order_by(Source.created_at, Source.id)
         )
+        return next(
+            (
+                s
+                for s in candidates
+                if isinstance(s.config, dict) and s.config.get("project_path") == project_file
+            ),
+            None,
+        )
+
+    async def _scanned_more_than_once(
+        self, session: AsyncSession, kind: str, project_file: str
+    ) -> bool:
+        """Whether more than one scanned folder in this project holds `project_file`."""
+        scanned = await session.scalars(
+            select(GraphEntity.attrs).where(
+                GraphEntity.project_id == self.project_id,
+                GraphEntity.kind == kind,
+                GraphEntity.source_connector == SourceType.LOCAL.value,
+                GraphEntity.deleted_at.is_(None),
+            )
+        )
+        same = [a for a in scanned if isinstance(a, dict) and a.get("project_file") == project_file]
+        return len(same) > 1
 
     async def _scene_picture(self, plan: RenderPlan, view: ViewSpec) -> Render:
         offscreen = _offscreen()
@@ -300,6 +369,42 @@ class Renderers:
             raise RenderRefusedError("the companion's export was not a usable picture")
         png = await _first_page(image.data) if image.media_type == PDF_MEDIA_TYPE else image.data
         return Render(_gated(png), {})
+
+    async def board_model(self, plan: RenderPlan) -> bytes:
+        """SOLUSDEV-330: the subject's source as binary glTF, exported by this person's own
+        companion and read once through `consume_tool_model`, or `RenderRefusedError`."""
+        if plan.model_tool is None:
+            raise RenderRefusedError("this source has no 3D model")
+        cap = self.artifact_max_bytes
+        if cap is not None and cap < MAX_TOOL_MODEL_BYTES:
+            raise RenderRefusedError(
+                f"the artifact store accepts {cap} bytes, less than a model may need"
+            )
+        live = self.bridge.get(self.user_id, self.team_id, self.project_id) if self.bridge else None
+        if live is None:
+            raise RenderRefusedError("no companion is connected to export the board")
+        spec = next((s for s in live.inventory if s.descriptor.name == plan.model_tool), None)
+        if spec is None or not spec.returns_model:
+            raise RenderRefusedError(f"the connected companion does not offer {plan.model_tool}")
+        source, _ = await self._loaded_source(plan.source_id)
+        path = source.config.get("project_path") if isinstance(source.config, dict) else None
+        if not isinstance(path, str) or not path:
+            raise RenderRefusedError("this source names no project path to export")
+        result = await self._export(live, plan.model_tool, path)
+        async with self.sessions() as db:
+            model = await consume_tool_model(
+                db,
+                self.artifact_store,
+                spec=spec,
+                result=result,
+                project_id=self.project_id,
+                team_id=self.team_id,
+                user_id=self.user_id,
+                ttl_seconds=self.artifact_ttl_seconds,
+            )
+        if model is None:
+            raise RenderRefusedError("the companion's export was not a usable 3D model")
+        return model
 
     async def _export(self, live: BridgeSession, tool: str, path: str) -> ToolResult:
         try:

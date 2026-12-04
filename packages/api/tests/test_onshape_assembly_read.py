@@ -289,3 +289,14 @@ def test_a_malformed_or_non_rigid_mated_cs_yields_a_mate_without_a_frame(cs: Any
     assert record.frame == MateFrame(
         (0.1, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
     )
+
+
+def test_the_feature_view_says_how_many_instances_exist() -> None:
+    """SOLUSDEV-330 live run: a STEP-imported assembly has instances but no mate
+    features, so this view's `total` is 0 and SOL concluded the assembly was empty.
+    The page now states the instance count, which is not a feature count."""
+    root, tree = fixture()
+    root["rootAssembly"]["instances"] = [{"id": "gripper"}, {"id": "base"}]
+    assert select(root, tree)["instance_count"] == 2
+    root["rootAssembly"]["instances"] = "not a list"
+    assert select(root, tree)["instance_count"] == 0

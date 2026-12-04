@@ -70,6 +70,9 @@ class _Insertion:
     element: str
     part: str
     microversion: str
+    #: The assembly's own document. A donor from THIS document is not pinned by
+    #: Onshape: its instance follows the document's current microversion.
+    target_document: str = ""
 
     @classmethod
     async def from_args(
@@ -94,6 +97,7 @@ class _Insertion:
             ids["source_element_id"],
             ids["part_id"],
             ids["source_microversion_id"],
+            ids["document_id"],
         )
 
     async def donor(self, connector: OnshapeConnector, client: httpx.AsyncClient) -> dict[str, Any]:
@@ -128,7 +132,9 @@ class _Insertion:
             identity = instance.get("id") if isinstance(instance, dict) else None
             if (
                 not isinstance(identity, str)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identity)
+                # Onshape issues instance ids with '+' and '/' (SOLUSDEV-330: the SO101
+                # gripper's 'Mg0/iWh9Oopo7dZe0'); they only key this set, never a URL.
+                or not re.fullmatch(r"[A-Za-z0-9_+/-]{1,128}", identity)
                 or identity in identities
             ):
                 raise ConnectorError(
@@ -150,19 +156,18 @@ class _Insertion:
         }
 
     def matches(self, instance: Any) -> bool:
+        expected = {"documentId": self.document, "elementId": self.element, "partId": self.part}
+        # SOLUSDEV-330 live run: Onshape pins a CROSS-document donor's microversion,
+        # but a same-document instance follows the document's current one.
+        if self.document != self.target_document:
+            expected["documentMicroversion"] = self.microversion
         return (
             isinstance(instance, dict)
-            and all(
-                instance.get(key) == value
-                for key, value in {
-                    "documentId": self.document,
-                    "elementId": self.element,
-                    "partId": self.part,
-                    "documentMicroversion": self.microversion,
-                }.items()
-            )
-            and instance.get("isHidden", False) is False
-            and instance.get("isSuppressed", False) is False
+            and all(instance.get(key) == value for key, value in expected.items())
+            # Onshape reports these as null on a fresh instance; only True refuses.
+            and instance.get("isHidden") is not True
+            and instance.get("isSuppressed") is not True
+            and instance.get("suppressed") is not True
             and not instance.get("errorStatus")
             and not instance.get("status")
         )
@@ -221,7 +226,12 @@ async def insert_part(
     old_ids = {row["id"] for row in before["instances"]}
     try:
         response = await connector.post_json(
-            client, f"{insertion.target}/instances", insertion.payload(), what="part insertion"
+            client,
+            f"{insertion.target}/instances",
+            insertion.payload(),
+            what="part insertion",
+            # Onshape answers this with no body; the readback below verifies it.
+            allow_empty=True,
         )
     except ConnectorError as exc:
         # A rejected credential can safely refresh; other POST failures may

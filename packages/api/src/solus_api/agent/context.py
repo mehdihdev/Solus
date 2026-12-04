@@ -207,6 +207,8 @@ class Context(BaseModel):
     finding_in_scope: bool = False
     #: SOLUSDEV-321 P7 fix 1 (I1): the ids of the entities the project-scoped graph pull returned.
     scoped_ids: frozenset[UUID] = frozenset()
+    #: SOLUSDEV-330: those entities' graph names, so a verified `[entity:<id>]` shows as its name.
+    scoped_names: tuple[tuple[UUID, str], ...] = ()
 
     def tokens(self) -> int:
         return sum(section.tokens for section in self.sections)
@@ -683,6 +685,7 @@ async def build_context(
         ),
         finding_in_scope=found.finding_in_scope,
         scoped_ids=scoped,
+        scoped_names=tuple((entity.id, entity.name) for entity in graph.entities),
     )
 
 

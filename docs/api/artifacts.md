@@ -219,6 +219,11 @@ an artifact filed into the project `.solus` (`POST …/solus/{section}/entries`,
 sweep and one-shot consumption until its entry is deleted (SOLUSDEV-240). Everything below
 applies to non-retained artifacts:
 
+- **SOL chat pictures** (SOLUSDEV-330): an `image/*` artifact whose `source_tool` is
+  `render_view` or `make_diagram` lives **60 days** (`CHAT_PICTURE_TTL_SECONDS`, or the general
+  TTL if longer), in the read check and the sweep alike, so a reopened chat still shows it. Every
+  other artifact, including the board model the orbit viewer re-exports on demand, keeps
+  `artifact_ttl_seconds`.
 - `artifact_ttl_seconds` (config, default **3600**): an ARQ sweep job soft-deletes expired
   rows and deletes the backing bytes. Post-TTL fetches → `404` on both the metadata and content
   routes.

@@ -915,7 +915,7 @@ The companion also never replays either tool after a transport failure (they are
 `NEVER_REPLAYED_CODE_TOOLS`, §2.3): a board that may already have restarted is not restarted
 again by a retry.
 
-### 5.5 Continuing the turn after a command
+### 5.5 Continuing the turn after a command (or any approved action, SOLUSDEV-330)
 
 `POST /api/v1/projects/{project_id}/sol/conversations/{conversation_id}/messages`
 (`MessageCreate`) gains `resume_confirmation_id: UUID | null`. When set:
@@ -945,6 +945,36 @@ it stays in the fenced tool history and never enters that line. A message the pe
 answer to a question card — still resets the chain. A device notice does not: Solus writes it
 (`attrs.authored_by = "solus"`) and the desktop sends it on its own when a board is plugged in, so
 a board that keeps reconnecting cannot clear the 6-in-a-row cap that bounds wakes (§11.2).
+
+**Every approved action (SOLUSDEV-330 amendment, 2026-11-24).** Before this, an approved call of
+any other tool — a hosted `onshape_fs.*` FeatureScript, `machine.read_file` — ran and stored its
+outcome turn, but SOL only went on when the person typed again; a four-step CAD chain stalled
+after every card. Now a confirmation of any tool continues the turn once the person approved it
+and the decide route stored its outcome turn, ok or not (`APPROVED`, or `STALE` — approved but
+refused by the gate because the world moved). The exceptions are `NO_RESUME_TOOLS`
+(`agent/command_gate.py`): `code.process_input` wakes SOL from its output instead (§11.2) and
+`ask_user` is answered as the person's turn, never decided. Admission is otherwise the command
+rule: owner/conversation scoped, once per confirmation, the cap of **6** over the same chain,
+budget pre-flight and frequency cap. Two extra refusals: a rejected or expired card does not
+continue (`422`, unless its stored card says `resumes: true`, as above), and if the person has
+written a message since the call was parked (a Solus-written turn does not count), the resume is
+refused with `409 superseded`, because their message is the turn that continues. The claim
+re-checks this under the conversation row lock that storing a typed message also takes, so a
+message sent between validation and claim still wins. The
+Solus-authored prompt names the tool, the confirmation id and a structured outcome
+("finished" / "was not run", from the result's `ok` alone) and asks SOL to continue without
+asking for the same approval again. It never carries the call's args, which are model-proposed.
+Every resume — card, command or action — runs with `force_confirmation` on whatever the client
+sent, so a continuation the person did not type can never auto-run an owned write; the injected
+result stays fenced history.
+
+The server stays the authority on every resume. The desktop starts one after any approval
+except those tools, holding its `NO_RESUME_TOOLS` copy to
+`shared-types/fixtures/action-gate/_no_resume_tools.json` (written by the contract test), which
+replaces the old command-only `_resume_tools.json` mirror. After a decision, the chat message
+shows the line the server stores for SOL ("`<tool>` → approved by you and applied ok" /
+"… rejected by you; nothing was applied") instead of a client-only "Approval update" note. A
+command keeps that note, because its exit-status strip shows the outcome.
 
 ### 5.6 Events (`emit_event`, consent-gated)
 
@@ -1549,7 +1579,8 @@ Live output (§5.4): the server packs complete lines into each progress frame, u
   The call is refused, not parked, when redaction would change the `input` row, or when the
   process is not awaiting input.
 
-- **Enter-only exception** (code-owned, Build mode, not force_confirmation). `{text: "",
+- **Enter-only exception** (code-owned, Build mode, not force_confirmation — except on a wake
+  turn, below). `{text: "",
 enter: true}` runs without a card when the process is interactive and `awaiting_input` is true.
   It follows the same two-preview, single-use routine path as auto-run. Guide mode refuses.
 - **User input route.** `POST /api/v1/projects/{project_id}/code/processes/{process_id}/input?machine_id=…`
@@ -1567,7 +1598,14 @@ enter: true}` runs without a card when the process is interactive and `awaiting_
   - this `(process_id, prompt_seq)` has not woken a turn before (`409 already_woken`).
 
   It counts toward the 6-in-a-row continuation cap (`409 resume_limit`) and passes the same
-  budget and frequency gates. Before the turn runs, the server persists a TOOL turn
+  budget and frequency gates. A wake is a turn the person did not type and its program's output
+  may be adversarial, so it runs with `force_confirmation` on whatever the client sent (Phase 4
+  M1): every write it proposes parks a card, except the Enter-only input above sent to the
+  process that woke the turn (`BuildExecutionPolicy(enter_only_process=<wake process_id>)`),
+  which keeps its two-preview waiting check. An Enter the model aims at any other process parks
+  a card, since the woken program's output could name one.
+  The exemption lifts only the wake's own force: when the client itself sent
+  `force_confirmation: true`, a bare Enter parks a card too. Before the turn runs, the server persists a TOOL turn
   `code.process_status → waiting for input` whose result value carries `{process_id,
 prompt_seq, prompt_tail}`, so the tail reaches the model only as fenced history data. The
   Solus-authored instruction names the process and program, and tells SOL three things:

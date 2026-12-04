@@ -115,6 +115,8 @@ _BOUNDS_WORDS: Final = frozenset(
 _BOARD_WORDS: Final = frozenset(
     {"board", "copper", "footprint", "footprints", "layout", "pcb", "silkscreen", "traces"}
 )
+#: With a board word, these ask for the board as built (the 3D render), not its layers.
+_BOARD_3D_WORDS: Final = frozenset({"3d", "render", "rendered", "realistic", "photo", "finished"})
 
 RENDER_VIEW_DESCRIPTOR: Final = ToolDescriptor(
     name="render_view",
@@ -154,6 +156,7 @@ RENDER_VIEW_DESCRIPTOR: Final = ToolDescriptor(
             "findings": {"type": "array", "items": {"type": "string"}},
             "reason": {"type": "string"},
             "artifact_id": {"type": "string", "format": "uuid"},
+            "model_entity_id": {"type": "string", "format": "uuid"},
         },
         "required": ["rendered"],
     },
@@ -182,9 +185,11 @@ _LOOKS: Final[OrderedDict[_LookKey, RenderView]] = OrderedDict()
 
 def choose_view(question: str, *, sheets: bool) -> ViewSpec:
     """The one view a question asks for (module docstring)."""
-    words = re.findall(r"[a-z]+", question.casefold())
+    words = re.findall(r"[a-z0-9]+", question.casefold())
     if sheets:
-        return ViewSpec("board") if _BOARD_WORDS.intersection(words) else ViewSpec("sheet")
+        if not _BOARD_WORDS.intersection(words):
+            return ViewSpec("sheet")
+        return ViewSpec("board3d") if _BOARD_3D_WORDS.intersection(words) else ViewSpec("board")
     side = next((_FACES[word] for word in words if word in _FACES), None)
     if side is not None:
         return ViewSpec("face", side)
@@ -234,6 +239,7 @@ class _RenderViewTool:
             result = _looked_result(looked, plan, view, cached=False, findings=findings)
         if args.get("show") is True:
             result.update(await self._shown(looked.png, subject, view, plan.renderer))
+            result.update(model_reference(plan, view, subject.id))
         return result
 
     async def _subject_and_plan(self, raw: object) -> tuple[EntityRead, RenderPlan | None]:
@@ -304,6 +310,14 @@ class _RenderViewTool:
             "title": f"{subject.name} ({view.view_id})"[:TITLE_CHARS],
             "summary": f"A labelled {view.view_id} render by the {renderer} renderer.",
         }
+
+
+def model_reference(plan: RenderPlan, view: ViewSpec, subject: uuid.UUID) -> dict[str, str]:
+    """SOLUSDEV-330: a 3D board look whose source names a model export carries the subject's id,
+    so the chat card can open the orbit viewer (`routers/board_models.py`); any other look none."""
+    if view.kind != "board3d" or plan.model_tool is None:
+        return {}
+    return {"model_entity_id": str(subject)}
 
 
 def register_render_view_tool(

@@ -40,7 +40,10 @@ async function citationsOf(chat: React.JSX.Element): Promise<HTMLElement> {
     target: { value: 'why?' }
   })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-  return screen.findByTestId('citations-region')
+  const region = await screen.findByTestId('citations-region')
+  // SOLUSDEV-330: the chips sit behind the "N sources" toggle until it is opened.
+  fireEvent.click(within(region).getByRole('button', { name: /^\d+ sources?$/ }))
+  return region
 }
 
 const tags = (region: HTMLElement): HTMLElement[] =>
@@ -110,7 +113,8 @@ describe('SolChat finding chips', () => {
     cite('[finding:f9]')
     const region = await citationsOf(<SolChat projectId="p1" onFocusEntity={onFocusEntity} />)
     const chip = within(region).getByRole('button', { name: '[finding:f9]' })
-    expect(within(region).getAllByRole('button')).toEqual([chip])
+    const toggle = within(region).getByRole('button', { name: '1 source' })
+    expect(within(region).getAllByRole('button')).toEqual([toggle, chip])
     fireEvent.click(chip)
     expect(onFocusEntity).toHaveBeenCalledExactlyOnceWith({ kind: 'finding', id: 'f9' })
   })

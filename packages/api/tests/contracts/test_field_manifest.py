@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 
 from pydantic import BaseModel
-from solus_api.agent.command_gate import COMMAND_TOOLS
+from solus_api.agent.command_gate import NO_RESUME_TOOLS
 from solus_api.contracts import action_gate, impact, tool_knowledge
 
 FIXTURES = Path(__file__).resolve().parents[3] / "shared-types" / "fixtures"
@@ -75,19 +75,19 @@ def test_the_field_manifests_are_current() -> None:
     )
 
 
-def test_the_resume_tool_list_is_current() -> None:
-    """SOLUSDEV-326 (action-gate.md §Cards 7): the tools a resume may follow once approved.
-
-    The server's COMMAND_TOOLS is the authority (`sol_resume` refuses any other resume). The
-    renderer starts a resume from its own copy; this writes the server's list beside the field
-    manifests, and the desktop suite (commandCard.test.ts) holds its copy to this file.
+def test_the_no_resume_tool_list_is_current() -> None:
+    """SOLUSDEV-330 (code-command-execution.md §5.5 amendment): the tools whose approval never
+    resumes SOL. Every other approved tool continues the turn, and `sol_resume` stays the
+    authority on each resume. The renderer starts a resume after any other approval; this writes
+    the server's list beside the field manifests, and the desktop suite (commandCard.test.ts)
+    holds its copy to this file.
     """
-    path = FIXTURES / "action-gate" / "_resume_tools.json"
-    expected = sorted(COMMAND_TOOLS)
+    path = FIXTURES / "action-gate" / "_no_resume_tools.json"
+    expected = sorted(NO_RESUME_TOOLS)
     committed = json.loads(path.read_text()) if path.is_file() else None
     if committed != expected:
         path.write_text(json.dumps(expected, indent=2) + "\n")
     assert committed == expected, (
         f"{path} was stale and has been regenerated. Commit it and bring the renderer's "
-        "RESUME_TOOLS (features/sol/commandCard.ts) in line."
+        "NO_RESUME_TOOLS (features/sol/commandCard.ts) in line."
     )

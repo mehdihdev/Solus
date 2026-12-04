@@ -2,7 +2,9 @@
 // solChatStore.ts to keep it focused): turning server turns and stream events
 // into immutable ChatItem updates. No store access, no side effects.
 import { ApiError } from '../../lib/api/envelope.types'
+import { toSolArtifact } from '../../lib/api/solStream'
 import type { AutoRun, PendingConfirmation } from '../../lib/api/solStream'
+import { isCommandTool } from './commandCard'
 import { toResearchSources } from './researchSources'
 import { toThinkingInfo } from './thinking'
 import type { SolTurn } from './solApi'
@@ -12,6 +14,7 @@ import { RESTORED_APPROVALS_HEADING, RESTORED_QUESTIONS_HEADING } from './sideba
 import {
   toAnswerSourceInfo,
   toBudgetReachedInfo,
+  labelsFor,
   type CardReasoning,
   type SolStreamEvent,
   type ToolArgs
@@ -76,6 +79,32 @@ export function turnToSourcedItem(turn: SolTurn): ChatItem {
   return research === null ? item : { ...item, researchSources: research }
 }
 
+/** The most stored citations and picture cards a restored reply shows. */
+const MAX_STORED_CITATIONS = 50
+const MAX_STORED_ARTIFACTS = 8
+
+/** SOLUSDEV-330: what a reply showed live — its verified citations, their graph names and its
+ *  picture cards — read back from the attrs the server stored, each only when it validates. */
+function storedProvenance(
+  turn: SolTurn
+): Pick<ChatItem, 'citations' | 'citationLabels' | 'artifacts'> {
+  const raw = turn.attrs.citations
+  const citations =
+    Array.isArray(raw) && raw.every((c) => typeof c === 'string')
+      ? (raw as string[]).slice(0, MAX_STORED_CITATIONS)
+      : []
+  const stored = turn.attrs.artifacts
+  const artifacts = (Array.isArray(stored) ? stored.slice(0, MAX_STORED_ARTIFACTS) : [])
+    .map((data: unknown) =>
+      typeof data === 'object' && data !== null
+        ? toSolArtifact({ type: 'artifact', data: data as Record<string, unknown> })
+        : null
+    )
+    .filter((artifact) => artifact !== null)
+    .map((artifact) => ({ ...artifact, filedTo: null }))
+  return { citations, citationLabels: labelsFor(citations, turn.attrs.citation_labels), artifacts }
+}
+
 /** A server turn as a transcript item: the research sources its stored attrs carry (P1-T5), the
  *  tier that answered and the ceiling it reached (P1-T6) — each only when it validates. */
 export function turnToReasonedItem(turn: SolTurn): ChatItem {
@@ -88,6 +117,7 @@ export function turnToReasonedItem(turn: SolTurn): ChatItem {
   const thinking = toThinkingInfo(turn.attrs.thinking)
   return {
     ...item,
+    ...storedProvenance(turn),
     ...(answerSource ? { answerSource } : {}),
     ...(budgetReached ? { budgetReached } : {}),
     ...(thinking ? { thinking } : {})
@@ -179,7 +209,13 @@ export function applyEvent(patch: Patch, event: SolStreamEvent): void {
       )
       return
     case 'message':
-      patch((m) => ({ ...m, content: event.content, citations: event.citations, pending: false }))
+      patch((m) => ({
+        ...m,
+        content: event.content,
+        citations: event.citations,
+        citationLabels: event.citationLabels ?? {},
+        pending: false
+      }))
       return
     case 'error':
       patch((m) => ({ ...m, pending: false, error: event.message }))
@@ -248,8 +284,10 @@ export function decidedTrace(
   )
 }
 
-/** The message text after a decision: a restored approvals item says what
- *  happened; a chat message gains an "Approval update" line. */
+/** The message text after a decision: a restored approvals item says what happened; a chat
+ *  message gains the line the server stored for it (SOLUSDEV-330), the one SOL reads on its
+ *  resumed turn. A refused approval never gets here (it throws), so an approval applied ok. A
+ *  command's outcome is its exit-status strip, so its line only notes the approval. */
 export function decidedContent(
   m: ChatItem,
   confirmationId: string,
@@ -258,7 +296,13 @@ export function decidedContent(
   const approved = decision === 'approve'
   if (!m.id.startsWith('approvals-')) {
     const tool = m.confirmations.find((c) => c.confirmationId === confirmationId)?.tool ?? 'Action'
-    return `${m.content}\n\nApproval update: ${tool} ${approved ? 'approval recorded' : 'was rejected'}.`
+    if (approved && isCommandTool(tool)) {
+      return `${m.content}\n\nApproval update: ${tool} approval recorded.`
+    }
+    const outcome = approved
+      ? 'approved by you and applied ok'
+      : 'rejected by you; nothing was applied'
+    return `${m.content}\n\n${tool} → ${outcome}`
   }
   if (m.confirmations.length !== 1) return m.content
   return approved ? 'Approval recorded.' : 'Action rejected.'

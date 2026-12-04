@@ -16,10 +16,11 @@ from solus_api.agent.tools.shapes import ToolCall
 from solus_api.agent.tools.tool import InProcessTool, ToolException
 from solus_api.connectors.contracts import ConnectorError, Credentials
 from solus_api.connectors.onshape import OnshapeConnector
+from solus_api.connectors.onshape_confirmation import stable_geometry
 from solus_api.connectors.onshape_cut import CUT_OPERATIONS
 from solus_api.connectors.registry import ConnectorRegistry
 from solus_api.connectors.secrets import InMemorySecretStore
-from solus_api.models import ConfirmationStatus
+from solus_api.models import ConfirmationStatus, utcnow
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 ARGS: dict[str, Any] = {
@@ -114,7 +115,7 @@ async def test_missing_approval_preview_refuses_legacy_argument_card(harness: An
     harness.failure = True
     row = SimpleNamespace(
         status=ConfirmationStatus.PENDING,
-        expires_at=confirmations.utcnow() + confirmations.CONFIRMATION_TTL,
+        expires_at=utcnow() + confirmations.CONFIRMATION_TTL,
         tool="onshape.extrude_cut",
         args=ARGS,
         preview=confirmations._argument_rows(ARGS),
@@ -225,3 +226,13 @@ async def test_operation_helper_refuses_outside_execution_context() -> None:
 
     with pytest.raises(ConnectorError):
         require_matching_preview(ROWS)
+
+
+def test_stable_geometry_drops_last_bit_float_noise_but_keeps_real_differences() -> None:
+    a = {"faces": [{"area": 2.6799869718509e-05, "id": "KFC2", "n": 3, "ok": True}]}
+    b = {"faces": [{"area": 2.6799869718508995e-05, "id": "KFC2", "n": 3, "ok": True}]}
+    assert stable_geometry(a) == stable_geometry(b)
+    c = {"faces": [{"area": 2.68e-05, "id": "KFC2", "n": 3, "ok": True}]}
+    assert stable_geometry(a) != stable_geometry(c)
+    assert stable_geometry(a)["faces"][0]["n"] == 3
+    assert stable_geometry(a)["faces"][0]["ok"] is True

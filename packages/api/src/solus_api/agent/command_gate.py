@@ -44,6 +44,10 @@ COMMAND_TOOLS: Final = ARGV_TOOLS | frozenset(
         "code.profile_capture",
     }
 )
+#: SOLUSDEV-330 (§5.5 amendment): tools whose approval never resumes SOL. Input to a running
+#: process wakes SOL from its output instead (§11.3), and a question is answered as the person's
+#: turn, never decided. Every other approved tool continues the turn.
+NO_RESUME_TOOLS: Final = frozenset({INPUT_TOOL, "ask_user"})
 _SANDBOX_KIND: Final = re.compile(r"^(?:sandbox-exec|landlock(?:-abi[0-9]{1,2})?)$")
 
 

@@ -4,6 +4,7 @@ Keyless by construction: every test drives a fake transport, so the suite never
 needs a credential and never touches the network.
 """
 
+import dataclasses
 import json
 import time
 from collections.abc import Callable
@@ -21,6 +22,8 @@ from solus_api.connectors.hosted_oauth import (
     ensure_client,
     exchange_code,
     hosted_refs,
+    load_grant,
+    load_token,
     new_pkce,
     refresh_token,
     token_secret_ref,
@@ -28,6 +31,9 @@ from solus_api.connectors.hosted_oauth import (
 from solus_api.connectors.secrets import InMemorySecretStore, SecretNotFoundError
 
 REDIRECT = "http://localhost:53682/auth/callback"
+#: A hosted spec that keeps ADR-035 §4's original rule: a wider grant is refused.
+STRICT = dataclasses.replace(FS_MCP, name="strict", tolerated_extra_scopes=frozenset())
+ALL_FOUR = "OAuth2Read OAuth2Write OAuth2Delete OAuth2ReadPII"
 CLIENT = HostedClient(client_id="cid", client_secret="csecret")
 
 
@@ -157,11 +163,11 @@ async def test_registration_refuses_a_wider_grant_than_we_pinned(
     monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
     store = InMemorySecretStore()
     with pytest.raises(RemoteAuthError) as caught:
-        await ensure_client(store, FS_MCP, redirect_uri=REDIRECT)
+        await ensure_client(store, STRICT, redirect_uri=REDIRECT)
     assert caught.value.code == "scope_escalation"
     assert "OAuth2Delete" not in caught.value.message, "scope names are for the log, not the user"
     with pytest.raises(SecretNotFoundError):
-        await store.get(client_secret_ref(FS_MCP.name))  # nothing was stored
+        await store.get(client_secret_ref(STRICT.name))  # nothing was stored
 
 
 # ------------------------------------------------------------------- authorize
@@ -174,7 +180,7 @@ def test_authorize_url_pins_scope_and_carries_pkce() -> None:
     assert url.startswith("https://mcp-auth.labs.onshape.app/authorize?")
     assert "code_challenge_method=S256" in url
     assert "scope=OAuth2Read+OAuth2Write" in url
-    assert "resource=https%3A%2F%2Ffs-mcp.labs.onshape.app" in url
+    assert "resource=https%3A%2F%2Ffs-mcp.labs.onshape.app%2Fmcp" in url
     assert "OAuth2Delete" not in url and "OAuth2ReadPII" not in url
 
 
@@ -204,7 +210,13 @@ async def test_exchange_sends_the_verifier_and_stores_an_expiry(
     assert seen["code_verifier"] == "v"
     assert seen["client_secret"] == "csecret"
     assert seen["resource"] == FS_MCP.resource
-    assert token == HostedToken(access_token="at", refresh_token="rt", expires_at=4599.0)
+    assert token == HostedToken(
+        access_token="at",
+        refresh_token="rt",
+        expires_at=4599.0,
+        resource=FS_MCP.resource,
+        scopes=FS_MCP.scopes,
+    )
 
 
 async def test_exchange_refuses_a_token_granting_delete(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,7 +227,7 @@ async def test_exchange_refuses_a_token_granting_delete(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
     with pytest.raises(RemoteAuthError) as caught:
-        await exchange_code(FS_MCP, CLIENT, code="c", code_verifier="v", redirect_uri=REDIRECT)
+        await exchange_code(STRICT, CLIENT, code="c", code_verifier="v", redirect_uri=REDIRECT)
     assert caught.value.code == "scope_escalation"
 
 
@@ -261,8 +273,59 @@ async def test_refresh_still_refuses_broader_returned_scopes(
 
     monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
     with pytest.raises(RemoteAuthError) as caught:
-        await refresh_token(FS_MCP, CLIENT, HostedToken("at1", "rt1", 0.0), now=1.0)
+        await refresh_token(STRICT, CLIENT, HostedToken("at1", "rt1", 0.0), now=1.0)
     assert caught.value.code == "scope_escalation"
+
+
+async def test_fs_mcp_accepts_its_vendors_wider_grant_and_records_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR-035 §4 amendment (SOLUSDEV-330): a subscribed account always gets all
+    four scopes from mcp-auth. fs-mcp accepts and records them; Delete/ReadPII stay
+    unreachable because SOL only ever sees the allowlisted tools."""
+
+    def handler(_url: str, _kwargs: dict[str, Any]) -> httpx.Response:
+        return _json_response(
+            200, {"access_token": "at", "refresh_token": "rt", "expires_in": 60, "scope": ALL_FOUR}
+        )
+
+    monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
+    exchanged = await exchange_code(
+        FS_MCP, CLIENT, code="c", code_verifier="v", redirect_uri=REDIRECT, now=0.0
+    )
+    refreshed = await refresh_token(FS_MCP, CLIENT, exchanged, now=0.0)
+    for token in (exchanged, refreshed):
+        assert token.scopes == tuple(sorted(ALL_FOUR.split()))
+    assert HostedToken.from_json(refreshed.to_json()) == refreshed
+
+
+async def test_fs_mcp_refuses_a_scope_beyond_the_approved_two(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Security review M1: the amendment accepts Delete and ReadPII, the two scopes
+    observed live. Anything else Onshape adds later (purchase, share) is a new
+    decision, so it is refused and nothing is stored."""
+
+    def handler(_url: str, _kwargs: dict[str, Any]) -> httpx.Response:
+        return _json_response(
+            200, {"access_token": "at", "expires_in": 60, "scope": ALL_FOUR + " OAuth2Purchase"}
+        )
+
+    monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
+    with pytest.raises(RemoteAuthError) as caught:
+        await exchange_code(FS_MCP, CLIENT, code="c", code_verifier="v", redirect_uri=REDIRECT)
+    assert caught.value.code == "scope_escalation"
+
+
+async def test_fs_mcp_registration_accepts_the_wider_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(_url: str, _kwargs: dict[str, Any]) -> httpx.Response:
+        return _json_response(201, {"client_id": "cid", "scope": ALL_FOUR})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
+    client = await ensure_client(InMemorySecretStore(), FS_MCP, redirect_uri=REDIRECT)
+    assert client.client_id == "cid"
 
 
 async def test_refresh_takes_a_rotated_refresh_token(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -338,6 +401,63 @@ def test_token_round_trips_as_one_atomic_value() -> None:
     careful write ORDER; one value cannot half-land."""
     token = HostedToken("at", "rt", 4599.0)
     assert HostedToken.from_json(token.to_json()) == token
+
+
+def test_a_grant_remembers_the_resource_it_was_issued_for() -> None:
+    token = HostedToken("at", "rt", 4599.0, resource=FS_MCP.resource)
+    assert load_token(token.to_json(), FS_MCP) == token
+
+
+async def test_a_refreshed_grant_is_bound_to_the_pinned_resource(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(_url: str, _kwargs: dict[str, Any]) -> httpx.Response:
+        return _json_response(200, {"access_token": "at2", "expires_in": 60})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _transport(handler))
+    fresh = await refresh_token(FS_MCP, CLIENT, HostedToken("at1", "rt1", 0.0), now=0.0)
+    assert fresh.resource == FS_MCP.resource
+
+
+@pytest.mark.parametrize("stored_resource", ["", "https://fs-mcp.labs.onshape.app"])
+def test_a_grant_for_a_retired_resource_asks_for_a_reconnect(stored_resource: str) -> None:
+    """SOLUSDEV-330. Onshape retired fs-mcp's bare-origin resource identifier.
+    A grant issued for it (or stored before grants recorded one) is refused by
+    the server, so it must say "reconnect" instead of failing as a 401."""
+    raw = HostedToken("at", "rt", time.time() + 3600, resource=stored_resource).to_json()
+    with pytest.raises(RemoteAuthError) as caught:
+        load_token(raw, FS_MCP)
+    assert caught.value.code == "reconnect_required"
+    assert caught.value.retryable is False
+    assert "Reconnect FeatureScript" in caught.value.message
+
+
+async def test_a_retired_grant_is_deleted_not_just_refused() -> None:
+    """Security review L4: a refresh token for a retired resource is useless to us
+    and still a live credential at the vendor, so it does not stay at rest."""
+    store = InMemorySecretStore()
+    ref = token_secret_ref("source/abc/onshape", FS_MCP.name)
+    await store.put(ref, HostedToken("at", "rt", 0.0, resource="https://old").to_json())
+    with pytest.raises(RemoteAuthError) as caught:
+        await load_grant(store, ref, FS_MCP)
+    assert caught.value.code == "reconnect_required"
+    with pytest.raises(SecretNotFoundError):
+        await store.get(ref)
+
+
+async def test_a_current_grant_loads_and_stays() -> None:
+    store = InMemorySecretStore()
+    ref = token_secret_ref("source/abc/onshape", FS_MCP.name)
+    token = HostedToken("at", "rt", 0.0, resource=FS_MCP.resource)
+    await store.put(ref, token.to_json())
+    assert await load_grant(store, ref, FS_MCP) == token
+    assert await store.get(ref)
+
+
+def test_an_unreadable_grant_asks_for_a_reconnect() -> None:
+    with pytest.raises(RemoteAuthError) as caught:
+        load_token("not json", FS_MCP)
+    assert caught.value.code == "reconnect_required"
 
 
 def test_expiry_uses_a_skew_so_a_token_cannot_die_in_flight() -> None:

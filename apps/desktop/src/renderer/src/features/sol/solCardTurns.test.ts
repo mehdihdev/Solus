@@ -407,12 +407,19 @@ describe('resume after a card', () => {
     await waitFor(() => expect(sent()).toHaveLength(1))
   })
 
-  it('never follows a card whose flag is off, or a rejected row with no card', async () => {
+  it('never follows a rejection of a card whose flag is off, or of a row with no card', async () => {
     seed(row('k1', 'hardware.add_parts', { ...CARD, resumes: false }), row('k2', 'onshape.x'))
     const chat = chatOn()
-    await act(() => chat.current.decide('k1', 'approve', 'do'))
+    await act(() => chat.current.decide('k1', 'reject', 'do'))
     await act(() => chat.current.decide('k2', 'reject', 'do'))
     expect(sent()).toHaveLength(0)
+  })
+
+  it('follows an approval of a card whose flag is off (SOLUSDEV-330: every approval resumes)', async () => {
+    seed(row('k1', 'hardware.add_parts', { ...CARD, resumes: false }))
+    const chat = chatOn()
+    await act(() => chat.current.decide('k1', 'approve', 'do'))
+    expect(sent()).toHaveLength(1)
   })
 })
 

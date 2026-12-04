@@ -1,10 +1,15 @@
-"""One explicit-part blind cut, built from observed built-in schema and verified after writing."""
+"""Blind extrusions built from observed built-in schema and verified after writing.
+
+`extrude_cut` REMOVEs from one explicit part. SOLUSDEV-330 adds `extrude_new`, the
+same verified feature with operationType NEW and no boolean target, so SOL can add
+a new part (e.g. a sensor pad) natively instead of through a throwaway sandbox.
+"""
 
 import hashlib
 import json
 import re
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -25,24 +30,34 @@ FEATURE_ID_RE = re.compile(r"[A-Za-z0-9_+/-]{1,64}")
 FeatureIdentity = Annotated[str, Field(pattern=r"^[A-Za-z0-9_+/-]{1,64}$")]
 
 
-class CutArgs(BaseModel):
+class NewBodyArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
     document_id: Identity
     element_id: Identity
     workspace_id: Identity | None = None
     sketch_feature_id: FeatureIdentity
-    part_id: Identity
     name: Annotated[str, Field(min_length=1, max_length=120)]
     depth_mm: Annotated[float, Field(gt=0, le=10000)]
     opposite_direction: bool
 
 
-_ENUMS = {
-    "bodyType": ("ExtendedToolBodyType", "SOLID"),
-    "operationType": ("NewBodyOperationType", "REMOVE"),
-    "endBound": ("BoundingType", "BLIND"),
-}
+class CutArgs(NewBodyArgs):
+    part_id: Identity
+
+
+REMOVE = "REMOVE"
+NEW = "NEW"
+
+
+def _enums(operation: str) -> dict[str, tuple[str, str]]:
+    return {
+        "bodyType": ("ExtendedToolBodyType", "SOLID"),
+        "operationType": ("NewBodyOperationType", operation),
+        "endBound": ("BoundingType", "BLIND"),
+    }
+
+
 _TYPES = {
     "entities": "BTParameterSpecQuery-174",
     "booleanScope": "BTParameterSpecQuery-174",
@@ -56,15 +71,15 @@ def _invalid(message: str) -> ConnectorError:
     return ConnectorError("api_error", message)
 
 
-def _unverified() -> ConnectorError:
+def _unverified(what: str = "cut") -> ConnectorError:
     return ConnectorError(
         "mutation_unverified",
-        "The cut may have been applied, but its result could not be verified. "
+        f"The {what} may have been applied, but its result could not be verified. "
         "Inspect the Onshape feature tree before retrying.",
     )
 
 
-def _verify_spec(body: Any) -> dict[str, Any]:
+def _verify_spec(body: Any, operation: str = REMOVE) -> dict[str, Any]:
     specs = _read_messages(body.get("featureSpecs") if isinstance(body, dict) else None)
     matching = [spec for spec in specs if spec.get("featureType") == "extrude"]
     if len(matching) != 1 or matching[0].get("namespace") != "":
@@ -75,7 +90,7 @@ def _verify_spec(body: Any) -> dict[str, Any]:
             raise _invalid("The built-in cut parameter specification has changed")
     if parameters["depth"].get("quantityType") != "LENGTH":
         raise _invalid("The cut depth must be a length quantity")
-    for identity, (enum, value) in _ENUMS.items():
+    for identity, (enum, value) in _enums(operation).items():
         parameter = parameters.get(identity, {})
         options = parameter.get("options")
         if (
@@ -122,25 +137,40 @@ def _healthy(body: dict[str, Any], feature: dict[str, Any]) -> bool:
 
 @dataclass(frozen=True)
 class _Cut:
-    args: CutArgs
+    args: NewBodyArgs
     base: str
     workspace: str
     tree: dict[str, Any]
     sketch: dict[str, Any]
-    part: dict[str, Any]
+    #: The one REMOVE target; None for a NEW body, which merges into nothing.
+    part: dict[str, Any] | None
     spec_fingerprint: str
     defaults: dict[str, Any]
+    operation: str = REMOVE
+    #: Part ids before a NEW body, so the write can report the part it created.
+    parts_before: frozenset[str] = frozenset()
 
     @classmethod
     async def observe(
-        cls, connector: OnshapeConnector, client: httpx.AsyncClient, raw: dict[str, Any]
+        cls,
+        connector: OnshapeConnector,
+        client: httpx.AsyncClient,
+        raw: dict[str, Any],
+        *,
+        operation: str = REMOVE,
     ) -> "_Cut":
+        model = CutArgs if operation == REMOVE else NewBodyArgs
         try:
             # The in-process wrapper adds its authorized document menu after
             # caller schema validation. No other unknown field is accepted.
-            args = CutArgs.model_validate({k: v for k, v in raw.items() if k != "_documents"})
+            args = model.model_validate({k: v for k, v in raw.items() if k != "_documents"})
         except ValidationError:
-            raise ConnectorError("config_invalid", "Invalid scoped cut arguments") from None
+            raise ConnectorError(
+                "config_invalid",
+                "Invalid scoped cut arguments"
+                if operation == REMOVE
+                else "Invalid new-part arguments",
+            ) from None
         if not args.name.strip() or not args.name.isprintable():
             raise ConnectorError("config_invalid", "The cut name must be printable and nonempty")
         workspace = await workspace_for(connector, client, args.model_dump(exclude_none=True))
@@ -171,7 +201,11 @@ class _Cut:
             not isinstance(part, dict) or not isinstance(part.get("partId"), str) for part in parts
         ):
             raise _invalid("Onshape returned malformed part identities")
-        target = [part for part in parts if part["partId"] == args.part_id]
+        target = (
+            [part for part in parts if part["partId"] == args.part_id]
+            if isinstance(args, CutArgs)
+            else [None]
+        )
         if len(target) != 1:
             raise _invalid("The cut requires exactly one observed target part")
         specs = await connector.immutable_feature_specs(
@@ -181,7 +215,7 @@ class _Cut:
             microversion_id=body["sourceMicroversion"],
             collection="partstudios",
         )
-        spec = _verify_spec(specs)
+        spec = _verify_spec(specs, operation)
         try:
             canonical = json.dumps(
                 {
@@ -198,12 +232,23 @@ class _Cut:
         defaults = {
             p["parameterId"]: stable_spec(p.get("defaultValue")) for p in _live_parameters(spec)
         }
-        return cls(args, base, workspace, body, matching[0], target[0], fingerprint, defaults)
+        return cls(
+            args,
+            base,
+            workspace,
+            body,
+            matching[0],
+            target[0],
+            fingerprint,
+            defaults,
+            operation,
+            frozenset(part["partId"] for part in parts),
+        )
 
     def parameters(self) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = [
             {"btType": "BTMParameterEnum-145", "parameterId": key, "enumName": enum, "value": value}
-            for key, (enum, value) in _ENUMS.items()
+            for key, (enum, value) in _enums(self.operation).items()
         ]
         result.extend(
             [
@@ -214,16 +259,9 @@ class _Cut:
                         {
                             "btType": "BTMIndividualSketchRegionQuery-140",
                             "featureId": self.args.sketch_feature_id,
-                        }
-                    ],
-                },
-                {
-                    "btType": "BTMParameterQueryList-148",
-                    "parameterId": "booleanScope",
-                    "queries": [
-                        {
-                            "btType": "BTMIndividualQuery-138",
-                            "deterministicIds": [self.args.part_id],
+                            # As when the sketch itself is picked in Onshape: a loop inside
+                            # another (a bolt hole in a plate) stays a hole, not a slug.
+                            "filterInnerLoops": True,
                         }
                     ],
                 },
@@ -237,13 +275,28 @@ class _Cut:
                     "parameterId": "oppositeDirection",
                     "value": self.args.opposite_direction,
                 },
-                {
-                    "btType": "BTMParameterBoolean-144",
-                    "parameterId": "defaultScope",
-                    "value": False,
-                },
             ]
         )
+        if isinstance(self.args, CutArgs):
+            result.extend(
+                [
+                    {
+                        "btType": "BTMParameterQueryList-148",
+                        "parameterId": "booleanScope",
+                        "queries": [
+                            {
+                                "btType": "BTMIndividualQuery-138",
+                                "deterministicIds": [self.args.part_id],
+                            }
+                        ],
+                    },
+                    {
+                        "btType": "BTMParameterBoolean-144",
+                        "parameterId": "defaultScope",
+                        "value": False,
+                    },
+                ]
+            )
         return result
 
     def payload(self) -> dict[str, Any]:
@@ -308,29 +361,44 @@ async def preview_cut(
 
 
 def preview_rows(cut: _Cut) -> list[dict[str, Any]]:
+    """The approval card. A cut keeps its original row order exactly."""
+    args = cut.args
+    is_cut = isinstance(args, CutArgs)
+    target = (
+        [("Only target part", f"{(cut.part or {}).get('name', '')} / {args.part_id}")]
+        if isinstance(args, CutArgs)
+        else []
+    )
+    operation = (
+        "REMOVE; defaultScope=false; one explicit target part"
+        if is_cut
+        else "NEW; creates a new part, merged into no existing part"
+    )
     values = [
-        ("Cut", cut.args.name),
-        ("Part Studio", f"{cut.args.document_id} / {cut.workspace} / {cut.args.element_id}"),
+        ("Cut" if is_cut else "New part", args.name),
+        ("Part Studio", f"{args.document_id} / {cut.workspace} / {args.element_id}"),
         ("Source microversion", cut.tree["sourceMicroversion"]),
         ("Built-in specification fingerprint", cut.spec_fingerprint),
         (
             "Sketch regions",
-            f"All sketch regions: {cut.sketch.get('name', '')} / {cut.args.sketch_feature_id}",
+            f"All sketch regions: {cut.sketch.get('name', '')} / {args.sketch_feature_id}",
         ),
-        ("Only target part", f"{cut.part.get('name', '')} / {cut.args.part_id}"),
-        ("Blind depth", f"{cut.args.depth_mm} mm"),
-        ("Opposite direction", str(cut.args.opposite_direction).lower()),
-        ("Operation and scope", "REMOVE; defaultScope=false; one explicit target part"),
+        *target,
+        ("Blind depth", f"{args.depth_mm} mm"),
+        ("Opposite direction", str(args.opposite_direction).lower()),
+        ("Operation and scope", operation),
     ]
     if any(len(value) > 400 or not value.isprintable() for _, value in values):
         raise _invalid("The cut preview cannot be represented completely")
     return [{"label": label, "before": None, "after": value} for label, value in values]
 
 
-async def extrude_cut(
-    connector: OnshapeConnector, client: httpx.AsyncClient, args: dict[str, Any]
-) -> dict[str, Any]:
-    cut = await _Cut.observe(connector, client, args)
+def _what(cut: _Cut) -> str:
+    return "cut" if cut.operation == REMOVE else "new part"
+
+
+async def _write(connector: OnshapeConnector, client: httpx.AsyncClient, cut: _Cut) -> str:
+    """POST the observed feature once and verify it; never replay an uncertain write."""
     require_matching_preview(preview_rows(cut))
     old_ids = {feature["featureId"] for feature in _features(cut.tree)}
     try:
@@ -355,12 +423,21 @@ async def extrude_cut(
         after = await connector.get_json(client, f"{cut.base}/features", what="cut verification")
         cut.verify(after, identity)
     except (ConnectorError, httpx.HTTPError, ValueError, TypeError) as error:
-        raise _unverified() from error
+        raise _unverified(_what(cut)) from error
+    return identity
+
+
+async def extrude_cut(
+    connector: OnshapeConnector, client: httpx.AsyncClient, args: dict[str, Any]
+) -> dict[str, Any]:
+    cut = await _Cut.observe(connector, client, args)
+    identity = await _write(connector, client, cut)
+    observed = cast(CutArgs, cut.args)  # observe() validated CutArgs for REMOVE
     return {
         "feature_id": identity,
-        "name": cut.args.name,
+        "name": observed.name,
         "feature_type": "extrude",
-        "part_id": cut.args.part_id,
+        "part_id": observed.part_id,
     }
 
 
@@ -368,13 +445,74 @@ CUT_OPERATIONS = (
     OnshapeOperation(
         name="onshape.extrude_cut",
         description=(
-            "Add a blind REMOVE extrusion using all regions of an existing sketch, "
+            "Add a blind REMOVE extrusion using an existing sketch's regions (a loop inside "
+            "another stays uncut, as in Onshape), "
             "limited to one observed target part. Preview and approval required."
         ),
         params=CutArgs.model_json_schema(),
         returns={"type": "object"},
         run=extrude_cut,
         preview=preview_cut,
+        requires_confirmation=True,
+        tags=("onshape", "write"),
+    ),
+)
+
+
+async def preview_new_body(
+    connector: OnshapeConnector, client: httpx.AsyncClient, args: dict[str, Any]
+) -> list[dict[str, Any]]:
+    return preview_rows(await _Cut.observe(connector, client, args, operation=NEW))
+
+
+async def extrude_new(
+    connector: OnshapeConnector, client: httpx.AsyncClient, args: dict[str, Any]
+) -> dict[str, Any]:
+    body = await _Cut.observe(connector, client, args, operation=NEW)
+    identity = await _write(connector, client, body)
+    try:
+        parts = await connector.get_json(
+            client,
+            element_base_path("parts", body.args.document_id, body.workspace, body.args.element_id),
+            what="new part identities",
+        )
+        created = sorted(
+            part["partId"]
+            for part in parts
+            if isinstance(part, dict)
+            and isinstance(part.get("partId"), str)
+            and part["partId"] not in body.parts_before
+        )
+    except (ConnectorError, httpx.HTTPError, TypeError):
+        raise _unverified("new part") from None
+    if not created:
+        raise _unverified("new part")
+    return {
+        "feature_id": identity,
+        "name": body.args.name,
+        "feature_type": "extrude",
+        "new_part_ids": created,
+    }
+
+
+NEW_BODY_OPERATIONS = (
+    OnshapeOperation(
+        name="onshape.extrude_new",
+        description=(
+            "Add a blind NEW-body extrusion using an existing sketch's regions (a loop inside "
+            "another, such as a bolt or lens hole in a plate, stays a hole): "
+            "creates a new solid part in this Part Studio of the person's model, merged "
+            "into no existing part. To add geometry to their model (e.g. a sensor pad), "
+            "use find_planar_faces -> create_circle_sketch -> this -> insert_part -> a "
+            "connector on each part -> move_instance snap -> fastened mate; "
+            "onshape_fs.create_geometry builds only in FeatureScript's own sandbox "
+            "and its branch is not kept. Preview and approval required; returns the new "
+            "part ids."
+        ),
+        params=NewBodyArgs.model_json_schema(),
+        returns={"type": "object"},
+        run=extrude_new,
+        preview=preview_new_body,
         requires_confirmation=True,
         tags=("onshape", "write"),
     ),

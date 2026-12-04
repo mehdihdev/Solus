@@ -12,36 +12,15 @@
 //   text node + Copy button, §10.3); inline code keeps react-markdown's <code>.
 // Typography lives in main.css under `.sol-md`, design tokens only.
 import { memo } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import { CodeBlock } from './CodeBlock'
+import ReactMarkdown from 'react-markdown'
+import { PillContext, markCitations, type CitePills } from './citeText'
+import { COMPONENTS, REMARK_PLUGINS, urlTransform } from './markdownParts'
 import { splitSettled, stableTail } from './markdownSplit'
-
-const REMARK_PLUGINS = [remarkGfm]
-
-/** The structural slice of a hast node this module reads. */
-interface HastNode {
-  readonly type: string
-  readonly value?: string
-  readonly children?: readonly HastNode[]
-}
-
-/** A hast subtree's plain text — what the block shows and copies. */
-export function hastText(node: HastNode | undefined): string {
-  if (!node) return ''
-  if (node.type === 'text') return node.value ?? ''
-  return (node.children ?? []).map(hastText).join('')
-}
-
-export const COMPONENTS: Components = {
-  a: ({ children }) => <span className="sol-md-link">{children}</span>,
-  img: () => null,
-  // A fence's content ends with its newline; the block neither shows nor copies it.
-  pre: ({ node }) => <CodeBlock kind="code" text={hastText(node).replace(/\n$/, '')} />
-}
 
 export interface SolMarkdownProps {
   content: string
+  /** SOLUSDEV-330: given, verified tokens show as named pills and every other token is dropped. */
+  pills?: CitePills
 }
 
 // One parse. memo: its string only changes when a block settles (or the tail
@@ -49,7 +28,12 @@ export interface SolMarkdownProps {
 const Blocks = memo(function Blocks({ content }: SolMarkdownProps): React.JSX.Element | null {
   if (!content) return null
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} skipHtml components={COMPONENTS}>
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      skipHtml
+      components={COMPONENTS}
+      urlTransform={urlTransform}
+    >
       {content}
     </ReactMarkdown>
   )
@@ -61,13 +45,17 @@ const Blocks = memo(function Blocks({ content }: SolMarkdownProps): React.JSX.El
 // container keeps the block-margin rules identical across the seam. memo on
 // the outer component skips every settled MESSAGE entirely.
 export const SolMarkdown = memo(function SolMarkdown({
-  content
+  content,
+  pills
 }: SolMarkdownProps): React.JSX.Element {
-  const { settled, tail } = splitSettled(content)
+  const marked = pills ? markCitations(content, pills.citations, pills.labels) : content
+  const { settled, tail } = splitSettled(marked)
   return (
-    <div className="sol-md" style={{ fontSize: 12.5, lineHeight: 1.6 }}>
-      <Blocks content={settled} />
-      <Blocks content={stableTail(tail)} />
-    </div>
+    <PillContext.Provider value={pills ?? null}>
+      <div className="sol-md" style={{ fontSize: 12.5, lineHeight: 1.6 }}>
+        <Blocks content={settled} />
+        <Blocks content={stableTail(tail)} />
+      </div>
+    </PillContext.Provider>
   )
 })

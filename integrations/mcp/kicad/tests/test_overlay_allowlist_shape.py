@@ -41,21 +41,48 @@ def test_allowlist_is_the_complete_draft_in_one_file() -> None:
     names = {tool.name for tool in _parsed().tools}
     assert names == READ_ROSTER | WRITE_ROSTER
     assert {"export_spice_netlist", "export_schematic_pdf", "export_board_pdf"} <= names
+    # SOLUSDEV-330: the PCB layout tools, approved in chat 2026-11-30
+    assert {
+        "sync_board_from_schematic",
+        "set_board_outline",
+        "place_footprints",
+        "add_tracks",
+        "add_zone",
+        "check_board_drc",
+        "render_board",
+        "export_board_glb",
+        "get_board_geometry",
+    } <= names
 
 
-def test_only_the_pdf_exports_return_an_image() -> None:
+def test_only_the_pdf_exports_and_the_3d_render_return_an_image() -> None:
     """SOLUSDEV-321 P5 (R102, R125): `returns_image` marks the two exports SOL's render reads, and
     no other entry: only their artifact is ever consumed as an image, and the cloud keeps them off
-    the model's tool list. Both stay unconfirmed reads with a reviewable reason."""
+    the model's tool list. Both stay unconfirmed reads with a reviewable reason. SOLUSDEV-330 adds
+    `render_board` (the isometric 3D PNG) on the same terms."""
     by_name = {tool.name: tool for tool in _parsed().tools}
     flagged = {name for name, tool in by_name.items() if tool.returns_image}
-    assert flagged == {"export_schematic_pdf", "export_board_pdf"}
+    assert flagged == {"export_schematic_pdf", "export_board_pdf", "render_board"}
     for name in flagged:
         reason = by_name[name].reason
         assert by_name[name].requires_confirmation is False
         assert reason is not None and "ratification" in reason
     specs = validate_inventory(_hello(sorted(by_name)), load_allowlist(MCP_ROOT))
     assert {spec.remote_name for spec in specs if spec.returns_image} == flagged
+
+
+def test_only_the_board_glb_export_returns_a_model() -> None:
+    """SOLUSDEV-330: `returns_model` marks the one export whose artifact is a GLB the orbit
+    viewer loads; it is an unconfirmed, ratified-reason read like `render_board`."""
+    entries = {
+        entry["name"]: entry for entry in yaml.safe_load(ALLOWLIST_YAML.read_text())["tools"]
+    }
+    assert {name for name, entry in entries.items() if entry.get("returns_model")} == {
+        "export_board_glb"
+    }
+    entry = entries["export_board_glb"]
+    assert entry["requires_confirmation"] is False and "returns_image" not in entry
+    assert entry["reason"].endswith("approved in chat 2026-12-02 (SOLUSDEV-330)")
 
 
 def test_read_roster_entries_are_unconfirmed_reads_with_reasons() -> None:
@@ -136,3 +163,18 @@ def test_validate_inventory_drops_tools_outside_the_allowlist() -> None:
         allowlist,
     )
     assert {spec.remote_name for spec in specs} == READ_ROSTER
+
+
+def test_board_writes_are_confirmation_gated_and_board_reads_are_not() -> None:
+    """SOLUSDEV-330: every PCB write is previewed and approved; the DRC and the render never
+    write the design."""
+    by_name = {tool.name: tool for tool in _parsed().tools}
+    writes = {"sync_board_from_schematic", "set_board_outline", "place_footprints", "add_tracks",
+              "add_zone"}  # fmt: skip
+    for name in writes:
+        assert by_name[name].requires_confirmation is True, name
+        assert by_name[name].reason, name
+    for name in ("check_board_drc", "render_board", "get_board_geometry"):
+        assert by_name[name].requires_confirmation is False, name
+    assert "approved in chat 2026-12-01 (SOLUSDEV-330)" in ALLOWLIST_YAML.read_text()
+    assert "approved in chat 2026-11-30 (SOLUSDEV-330)" in ALLOWLIST_YAML.read_text()

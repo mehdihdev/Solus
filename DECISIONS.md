@@ -1015,6 +1015,14 @@ not posture:
    `OAuth2Delete` and `OAuth2ReadPII`, both forbidden on the record: Delete would let a confused
    agent wipe a customer's document). Scopes requested are the spec's own, minimised and
    recorded; a grant returned WIDER than requested is refused and never stored.
+   **Amended 2026-11-24 (SOLUSDEV-330; approved in-chat):** Onshape's mcp-auth host ignores
+   the requested scope for a subscribed account and grants OAuth2Read OAuth2Write OAuth2Delete
+   OAuth2ReadPII. For a spec that names such a vendor (`accepts_wider_grant`, fs-mcp only), a
+   wider grant is ACCEPTED and stored, with the granted scopes recorded and logged. Delete and
+   ReadPII remain unreachable by construction: the token is resource-bound to fs-mcp and sent
+   nowhere else, SOL can call only the Solus-authored tool allowlist (no delete, no account
+   tools), and every mutating tool still needs the human confirmation card. Every other hosted
+   spec keeps the original rule: a wider grant is refused and never stored.
 5. **Tokens are per customer, held on their connection, and never Solus's.** The grant identifies the
    CUSTOMER: the server acts as them, under their own vendor sign-in, spending their own API
    allocation. The token is stored in the SecretStore under a ref derived from the connected
@@ -1383,6 +1391,10 @@ verification), annual allowance 2,500, quiet period 90 s.
 - One new local capability (synthetic input) is gated to KiCad, a declared sandbox-posture change that triggers a PROVENANCE re-review of the fork.
 
 **ADR-040 amendment (2026-10-24, SOLUSDEV-319; approved in-chat against the concrete text below):** Decision §1 gains step (d): after a successful Revert, save the (now clean, reloaded) sheet once more in KiCad, so the file on disk is in KiCad's canonical form and the next live edit's pre-save does not change it. The tool returns the fingerprint of the file after that save. If step (d) fails, the edit stands (KiCad shows it) and the result says the next live edit may need one retry. Vocabulary is unchanged (Save is already in §2).
+
+**ADR-040 amendment 2 (2026-11-30, SOLUSDEV-330; approved in-chat against the concrete text below):** The handshake also covers an open KiCad board. For a `.kicad_pcb` in the workspace whose editor lock exists, the fork may run the same save → write → Revert → re-save steps against the window titled exactly "<board> — PCB Editor" in the `kicad` or `pcbnew` process. The Revert confirmation must name the exact board path. Vocabulary, argv passing, frontmost checks, the Accessibility requirement, preview disclosure, refusals, strict stale checks and the macOS-only scope are unchanged from §1–7 and the first amendment. Moving board edits to KiCad's IPC API is a separate future decision.
+
+**ADR-040 amendment 3 (2026-12-01, SOLUSDEV-330; approved in-chat against the concrete text below):** After a confirmed reload, the fork may click the editor's View zoom-to-fit item (Schematic Editor: "Zoom to All Objects"; PCB Editor: its zoom-to-fit item) so the change stays in view. View only, no edit; a missing item never fails the write. §2's vocabulary otherwise stands.
 
 ## ADR-041: SOL drives desktop tools through a gated pointer and keyboard loop
 
