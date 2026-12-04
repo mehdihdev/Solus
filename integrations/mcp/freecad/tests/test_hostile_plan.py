@@ -324,7 +324,7 @@ DISPLAY_CHANGING = [
 @pytest.mark.parametrize("bad", DISPLAY_CHANGING)
 def test_save_path_the_card_would_rewrite_is_refused(bad: str) -> None:
     plan = camera_mount_plan()
-    _op(plan, "keep")["path"] = f"cad/{bad}.FCStd"
+    _op(plan, "keep")["path"] = f"cad/{bad}/mount.FCStd"
     assert _code(plan) == "bad_path"
 
 
