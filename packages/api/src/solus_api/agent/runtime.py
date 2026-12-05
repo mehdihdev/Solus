@@ -916,6 +916,14 @@ def _register_bridge_tools(
         # §10.1: marks the plan-snapshot `code.exec` only; every other tool is a no-op.
         register_owned_routine(registered, family="command")
         registry.register(registered)
+    # ADR-046 item 6: SOL trial-builds a design plan with no card. The read tool invokes the
+    # raw build tool directly with `dry_run` forced true by Solus code (a dry run builds only in
+    # a hidden scratch document); the build itself stays gated and parks the one card.
+    from solus_api.agent.tools.design_dry_run import design_dry_run_for
+
+    dry_run_tool = design_dry_run_for(tools)
+    if dry_run_tool is not None:
+        registry.register(dry_run_tool)
     return environments
 
 

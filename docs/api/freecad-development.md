@@ -843,3 +843,15 @@ parking and again before execution; argument-only approval is refused). The card
 `rows` (section 6) plus the image of the scratch result when the renderer provides one. The
 tools are never auto-run in Build or Guide mode. Each tool call emits the data-collection
 events defined in the event schema; no event carries paths, labels or design contents.
+
+### `design.dry_run` (Solus builtin read, no card; ADR-046 item 6)
+
+Registered beside `freecad.build_design` whenever that tool is live
+(`agent/tools/design_dry_run.py`). Input: `build_design`'s input without `dry_run`. Solus code
+forwards the call to the raw build tool with `dry_run: true` forced (the model cannot turn it
+off), refuses any reply that is not a dry run, and returns only
+`{plan_fingerprint, document, rows, metrics, warnings, next}` (result cap 12,000 characters). A
+refused plan reaches SOL as the same INVALID_ARGS reason as the card path. The design brief's
+procedure tells SOL to dry-run, fix interference and loose sketches, and only then call
+`build_design`, which still parks the one card. SOLUSDEV-331 live finding: a parked card showed
+1,154 mm³ of interference that SOL never saw.
