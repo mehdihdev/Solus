@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import args, documents, fc, features, paths, place, preview, protocol, sketch, state
+from . import args, documents, fc, features, paths, place, present, preview, protocol, sketch, state
 from ._ops import fingerprint, models, rows, validate
 from .context import BuildContext
 from .selectors import SelectorError
@@ -240,16 +240,6 @@ def _hide_consumed_sketches(doc: Any) -> None:
             obj.Visibility = False
 
 
-def _fit_view(doc: Any) -> None:
-    gui = fc.gui()
-    if gui is None:
-        return
-    try:
-        gui.SendMsgToActiveView("ViewFit")
-    except Exception:  # noqa: BLE001 - cosmetic only; the build is already committed
-        return
-
-
 def _perform_save(ctx: BuildContext, op: models.Save) -> dict[str, Any]:
     target, in_place, relative, _own = _resolve_save(ctx, op, dry_run=False)
     try:
@@ -271,7 +261,7 @@ def _real_run(
     target = fc.App.newDocument(plan.document) if doc is None else doc
     ctx = BuildContext(doc=target, workspace=workspace, plan=plan, deadline=deadline)
     built = _build_in_transaction(ctx, plan, created=created)
-    _fit_view(target)
+    present.show_result(fc.gui(), target.Name, created=created)
     save_op = _save_op(plan)
     saved = _perform_save(ctx, save_op) if save_op is not None else None
     return {
