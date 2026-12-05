@@ -259,6 +259,7 @@ class SourceType(enum.StrEnum):
     ROS = "ros"
     ALTIUM = "altium"  # committed-export EDA connector (SOLUSDEV-102)
     LOCAL = "local"  # a working copy on one machine, scanned over the bridge (SOLUSDEV-249)
+    FREECAD = "freecad"  # mechanical CAD from a saved .FCStd (SOLUSDEV-331)
 
 
 class SourceStatus(enum.StrEnum):

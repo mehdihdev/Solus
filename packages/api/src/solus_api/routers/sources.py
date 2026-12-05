@@ -633,7 +633,8 @@ async def enqueue_sync(
         job_id,
         acting_user_id=ctx.user.id,
         inline_only=inline_only
-        or source.type in {SourceType.LOCAL, SourceType.KICAD, SourceType.ALTIUM},
+        or source.type
+        in {SourceType.LOCAL, SourceType.KICAD, SourceType.ALTIUM, SourceType.FREECAD},
         unit_key=unit_key,
     )
     response.headers["Location"] = f"/api/v1/jobs/{job_id}"
