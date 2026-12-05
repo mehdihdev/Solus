@@ -167,10 +167,14 @@ def build_sol_registry(
     hardware_bus_writes: bool = False,
     routine_host: Any | None = None,
     node_sync: Any | None = None,
+    sol_mode: SolMode = SolMode.GUIDE,
 ) -> ToolRegistry:
     """Assemble the tool set SOL may invoke for ONE request, each tool bound to the
     request's project scope by Solus code. v1 exposes the W0-04 reference tool; new
     tools are registered here, never proposed by a model.
+
+    `sol_mode` is the requesting user's SOL mode setting (ADR-016), which frames how
+    `design.brief` is explained; callers read it from the user row, never from a model.
 
     `hardware_local` is this API's local runner when it may watch the machine's devices
     (`device_watch.watcher_wanted`, SOLUSDEV-326): only then, and only for a person, are the
@@ -294,7 +298,9 @@ def build_sol_registry(
         from solus_api.agent.tools.builtin import build_builtin_tools
         from solus_api.agent.tools.rail_current import build_rail_current_tool
 
-        for tool in build_builtin_tools(systems, project_id, session_factory=session_factory):
+        for tool in build_builtin_tools(
+            systems, project_id, session_factory=session_factory, sol_mode=sol_mode
+        ):
             registry.register(tool)
         registry.register(build_rail_current_tool(systems, project_id))
     if connectors is not None:
