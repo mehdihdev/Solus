@@ -144,6 +144,7 @@ describe('tool presentation', () => {
     expect(OPEN_LABEL).toEqual({
       kicad: 'Open in KiCad',
       altium: 'Open in Altium',
+      freecad: 'Open in FreeCAD',
       vscode: 'Open in editor',
       system: 'Open'
     })

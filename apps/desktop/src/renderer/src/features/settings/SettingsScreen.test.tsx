@@ -271,3 +271,43 @@ describe('SettingsScreen — Python for local tools (SOLUSDEV-329)', () => {
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
   })
 })
+
+describe('SettingsScreen — FreeCAD add-on (SOLUSDEV-331)', () => {
+  afterEach(() => {
+    delete (window as unknown as { solus?: unknown }).solus
+  })
+
+  it('is absent outside the desktop app', () => {
+    render(<SettingsScreen />)
+    expect(screen.queryByRole('region', { name: 'FreeCAD add-on' })).toBeNull()
+  })
+
+  it('shows the row under the desktop bridge and installs only after consent', async () => {
+    const install = vi.fn(async () => ({
+      ok: true as const,
+      action: 'install' as const,
+      freecad: null,
+      status: { state: 'installed' as const, restartRequired: true, tokenPresent: true },
+      removed: null
+    }))
+    ;(window as unknown as { solus: unknown }).solus = {
+      freecadAddon: {
+        status: vi.fn(async () => ({
+          ok: true as const,
+          action: 'status' as const,
+          freecad: { found: true, version: '26.3' },
+          status: { state: 'not_installed' as const, restartRequired: false, tokenPresent: false },
+          removed: null
+        })),
+        install,
+        uninstall: vi.fn()
+      }
+    }
+    render(<SettingsScreen />)
+    const region = await screen.findByRole('region', { name: 'FreeCAD add-on' })
+    await userEvent.click(await within(region).findByRole('button', { name: 'Set up' }))
+    expect(install).not.toHaveBeenCalled()
+    await userEvent.click(within(region).getByRole('button', { name: 'Install add-on' }))
+    expect(install).toHaveBeenCalledWith({ consent: true })
+  })
+})

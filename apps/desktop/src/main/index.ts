@@ -118,6 +118,7 @@ import { bootDiagnostics, resolveSentryConfig } from './diagnostics/boot'
 import { isAppRendererUrl } from './diagnostics/diagnosticsIpc'
 import { loadSentrySink } from './diagnostics/sentrySink'
 import { registerMcpRuntime } from './mcpRuntime/wiring'
+import { registerFreecadAddon } from './freecadAddon/wiring'
 
 // SOLUSDEV-326: a closed stdout/stderr (launching terminal gone) must not turn
 // console output into an uncaught EPIPE.
@@ -713,6 +714,13 @@ if (!app.requestSingleInstanceLock()) {
       isAllowed: (event) =>
         isMainRendererSender(event) && event.senderFrame === mainWindow?.webContents.mainFrame,
       window: () => mainWindow
+    })
+
+    // SOLUSDEV-331: FreeCAD add-on status/install/uninstall (settings.md) — same sender gate.
+    registerFreecadAddon({
+      ipcMain,
+      isAllowed: (event) =>
+        isMainRendererSender(event) && event.senderFrame === mainWindow?.webContents.mainFrame
     })
 
     startCompanion()

@@ -33,6 +33,7 @@ export const SCAN_FAILED_TEXT = 'Scan failed'
 export const OPEN_LABEL: Readonly<Record<LocalOpenTool, string>> = {
   kicad: 'Open in KiCad',
   altium: 'Open in Altium',
+  freecad: 'Open in FreeCAD',
   vscode: 'Open in editor',
   system: 'Open'
 }
@@ -61,6 +62,7 @@ const TOOL_MARKS: Readonly<Record<string, ToolMark>> = {
   kicad: { mark: 'Ki', color: 'var(--ee)' },
   altium: { mark: 'Al', color: 'var(--ee)' },
   cad: { mark: 'CA', color: 'var(--me)' },
+  freecad: { mark: 'FC', color: 'var(--me)' },
   arduino: { mark: 'Ar', color: 'var(--sw)' },
   python: { mark: 'Py', color: 'var(--sw)' }
 }

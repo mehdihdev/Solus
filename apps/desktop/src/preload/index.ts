@@ -5,6 +5,7 @@ import { createSolBridge } from './solBridge'
 import { createDiagnosticsBridge } from './diagnosticsBridge'
 import { createBenchCamerasBridge } from './benchCamerasBridge'
 import { createMcpRuntimeBridge } from '../main/mcpRuntime/preloadBridge'
+import { createFreecadAddonBridge } from '../main/freecadAddon/preloadBridge'
 import { EXT_CHANNELS } from '../main/extensions/extensions.constants'
 import {
   WINDOW_CAPTION_COLOR_CHANNEL,
@@ -211,6 +212,8 @@ const solus = {
   // SOLUSDEV-329: Python for local tools (mcp-fork-runtime.md §9) — detect,
   // status, the interpreter choice, provision/install with progress pushes.
   mcpRuntime: createMcpRuntimeBridge(ipcRenderer),
+  // SOLUSDEV-331: FreeCAD add-on status / consented install / uninstall (three fixed channels).
+  freecadAddon: createFreecadAddonBridge(ipcRenderer),
   // Extensions (SOLUSDEV-235 / ADR-035, EXT-05): the machine-local bundle cache,
   // developer mode, the window host, and the network egress proxy. The main
   // process re-validates every argument; nothing here holds a credential.

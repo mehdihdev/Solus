@@ -7,7 +7,7 @@
 import { api, type ApiClient } from './client'
 import type { Source } from './resources'
 
-export type LocalOpenTool = 'kicad' | 'altium' | 'vscode' | 'system'
+export type LocalOpenTool = 'kicad' | 'altium' | 'freecad' | 'vscode' | 'system'
 
 /** One project the scan recognised inside the folder (a live `local_*` entity). */
 export interface DetectedProject {
