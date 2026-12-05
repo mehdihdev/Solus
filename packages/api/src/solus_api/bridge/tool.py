@@ -7,11 +7,13 @@ Outcome mapping mirrors `MCPTool.invoke`: transport-shaped failures are
 retryable; companion-reported errors carry their (capped, untrusted) message.
 """
 
+import json
 import logging
+import re
 import shlex
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Final
 
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolError, ToolErrorCode
 from solus_api.agent.tools.tool import ToolException
@@ -23,15 +25,64 @@ from solus_api.bridge.service import dispatch
 logger = logging.getLogger("solus.bridge.tool")
 
 
-def _raise_companion_error(tool_name: str, error: ToolError) -> None:
-    # The companion's error text is untrusted → capped; its code string maps
-    # into the locked ToolErrorCode enum (it already validated as one — the
-    # W0-04 ToolResult parsed at ingress), retryable passes through.
-    raise ToolException(
+#: A fork's structured plan refusal (`invalid_plan: <fixed text>` + `details: <JSON issues>`,
+#: docs/api/freecad-development.md section 8). Only its codes and field paths are read.
+_PLAN_REFUSAL_PREFIX: Final = "invalid_plan: "
+_DETAILS_PREFIX: Final = "details: "
+_ISSUE_PATH: Final = re.compile(r"\$(?:\.[A-Za-z_][A-Za-z0-9_]{0,40}|\[\d{1,4}\]){0,12}")
+_ISSUE_CODE: Final = re.compile(r"[a-z][a-z0-9_]{0,40}")
+_MAX_SHOWN_ISSUES: Final = 8
+
+
+def _plan_issues(message: str) -> list[str]:
+    """`<path>: <code>` for each issue whose path and code have safe shapes; [] otherwise."""
+    for line in message.splitlines()[1:]:
+        if not line.startswith(_DETAILS_PREFIX):
+            continue
+        try:
+            details = json.loads(line[len(_DETAILS_PREFIX) :])
+        except ValueError:
+            return []
+        issues = details.get("issues") if isinstance(details, dict) else None
+        if not isinstance(issues, list):
+            return []
+        shown = []
+        for issue in issues:
+            path = issue.get("path") if isinstance(issue, dict) else None
+            code = issue.get("code") if isinstance(issue, dict) else None
+            if (
+                isinstance(path, str)
+                and isinstance(code, str)
+                and _ISSUE_PATH.fullmatch(path)
+                and _ISSUE_CODE.fullmatch(code)
+            ):
+                shown.append(f"{path}: {code}")
+        return shown[:_MAX_SHOWN_ISSUES]
+    return []
+
+
+def companion_exception(tool_name: str, error: ToolError) -> ToolException:
+    """The ToolException a companion's error becomes.
+
+    The companion's error text is untrusted → capped; its code string maps into the locked
+    ToolErrorCode enum (it already validated as one — the W0-04 ToolResult parsed at ingress),
+    retryable passes through. SOLUSDEV-331: a fork's structured plan refusal becomes
+    INVALID_ARGS with a Solus-composed message naming only validated field paths and codes, so
+    SOL can correct the plan (a complete preview passes an INVALID_ARGS reason on to SOL)."""
+    if error.code is ToolErrorCode.TOOL_ERROR and error.message.startswith(_PLAN_REFUSAL_PREFIX):
+        issues = _plan_issues(error.message)
+        listed = "; ".join(issues) if issues else "no field details were given"
+        message = f"The plan failed validation and nothing ran. Fix: {listed}"
+        return ToolException(message[:UNTRUSTED_TEXT_CAP], code=ToolErrorCode.INVALID_ARGS)
+    return ToolException(
         error.message[:UNTRUSTED_TEXT_CAP] or f"bridge tool {tool_name!r} failed",
         code=error.code,
         retryable=error.retryable,
     )
+
+
+def _raise_companion_error(tool_name: str, error: ToolError) -> None:
+    raise companion_exception(tool_name, error)
 
 
 def _row(label: str, value: str) -> dict[str, Any]:
