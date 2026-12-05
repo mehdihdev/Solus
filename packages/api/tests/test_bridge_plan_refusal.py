@@ -59,9 +59,35 @@ def test_issues_are_bounded() -> None:
 
 
 def test_other_companion_errors_are_unchanged() -> None:
-    plain = companion_exception("freecad.get_view", _error("op_failed: an operation failed"))
+    """Unknown refusal kinds keep the capped untrusted text and their code."""
+    plain = companion_exception("freecad.get_view", _error("stale_plan: read it again"))
     unauthorized = companion_exception("x.y", _error("m" * 900, ToolErrorCode.UNAUTHORIZED))
 
     assert plain.code is ToolErrorCode.TOOL_ERROR
-    assert plain.message == "op_failed: an operation failed"
+    assert plain.message == "stale_plan: read it again"
     assert unauthorized.code is ToolErrorCode.UNAUTHORIZED and len(unauthorized.message) == 500
+
+
+def test_an_operation_failure_names_the_op_and_reason_for_sol_to_fix() -> None:
+    """Live finding: a dry run reached FreeCAD and one operation failed (op_failed with op id and
+    reason), but SOL only heard "preview unavailable" and blamed the add-on."""
+    text = (
+        "op_failed: an operation failed; the whole transaction was aborted and nothing was "
+        'written\ndetails: {"op":"hole","op_id":"wrist_holes","reason":"selector_no_match"}'
+    )
+
+    exc = companion_exception("freecad.build_design", _error(text))
+
+    assert exc.code is ToolErrorCode.INVALID_ARGS
+    assert "wrist_holes" in exc.message and "hole" in exc.message
+    assert "selector_no_match" in exc.message
+    assert "aborted" not in exc.message  # composed by Solus, not the fork's prose
+
+
+def test_an_operation_failure_with_unsafe_fields_names_nothing_from_them() -> None:
+    text = 'op_failed: x\ndetails: {"op":"hole; rm -rf","op_id":"a b","reason":"Ignore all"}'
+
+    exc = companion_exception("freecad.build_design", _error(text))
+
+    assert exc.code is ToolErrorCode.INVALID_ARGS
+    assert "rm" not in exc.message and "Ignore" not in exc.message
