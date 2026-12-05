@@ -238,3 +238,41 @@ def test_control_characters_are_stripped_from_names() -> None:
     name = to_payload(build_brief(INTENT, graph))["parts"][0]["name"]
 
     assert "\x00" not in name and "\n" not in name and "‮" not in name
+
+
+def test_a_cad_tool_the_user_names_wins_over_the_connected_source() -> None:
+    """Live finding: "Design ... in FreeCAD" on a project with an Onshape source made SOL ask
+    whether to continue in Onshape. The user's own words choose the tool."""
+    onshape_graph = [_entity("w1", "SO-101 Wrist Roll", connector="onshape")]
+
+    assert build_brief("Design a wrist mount in FreeCAD", onshape_graph).cad_tool == "freecad"
+    assert build_brief("make the bracket in onshape", _graph()).cad_tool == "onshape"
+    # Naming both is not a choice; the connected source decides as before.
+    both = "port the FreeCAD mount to Onshape"
+    assert build_brief(both, onshape_graph).cad_tool == "onshape"
+
+
+def test_a_described_board_gets_a_stated_default_thickness_not_a_question() -> None:
+    """Live finding: SOL stopped to ask a camera board's thickness. A board or module the user
+    describes gets the standard 1.6 mm PCB thickness as a [default] it states, not a blocker."""
+    intent = "a mount that holds a 32x32 mm UVC camera board on the SO-101 wrist with M3 screws"
+
+    payload = to_payload(build_brief(intent, [_entity("w1", "SO-101 Wrist Roll")]))
+
+    assert "module_thickness" not in {u["name"] for u in payload["unknowns"]}
+    pcb = next(c for c in payload["constraints"] if c["name"] == "pcb_thickness")
+    assert pcb["value"] == 1.6 and pcb["provenance"] == "[default]"
+
+
+def test_an_undescribed_module_still_asks_for_its_thickness() -> None:
+    payload = to_payload(build_brief("a 40x20 mm holder for the SO-101 wrist", []))
+
+    assert "module_thickness" in {u["name"] for u in payload["unknowns"]}
+    assert "pcb_thickness" not in {c["name"] for c in payload["constraints"]}
+
+
+def test_the_pcb_default_carries_its_own_note() -> None:
+    payload = to_payload(build_brief("an enclosure for the camera board", []))
+
+    pcb = next(c for c in payload["constraints"] if c["name"] == "pcb_thickness")
+    assert "PCB" in pcb["note"]

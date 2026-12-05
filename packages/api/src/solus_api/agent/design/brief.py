@@ -45,6 +45,13 @@ _STATED_SIZE: Final = re.compile(
     r"(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)(?:\s*[x×]\s*(\d+(?:\.\d+)?))?"
 )
 _FASTENER: Final = re.compile(r"\bm([2-4](?:\.5)?)\b", re.IGNORECASE)
+_NAMED_TOOL: Final = re.compile(r"\b(freecad|onshape)\b", re.IGNORECASE)
+_BOARD_WORDS: Final = re.compile(r"\b(board|pcb|module)\b", re.IGNORECASE)
+#: Standard FR-4 PCB thickness, stated as a `[default]` for a board the user describes.
+_PCB_THICKNESS_MM: Final = 1.6
+_PCB_NOTE: Final = (
+    "standard PCB thickness, excluding components; state it, ask only if fit-critical"
+)
 
 #: ISO 273 medium-series clearance holes (mm). Stated defaults, labelled `[default]`.
 _CLEARANCE_HOLE: Final = {"2": 2.6, "2.5": 3.1, "3": 3.4, "4": 4.5}
@@ -269,6 +276,8 @@ def _stated_dimensions(intent: str) -> tuple[Dimension, ...]:
 
 def _constraints(intent: str, interfaces: Sequence[Candidate]) -> tuple[Dimension, ...]:
     out = [Dimension(name, value, unit, "[default]") for name, value, unit, _ in _DEFAULTS]
+    if _BOARD_WORDS.search(intent):
+        out.append(Dimension("pcb_thickness", _PCB_THICKNESS_MM, "mm", "[default]"))
     for size in dict.fromkeys(m.group(1) for m in _FASTENER.finditer(intent)):
         if size in _CLEARANCE_HOLE:
             name = f"m{size.replace('.', '_')}_clearance_hole"
@@ -317,7 +326,12 @@ def _unknowns(
                 subject=targets[0].entity_id,
             )
         )
-    if not any(p.role in ("module", "board") for p in parts) and len(stated) < 3:
+    described_board = _BOARD_WORDS.search(intent) is not None
+    if (
+        not any(p.role in ("module", "board") for p in parts)
+        and len(stated) < 3
+        and not described_board
+    ):
         out.append(
             Unknown(
                 "module_thickness",
@@ -346,7 +360,13 @@ def _procedure(toolset: _Toolset) -> tuple[str, ...]:
 # ----------------------------------------------------------------- the brief
 
 
-def _cad_tool(entities: Sequence[EntityView]) -> CadTool:
+def _cad_tool(intent: str, entities: Sequence[EntityView]) -> CadTool:
+    """The tool the user names, when they name exactly one; else the connected CAD source."""
+    named = {m.group(1).lower() for m in _NAMED_TOOL.finditer(intent)}
+    if named == {"freecad"}:
+        return "freecad"
+    if named == {"onshape"}:
+        return "onshape"
     return "onshape" if any(e.source_connector == "onshape" for e in entities) else "freecad"
 
 
@@ -354,7 +374,7 @@ def build_brief(intent: str, entities: Sequence[EntityView]) -> DesignBrief:
     """Ground `intent` in the graph. Same inputs, same brief."""
     intent = clean_text(intent, MAX_INTENT)
     tokens = _intent_tokens(intent)
-    cad_tool = _cad_tool(entities)
+    cad_tool = _cad_tool(intent, entities)
     toolset = _TOOLSETS[cad_tool]
 
     matched: list[Candidate] = []
@@ -439,7 +459,9 @@ def to_payload(brief: DesignBrief) -> dict[str, Any]:
                 **_dim(d),
                 "note": next(
                     (n for k, _, _, n in _DEFAULTS if k == d.name),
-                    "fastener clearance hole (ISO 273 medium)",
+                    _PCB_NOTE
+                    if d.name == "pcb_thickness"
+                    else "fastener clearance hole (ISO 273 medium)",
                 ),
             }
             for d in brief.constraints
