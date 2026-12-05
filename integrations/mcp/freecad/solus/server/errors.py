@@ -1,8 +1,9 @@
 """The error text every refusal carries: `<code>: <fixed explanation>` plus one optional line
 `details: <JSON>` (docs/api/freecad-development.md section 1 and 8).
 
-Explanations are fixed strings. Details carry only stable codes, op ids and field paths and are
-bounded to 2 KiB: never file paths, design contents, add-on messages or the RPC token.
+Explanations are fixed strings. Details carry only stable codes, op ids, field paths and a small
+hole position index, and are bounded to 2 KiB: never file paths, design contents, add-on messages
+or the RPC token.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ from typing import Any, Final
 MAX_DETAILS_BYTES: Final = 2048
 MAX_ISSUES: Final = 20
 _TOKEN: Final = re.compile(r"^[A-Za-z0-9_.:$\[\]-]{1,64}$")
-_DETAIL_KEYS: Final = frozenset({"issues", "op_id", "op", "reason", "committed"})
+_DETAIL_KEYS: Final = frozenset({"issues", "op_id", "op", "reason", "committed", "position"})
+#: Highest hole position index a plan may carry (the plan schema caps positions at 32).
+MAX_POSITION: Final = 63
 
 EXPLANATIONS: Final[dict[str, str]] = {
     "invalid_plan": "the plan or arguments failed validation; nothing ran",
@@ -69,7 +72,8 @@ def _issues(value: Any) -> list[dict[str, str]]:
 
 
 def sanitize_details(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """Keep only whitelisted keys holding short code-like strings, booleans and issue lists."""
+    """Keep only whitelisted keys holding short code-like strings, booleans, a bounded position
+    index and issue lists."""
     out: dict[str, Any] = {}
     for key, value in raw.items():
         if key not in _DETAIL_KEYS:
@@ -80,6 +84,9 @@ def sanitize_details(raw: Mapping[str, Any]) -> dict[str, Any]:
                 out[key] = issues
         elif key == "committed":
             if isinstance(value, bool):
+                out[key] = value
+        elif key == "position":
+            if type(value) is int and 0 <= value <= MAX_POSITION:
                 out[key] = value
         elif (text := _token(value)) is not None:
             out[key] = text

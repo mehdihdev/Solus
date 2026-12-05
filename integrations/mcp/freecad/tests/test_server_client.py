@@ -226,3 +226,20 @@ def test_endpoint_from_env_only_accepts_sane_values(port: str, token: str, ok: b
     )
 
     assert (endpoint is not None) is ok
+
+
+def test_a_failing_hole_position_index_reaches_the_client() -> None:
+    """Live finding: the add-on named the failing hole position, but this sanitiser dropped the
+    key, so SOL never learned which of its positions to move."""
+    sanitize_details = overlay_module("server.errors").sanitize_details
+
+    kept = sanitize_details({"op": "hole", "reason": "hole_crosses_face_edge", "position": 1})
+
+    assert kept == {"op": "hole", "reason": "hole_crosses_face_edge", "position": 1}
+
+
+@pytest.mark.parametrize("position", [-1, 64, True, 1.5, "1", None])
+def test_an_unsafe_position_index_is_dropped(position: object) -> None:
+    sanitize_details = overlay_module("server.errors").sanitize_details
+
+    assert "position" not in sanitize_details({"position": position})
