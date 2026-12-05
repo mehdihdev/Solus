@@ -415,7 +415,7 @@ async def _resync_local_sources(
     local_types = (
         (SourceType.LOCAL,)
         if only_local
-        else (SourceType.KICAD, SourceType.ALTIUM, SourceType.LOCAL)
+        else (SourceType.KICAD, SourceType.ALTIUM, SourceType.FREECAD, SourceType.LOCAL)
     )
     try:
         async with state.sessionmaker() as db:

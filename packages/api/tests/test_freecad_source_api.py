@@ -100,3 +100,16 @@ def test_an_open_in_freecad_request_validates_and_unknown_tools_do_not() -> None
     assert _TOOL_FOR_KIND[PROJECT_KINDS["freecad"]] == request.tool
     with pytest.raises(ValidationError):
         LocalFolderOpen(entity_id=uuid.uuid4(), tool="blender")  # type: ignore[arg-type]
+
+
+def test_freecad_syncs_are_mechanical_and_rescan_on_companion_connect() -> None:
+    """SOLUSDEV-331: sync history files a FreeCAD sync under mechanical, and a companion connect
+    re-syncs a FreeCAD source like the other companion-read sources."""
+    import inspect
+
+    from solus_api.connectors import runtime as connector_runtime
+    from solus_api.models import SourceType
+    from solus_api.routers import bridge
+
+    assert connector_runtime._SYNC_DOMAIN[SourceType.FREECAD] == "mechanical"
+    assert "SourceType.FREECAD" in inspect.getsource(bridge)
