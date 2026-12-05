@@ -488,6 +488,39 @@ def test_choose_view_reads_the_view_from_the_question(
     assert choose_view(question, sheets=sheets) == view
 
 
+@pytest.mark.parametrize(
+    ("question", "view"),
+    [
+        ("What is on the front face?", ViewSpec("face", "front")),
+        ("Show it from the top", ViewSpec("face", "top")),
+        ("How big is the bracket?", ViewSpec("bounds")),
+        ("What does the mount look like?", ViewSpec("iso")),
+        ("Show the board layout", ViewSpec("iso")),  # no board in a camera-drawn model
+    ],
+)
+def test_a_renderer_that_draws_cameras_gets_the_questions_camera_not_a_sheet(
+    question: str, view: ViewSpec
+) -> None:
+    assert choose_view(question, sheets=True, cameras=True) == view
+
+
+def test_sheets_alone_still_mean_sheets_and_boards() -> None:
+    assert choose_view("Which sheet carries SDA?", sheets=True, cameras=False) == ViewSpec("sheet")
+    assert choose_view("Which sheet carries SDA?", sheets=True) == ViewSpec("sheet")
+
+
+def test_a_plan_says_it_draws_cameras_from_its_view_kinds_never_a_name() -> None:
+    from solus_api.agent.vision.renderers import RenderPlan
+
+    def plan(tools: dict[str, str]) -> RenderPlan:
+        return RenderPlan(renderer="x", revision="r", labelled=(), tools=tools)
+
+    assert plan({"iso": "t", "face": "t", "sheet": "t"}).cameras
+    assert plan({"bounds": "t"}).cameras
+    assert not plan({"sheet": "t", "board": "t", "board3d": "t"}).cameras
+    assert not plan({}).cameras
+
+
 def test_only_a_3d_board_look_whose_source_exports_a_model_names_it() -> None:
     """SOLUSDEV-330: the chat card opens the orbit viewer only for a board3d look whose source
     names a model export; the id is the subject's, never anything the model wrote."""

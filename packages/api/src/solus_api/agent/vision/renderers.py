@@ -96,6 +96,10 @@ _SCANNED_PROJECTS: Final[Mapping[str, SourceType]] = {
 }
 
 
+#: View kinds that look at the model in space rather than at a sheet or a board.
+_CAMERA_KINDS: Final = frozenset({"face", "bounds", "iso"})
+
+
 class RenderRefusedError(Exception):
     """No picture; the message says why, in words the person can act on."""
 
@@ -136,6 +140,12 @@ class RenderPlan:
     def sheets(self) -> bool:
         """Whether this renderer draws sheets and boards rather than the model in space."""
         return bool(self.tools)
+
+    @property
+    def cameras(self) -> bool:
+        """Whether this renderer also draws the model from a camera (a face, its bounds or an
+        isometric view), so a question's camera is honoured rather than a sheet's default."""
+        return bool(_CAMERA_KINDS.intersection(self.tools))
 
 
 @dataclass(frozen=True, slots=True)
