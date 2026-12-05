@@ -1,8 +1,11 @@
 """Install, verify and remove the Solus FreeCAD add-on (ADR-045, mcp-fork-runtime.md §13).
 
 The add-on (`integrations/mcp/freecad/solus/addon/SolusFreeCAD/`) plus a copy of the plan IR
-(`.../solus/ops/`, stdlib only) is copied into FreeCAD's user `Mod/SolusFreeCAD/` (ops lands at
-`Mod/SolusFreeCAD/ops/`). The copy refuses symlinks, special files and path traversal, is staged
+(`.../solus/ops/`, stdlib only) is copied into FreeCAD's user `Mod/SolusFreeCAD/`: FreeCAD's entry
+files (`ENTRY_FILES`) at the top, every other file in the private package
+`Mod/SolusFreeCAD/solus_freecad_addon/` (ops at `.../solus_freecad_addon/ops/`). FreeCAD puts each
+Mod folder on `sys.path`, so a top-level `selectors.py` would shadow the standard library.
+The copy refuses symlinks, special files and path traversal, is staged
 in a sibling temp directory and renamed into place, and its sha256 manifest is recorded in
 `~/.solus/freecad/` (machine-private, ADR-034) so later tampering is detectable. Each install
 also mints a fresh loopback-RPC token, stored 0600 in the same directory and never logged,
@@ -29,6 +32,8 @@ logger = logging.getLogger("solus.companion.freecad")
 
 ADDON_NAME = "SolusFreeCAD"
 OPS_DIRNAME = "ops"
+PACKAGE_DIRNAME = "solus_freecad_addon"
+ENTRY_FILES = frozenset({"Init.py", "InitGui.py", "package.xml"})
 STATE_DIRNAME = "freecad"
 TOKEN_FILENAME = "rpc-token"  # noqa: S105 - a file name, not a secret
 PORT_FILENAME = "rpc-port"
@@ -205,13 +210,17 @@ def _collect_source(source: AddonSource) -> dict[str, bytes]:
         if not directory.is_symlink() and not directory.is_dir():
             raise AddonError("source_missing", "The shipped FreeCAD add-on files were not found")
     try:
-        addon = _scan(source.addon_dir)
-        ops = _scan(source.ops_dir, prefix=f"{OPS_DIRNAME}/")
+        scanned = _scan(source.addon_dir)
+        ops = _scan(source.ops_dir, prefix=f"{PACKAGE_DIRNAME}/{OPS_DIRNAME}/")
     except _UnsafeTreeError as exc:
         logger.error("refused add-on source: %s", exc.reason)
         raise AddonError("unsafe_source", f"The add-on source was refused ({exc.reason})") from exc
-    if any(rel == OPS_DIRNAME or rel.startswith(f"{OPS_DIRNAME}/") for rel in addon):
+    if any(rel == OPS_DIRNAME or rel.startswith(f"{OPS_DIRNAME}/") for rel in scanned):
         raise AddonError("unsafe_source", "The add-on source collides with the ops folder")
+    addon = {
+        rel if rel in ENTRY_FILES else f"{PACKAGE_DIRNAME}/{rel}": data
+        for rel, data in scanned.items()
+    }
     return {**addon, **ops}
 
 

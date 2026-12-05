@@ -63,7 +63,8 @@ def test_install_status_uninstall_round_trip(
     code, out = _run(capsys, "install", "--integrations-root", str(root))
     assert code == 0 and out["ok"] is True
     assert (_mod(home) / "SolusFreeCAD" / "Init.py").is_file()
-    assert (_mod(home) / "SolusFreeCAD" / "ops" / "__init__.py").is_file()
+    package = _mod(home) / "SolusFreeCAD" / "solus_freecad_addon"
+    assert (package / "ops" / "__init__.py").is_file()
     status = out["status"]
     assert isinstance(status, dict)
     assert status["state"] == "installed" and status["restart_required"] is True

@@ -27,7 +27,7 @@ import xmlrpc.client
 
 
 def _load_staged_package(addon_dir):
-    root = os.path.join(addon_dir, "SolusFreeCAD")
+    root = os.path.join(addon_dir, "SolusFreeCAD", "solus_freecad_addon")
     spec = importlib.util.spec_from_file_location(
         "solus_freecad_addon",
         os.path.join(root, "__init__.py"),

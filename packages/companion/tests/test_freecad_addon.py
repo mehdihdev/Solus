@@ -69,8 +69,15 @@ def test_install_copies_addon_and_ops_and_reports_installed(
     status = fa.install_addon(source, mod_dir, home=home)
     target = _target(mod_dir)
     assert (target / "Init.py").read_text() == "# init\n"
-    assert (target / "pkg" / "rpc.py").read_text() == "X = 1\n"
-    assert (target / fa.OPS_DIRNAME / "models.py").read_text() == "Y = 2\n"
+    package = target / fa.PACKAGE_DIRNAME
+    assert (package / "pkg" / "rpc.py").read_text() == "X = 1\n"
+    assert (package / fa.OPS_DIRNAME / "models.py").read_text() == "Y = 2\n"
+    # FreeCAD puts the Mod folder on sys.path: only entry files and the private package on top.
+    assert {entry.name for entry in target.iterdir()} == {
+        "Init.py",
+        "InitGui.py",
+        fa.PACKAGE_DIRNAME,
+    }
     assert status.state == "installed"
     assert status.token_present is True
     assert fa.addon_status(mod_dir, home=home, source=source).state == "installed"
@@ -296,7 +303,7 @@ def test_status_detects_modified_file(source: fa.AddonSource, mod_dir: Path, hom
 
 def test_status_detects_added_file(source: fa.AddonSource, mod_dir: Path, home: Path) -> None:
     fa.install_addon(source, mod_dir, home=home)
-    (_target(mod_dir) / "pkg" / "backdoor.py").write_text("x")
+    (_target(mod_dir) / fa.PACKAGE_DIRNAME / "pkg" / "backdoor.py").write_text("x")
     assert fa.addon_status(mod_dir, home=home, source=source).state == "tampered"
 
 
@@ -463,9 +470,9 @@ def test_staging_rules_skip_tests_and_bytecode_like_the_build(
     assert set(fa.build_manifest(source)) == {
         "Init.py",
         "InitGui.py",
-        "pkg/rpc.py",
-        "ops/__init__.py",
-        "ops/models.py",
+        "solus_freecad_addon/pkg/rpc.py",
+        "solus_freecad_addon/ops/__init__.py",
+        "solus_freecad_addon/ops/models.py",
     }
 
 

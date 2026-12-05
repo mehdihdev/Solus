@@ -4,10 +4,6 @@
 needs in order to load the package and starts the loopback listener once the main window exists.
 `Workbench`, `Gui` and `FreeCAD` are injected into this namespace by FreeCAD."""
 
-import sys
-
-PACKAGE_NAME = "solus_freecad_addon"
-
 
 class SolusWorkbench(Workbench):
     MenuText = "Solus"
@@ -23,19 +19,23 @@ class SolusWorkbench(Workbench):
 Gui.addWorkbench(SolusWorkbench())
 
 
-def _start_solus_listener():
-    package = sys.modules.get(PACKAGE_NAME)
-    if package is None:
+def _start_solus_listener(package_name="solus_freecad_addon"):
+    # FreeCAD exec()s this file from inside one of its own functions: names defined at this
+    # file's top level are invisible here, so everything this callback uses is imported or bound
+    # locally (found live, 26.3).
+    import importlib
+    import sys
+
+    import FreeCAD
+
+    if package_name not in sys.modules:
         FreeCAD.Console.PrintWarning("[Solus] add-on package not loaded; listener not started\n")
         return
     try:
-        sys.modules[PACKAGE_NAME + ".gui"]
-    except KeyError:
-        import importlib
-
-        importlib.import_module(PACKAGE_NAME + ".gui")
-    try:
-        sys.modules[PACKAGE_NAME + ".gui"].start()
+        gui = sys.modules.get(package_name + ".gui") or importlib.import_module(
+            package_name + ".gui"
+        )
+        gui.start()
     except Exception as error:  # a failing add-on must never break the FreeCAD session
         FreeCAD.Console.PrintWarning(f"[Solus] listener failed to start: {error}\n")
 
