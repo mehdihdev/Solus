@@ -1619,5 +1619,6 @@ robot holds.
 3. A fingerprint of the target document is taken at preview. If the document changes before approval, the build refuses with `stale_plan` and nothing is written.
 4. A design tool never auto-runs, in Build or Guide mode. Any change to the plan produces a new card.
 5. The plan format lives in the FreeCAD fork for now. It is promoted to `packages/contracts/` (tier 2) when Onshape adopts it.
+6. *(Amended 2026-12-04, approved in-chat.)* SOL may call a design tool with `dry_run=true` itself, with no card. A dry run builds only in a hidden scratch document and writes nothing. Its check rows come back to SOL so it can fix the plan before the real call parks the one card. (Live finding: a parked card showed 1,154 mm³ of interference that SOL never saw.)
 
 **Rejected:** one card per feature, which makes a 1–3 prompt design take dozens of approvals; auto-running designs.
