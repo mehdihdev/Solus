@@ -308,3 +308,13 @@ def test_the_procedure_dry_runs_the_plan_before_the_one_card() -> None:
 
     assert dry < card
     assert "interference" in steps[dry]
+
+
+def test_a_board_fit_is_checked_against_a_reference_body() -> None:
+    """Live finding (enclosure take): without the PCB modelled in the plan, standoffs landed 30 mm
+    apart for a board whose holes are 28 mm apart, and the dry run could not see it."""
+    steps = " ".join(
+        to_payload(build_brief("an enclosure for our camera-adapter board", []))["procedure"]
+    )
+
+    assert "reference body" in steps and "mounting holes" in steps

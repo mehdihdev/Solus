@@ -352,7 +352,9 @@ def _procedure(cad_tool: CadTool, toolset: _Toolset) -> tuple[str, ...]:
     return (
         f"0. Use only the {cad_tool} CAD tools for mechanical parts, not another CAD source's "
         "tools (their parts are different files). Read a PCB the design must fit live with "
-        "kicad.get_board_geometry (outline, mounting holes, connectors).",
+        "kicad.get_board_geometry (outline, mounting holes, connectors), and put it in the plan "
+        "as a reference body (outline, thickness and mounting holes) so the dry run shows the "
+        "fit: standoffs and screw holes must be coaxial with the board's mounting holes.",
         "1. Brief: this result. Ask the user about every unknown marked ask_user.",
         f"2. Live reads for each other unknown with its measure_with tool "
         f"({', '.join(toolset.read_part)}). Never guess a dimension.",
