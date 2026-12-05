@@ -6,9 +6,10 @@ Qt is imported lazily (`PySide`, FreeCAD's own binding), so this imports under p
 from __future__ import annotations
 
 import importlib
+import sys
 from typing import Any
 
-from . import fc, protocol, rpc, service
+from . import awake, fc, protocol, rpc, service
 
 PUMP_INTERVAL_MS = 100
 _server: rpc.RpcServer | None = None
@@ -88,6 +89,8 @@ def start(state_dir: Any = rpc.STATE_DIR) -> rpc.RpcServer | None:
     qt_core.QCoreApplication.instance().aboutToQuit.connect(server.stop)
     _holder.append(holder)
     _indicator(port)
+    if awake.hold_activity() is None and sys.platform == "darwin":
+        warn("could not opt out of App Nap; answers may be slow while FreeCAD is in the background")
     log(f"add-on {protocol.ADDON_VERSION} listening on 127.0.0.1:{port}")
     return server
 
