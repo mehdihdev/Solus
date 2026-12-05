@@ -285,8 +285,19 @@ def test_the_procedure_keeps_reads_in_the_chosen_tool() -> None:
     onshape_graph = [_entity("w1", "SO-101 Wrist Roll", connector="onshape")]
     onshape = " ".join(to_payload(build_brief(INTENT, onshape_graph))["procedure"])
 
-    assert "Use only the freecad tools" in freecad and "onshape" not in freecad
-    assert "Use only the onshape tools" in onshape
+    assert "Use only the freecad CAD tools" in freecad and "onshape" not in freecad
+    assert "Use only the onshape CAD tools" in onshape
+
+
+def test_the_procedure_reads_a_board_to_fit_from_the_eda_tool() -> None:
+    """Live finding (enclosure rehearsal): "use only the freecad tools" made SOL hesitate before
+    the KiCad read an enclosure needs. Mechanical parts stay in one CAD tool; a PCB the design
+    must fit is read live from the EDA tool."""
+    steps = " ".join(
+        to_payload(build_brief("an enclosure for our camera-adapter board", []))["procedure"]
+    )
+
+    assert "kicad.get_board_geometry" in steps
 
 
 def test_the_procedure_dry_runs_the_plan_before_the_one_card() -> None:

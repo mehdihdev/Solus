@@ -350,8 +350,9 @@ def _unknowns(
 
 def _procedure(cad_tool: CadTool, toolset: _Toolset) -> tuple[str, ...]:
     return (
-        f"0. Use only the {cad_tool} tools for this design: read the part files with them, not "
-        "another CAD source's tools (their parts are different files).",
+        f"0. Use only the {cad_tool} CAD tools for mechanical parts, not another CAD source's "
+        "tools (their parts are different files). Read a PCB the design must fit live with "
+        "kicad.get_board_geometry (outline, mounting holes, connectors).",
         "1. Brief: this result. Ask the user about every unknown marked ask_user.",
         f"2. Live reads for each other unknown with its measure_with tool "
         f"({', '.join(toolset.read_part)}). Never guess a dimension.",
