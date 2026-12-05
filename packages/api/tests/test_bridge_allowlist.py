@@ -166,3 +166,43 @@ def test_kicad_board_writes_carry_complete_previews_and_dry_runs() -> None:
         assert supports_dry_run(f"kicad.{name}"), name
     for read in ("check_board_drc", "get_board_geometry", "render_board"):
         assert not requires_complete_preview(f"kicad.{read}"), read
+
+
+# --- per-tool result caps: Solus-owned ----------------------------------------
+
+
+def test_the_freecad_inspection_reads_get_a_larger_result_cap(tmp_path: Path) -> None:
+    """SOLUSDEV-331 live finding: inspect_step's recognised mounting features sat past the 4,000
+    character default and SOL never saw them. The cap is code-owned, never from the yaml."""
+    body = """
+server: freecad
+tools:
+  - name: inspect_step
+  - name: inspect_document
+  - name: get_status
+"""
+    hello = HelloData.model_validate(
+        {
+            "protocol_version": 1,
+            "companion_version": "0.1.0",
+            "companion_instance_id": "i-1",
+            "servers": [
+                {
+                    "server": "freecad",
+                    "tools": [
+                        {"name": n, "description": "d", "input_schema": {"type": "object"}}
+                        for n in ("inspect_step", "inspect_document", "get_status")
+                    ],
+                }
+            ],
+        }
+    )
+
+    specs = validate_inventory(hello, load_allowlist(_write(tmp_path, "freecad", body)))
+
+    caps = {s.descriptor.name: s.descriptor.result_cap for s in specs}
+    assert caps == {
+        "freecad.inspect_step": 16_000,
+        "freecad.inspect_document": 16_000,
+        "freecad.get_status": None,
+    }
