@@ -47,6 +47,11 @@ _STATED_SIZE: Final = re.compile(
 _FASTENER: Final = re.compile(r"\bm([2-4](?:\.5)?)\b", re.IGNORECASE)
 _NAMED_TOOL: Final = re.compile(r"\b(freecad|onshape)\b", re.IGNORECASE)
 _BOARD_WORDS: Final = re.compile(r"\b(board|pcb|module)\b", re.IGNORECASE)
+#: A design that carries a module (and so has a module thickness to ask about); an edit that only
+#: adds features to an existing part carries nothing (live SOLUSDEV-331 finding).
+_CARRIER_WORDS: Final = re.compile(
+    r"\b(mount|holder|bracket|enclosure|case|housing|cradle|carrier|clip)s?\b", re.IGNORECASE
+)
 #: Standard FR-4 PCB thickness, stated as a `[default]` for a board the user describes.
 _PCB_THICKNESS_MM: Final = 1.6
 _PCB_NOTE: Final = (
@@ -331,7 +336,8 @@ def _unknowns(
         )
     described_board = _BOARD_WORDS.search(intent) is not None
     if (
-        not any(p.role in ("module", "board") for p in parts)
+        _CARRIER_WORDS.search(intent) is not None
+        and not any(p.role in ("module", "board") for p in parts)
         and len(stated) < 3
         and not described_board
     ):

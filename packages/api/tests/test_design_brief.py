@@ -318,3 +318,23 @@ def test_a_board_fit_is_checked_against_a_reference_body() -> None:
     )
 
     assert "reference body" in steps and "mounting holes" in steps
+
+
+def test_an_edit_that_carries_nothing_asks_for_no_module_thickness() -> None:
+    """Live finding (SOLUSDEV-331 part edit): adding pad holes to the SO-101 Moving Jaw, SOL
+    asked the pad's thickness and said itself it changed nothing. Only a design that carries a
+    module (a mount, holder, case...) has a module thickness to ask about."""
+    intent = (
+        "Edit the SO-101 Moving Jaw: add two M3 clearance holes, 12 mm apart, through the flat "
+        "gripping face so I can bolt on a TPU fingertip pad."
+    )
+
+    payload = to_payload(build_brief(intent, [_entity("j1", "SO-101 Moving Jaw")]))
+
+    assert "module_thickness" not in {u["name"] for u in payload["unknowns"]}
+
+
+def test_a_camera_mount_still_asks_for_the_module_thickness() -> None:
+    payload = to_payload(build_brief("a camera mount for the SO-101 wrist", []))
+
+    assert "module_thickness" in {u["name"] for u in payload["unknowns"]}
