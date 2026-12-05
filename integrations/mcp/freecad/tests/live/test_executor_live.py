@@ -166,6 +166,9 @@ def test_the_camera_mount_builds_with_real_geometry(staged_addon: Path, tmp_path
         objects
     )
     assert all(o["shape"]["is_valid"] for o in ok(inspected)["objects"] if o["shape"] is not None)
+    # Consumed sketches are hidden like FreeCAD's own Pad/Pocket commands do (live GUI finding).
+    sketches = [o for o in ok(inspected)["objects"] if o["type_id"] == "Sketcher::SketchObject"]
+    assert sketches and not any(o["visible"] for o in sketches)
 
 
 def _boss_plan(radius_mm: float = 4, **extra: Any) -> dict[str, Any]:

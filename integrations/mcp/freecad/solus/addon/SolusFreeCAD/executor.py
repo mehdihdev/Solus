@@ -219,6 +219,7 @@ def _build_in_transaction(
     doc.openTransaction(_title(plan))
     try:
         built = run_ops(ctx)
+        _hide_consumed_sketches(doc)
         ctx.deadline.check(op="commit")  # a late build rolls back instead of committing
         doc.commitTransaction()
     except BaseException:
@@ -227,6 +228,16 @@ def _build_in_transaction(
             fc.App.closeDocument(doc.Name)
         raise
     return built
+
+
+def _hide_consumed_sketches(doc: Any) -> None:
+    """Hide every sketch a feature consumes, as FreeCAD's own Pad/Pocket commands do. Visibility
+    is outside the document state (API doc section 9), so fingerprints are unchanged."""
+    for obj in doc.Objects:
+        if obj.TypeId != "Sketcher::SketchObject":
+            continue
+        if any(user.TypeId != "PartDesign::Body" for user in obj.InList):
+            obj.Visibility = False
 
 
 def _fit_view(doc: Any) -> None:
