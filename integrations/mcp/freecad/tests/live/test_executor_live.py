@@ -2,8 +2,9 @@
 
 Skipped when `/Applications/FreeCAD.app` is absent. Each test runs a list of steps in ONE
 `freecadcmd` session (subprocess, argument list, no shell) through `live_runner.py`, which loads the
-staged add-on the way `Init.py` does and calls the real method table. Nothing is installed into the
-user's FreeCAD Mod folder and no GUI is touched.
+staged add-on the way `Init.py` does and calls the real method table. Each session gets a throwaway
+FreeCAD home (`FREECAD_USER_HOME`), so the user's preferences are never rewritten. Nothing is
+installed into the user's FreeCAD Mod folder and no GUI is touched.
 """
 
 import json
@@ -40,8 +41,11 @@ def staged_addon(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def run_steps(staged: Path, scratch: Path, steps: list[Step]) -> list[dict[str, Any]]:
     steps_file, out_file = scratch / "steps.json", scratch / "out.json"
     steps_file.write_text(json.dumps(steps), encoding="utf-8")
+    home = scratch / "freecad-home"  # freecadcmd rewrites its user.cfg on exit: never the user's
+    home.mkdir(exist_ok=True)
     env = {
         **os.environ,
+        "FREECAD_USER_HOME": str(home),
         "SOLUS_LIVE_ADDON": str(staged),
         "SOLUS_LIVE_STEPS": str(steps_file),
         "SOLUS_LIVE_OUT": str(out_file),
@@ -59,6 +63,27 @@ def run_steps(staged: Path, scratch: Path, steps: list[Step]) -> list[dict[str, 
     assert "fatal" not in payload, payload.get("fatal")
     steps_out: list[dict[str, Any]] = payload["steps"]
     return steps_out
+
+
+USER_PREFS = Path.home() / "Library" / "Preferences" / "FreeCAD"
+
+
+def _prefs_state() -> dict[str, float]:
+    return {str(p): p.stat().st_mtime for p in USER_PREFS.rglob("*.cfg")}
+
+
+def test_a_live_run_never_rewrites_the_users_freecad_preferences(
+    staged_addon: Path, tmp_path: Path
+) -> None:
+    """Live finding (SOLUSDEV-331): freecadcmd rewrites user.cfg on exit; run against the user's
+    real FreeCAD home it reset their GUI preferences (FreeCAD showed its first-run dialog). Every
+    live run gets a throwaway FreeCAD home."""
+    before = _prefs_state()
+
+    (status,) = run_steps(staged_addon, tmp_path, [{"method": "solus.status", "params": {}}])
+
+    assert status["ok"]
+    assert _prefs_state() == before
 
 
 def ok(step: dict[str, Any]) -> dict[str, Any]:
