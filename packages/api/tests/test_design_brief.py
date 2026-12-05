@@ -287,3 +287,13 @@ def test_the_procedure_keeps_reads_in_the_chosen_tool() -> None:
 
     assert "Use only the freecad tools" in freecad and "onshape" not in freecad
     assert "Use only the onshape tools" in onshape
+
+
+def test_the_procedure_dry_runs_the_plan_before_the_one_card() -> None:
+    """ADR-046 item 6: SOL checks interference and sketches itself before the person sees a card."""
+    steps = to_payload(build_brief("a mount in FreeCAD", _graph()))["procedure"]
+    dry = next(i for i, s in enumerate(steps) if "design.dry_run" in s)
+    card = next(i for i, s in enumerate(steps) if "Call freecad.build_design once" in s)
+
+    assert dry < card
+    assert "interference" in steps[dry]

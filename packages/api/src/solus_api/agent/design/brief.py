@@ -123,6 +123,8 @@ class _Toolset:
     clearance: str
     view: str
     build: str
+    #: ADR-046 item 6: the card-free trial build, where the tool has one.
+    dry_run: str | None = None
 
 
 _TOOLSETS: Final[dict[str, _Toolset]] = {
@@ -132,6 +134,7 @@ _TOOLSETS: Final[dict[str, _Toolset]] = {
         clearance="freecad.check_clearance",
         view="freecad.get_view",
         build="freecad.build_design",
+        dry_run="design.dry_run",
     ),
     "onshape": _Toolset(
         read_part=("onshape.get_part_bounds", "onshape.get_body_details"),
@@ -353,7 +356,15 @@ def _procedure(cad_tool: CadTool, toolset: _Toolset) -> tuple[str, ...]:
         f"2. Live reads for each other unknown with its measure_with tool "
         f"({', '.join(toolset.read_part)}). Never guess a dimension.",
         "3. Write one DesignPlan using only provenance-tagged numbers.",
-        f"4. Call {toolset.build} once: the whole plan is one card.",
+        *(
+            (
+                f"3b. Check it with {toolset.dry_run} (no card, nothing written): fix any "
+                "interference with the part it mounts to and any loose sketch, then check again.",
+            )
+            if toolset.dry_run
+            else ()
+        ),
+        f"4. Call {toolset.build} once with the checked plan: the whole plan is one card.",
         f"5. Verify after the build: {toolset.clearance}, {toolset.measure[0]}, {toolset.view}.",
         "6. If something is wrong, propose a new DesignPlan (a new card); report what is true.",
     )
