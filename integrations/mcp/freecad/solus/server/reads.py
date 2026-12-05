@@ -282,7 +282,10 @@ def read_tools() -> tuple[ToolSpec, ...]:
         ToolSpec(
             "inspect_step",
             "Read a workspace STEP file (.step/.stp, max 50 MiB) in a scratch document and return "
-            "its bounding box and planar and cylindrical faces. Nothing persists.",
+            "its bounding box, planar and cylindrical faces, and recognised mounting features: "
+            "fastener holes (center, axis, diameter, depth, fitting screw) and hex nut recesses "
+            "(center, axis, across-flats, nut size, coaxial hole). Use the features to place "
+            "screws and nuts; nothing persists.",
             {"path": PATH_SCHEMA},
             ("path",),
             _parse_inspect_step,

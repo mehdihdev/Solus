@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import args, documents, fc, paths, protocol, selectors, state
+from . import args, documents, fc, paths, protocol, recognize, selectors, state
 
 MAX_OBJECTS_DEFAULT = 200
 MAX_OBJECTS_LIMIT = 500
@@ -92,6 +92,45 @@ def _cylinder_entry(face: Any) -> dict[str, Any]:
     }
 
 
+def _point(vector: Any) -> recognize.Vec:
+    return (float(vector.x), float(vector.y), float(vector.z))
+
+
+def _wall(face: Any) -> recognize.PlanarFace:
+    return recognize.PlanarFace(
+        normal=_point(selectors.face_normal(face)),
+        centroid=_point(face.CenterOfMass),
+        vertices=tuple(_point(v.Point) for v in face.Vertexes),
+    )
+
+
+def _bore(face: Any) -> recognize.CylinderFace:
+    surface = face.Surface
+    u0, u1, v0, v1 = face.ParameterRange
+    u, v = (u0 + u1) / 2, (v0 + v1) / 2
+    on_face, normal = face.valueAt(u, v), face.normalAt(u, v)
+    axis = surface.Axis
+    offset = surface.Center - on_face
+    toward_axis = offset - axis * offset.dot(axis)
+    return recognize.CylinderFace(
+        axis_point=_point(surface.Center),
+        axis=_point(axis),
+        radius=float(surface.Radius),
+        vertices=tuple(_point(v.Point) for v in face.Vertexes),
+        concave=normal.dot(toward_axis) > 0,
+        sweep_rad=float(u1 - u0),
+    )
+
+
+def _features(planar: list[Any], cylinders: list[Any]) -> dict[str, Any]:
+    """Holes and hex nut recesses, recognised from ALL faces (the face lists above are capped)."""
+    found_holes = recognize.holes([_bore(f) for f in cylinders])
+    return {
+        "holes": found_holes,
+        "hex_recesses": recognize.hex_recesses([_wall(f) for f in planar], found_holes),
+    }
+
+
 def _by_area(faces: list[Any]) -> list[Any]:
     return sorted(faces, key=lambda face: -float(face.Area))
 
@@ -120,6 +159,7 @@ def inspect_step(params: dict[str, Any], deadline: protocol.Deadline) -> dict[st
             "planar_faces": len(planar) > MAX_PLANAR_FACES,
             "cylindrical_faces": len(cylinders) > MAX_CYLINDRICAL_FACES,
         },
+        "features": _features(planar, cylinders),
     }
 
 

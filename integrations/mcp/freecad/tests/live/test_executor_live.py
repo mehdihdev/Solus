@@ -618,6 +618,15 @@ def test_inspect_step_reads_a_real_so101_part(staged_addon: Path, tmp_path: Path
     assert areas == sorted(areas, reverse=True)
     assert all(math.isclose(math.hypot(*f["normal"]), 1.0, abs_tol=1e-6) for f in planar)
     assert all(f["radius_mm"] > 0 for f in cylinders)
+    # The wrist's two side M3 hex-nut recesses, 8.1 mm apart on one axis, each over an M3 hole:
+    # what the reference SO-ARM101 camera mount bolts to (live SOLUSDEV-331 finding).
+    recesses = info["features"]["hex_recesses"]
+    assert [r["fits"] for r in recesses] == ["M3 nut", "M3 nut"]
+    assert all(r["through_hole_diameter_mm"] == pytest.approx(3.2) for r in recesses)
+    first, second = (r["center_mm"] for r in recesses)
+    assert math.dist(first, second) == pytest.approx(8.1, abs=0.01)
+    holes = info["features"]["holes"]
+    assert {h["fits"] for h in holes} >= {"M2 clearance", "M3 clearance"}
 
 
 @so101

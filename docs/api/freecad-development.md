@@ -177,13 +177,44 @@ Output:
       "area_mm2": 40.3
     }
   ],
-  "truncated": { "planar_faces": false, "cylindrical_faces": false }
+  "truncated": { "planar_faces": false, "cylindrical_faces": false },
+  "features": {
+    "holes": [
+      {
+        "center_mm": [5, 5, 6],
+        "axis": [0, 0, 1],
+        "diameter_mm": 3.2,
+        "depth_mm": 12,
+        "fits": "M3 clearance"
+      }
+    ],
+    "hex_recesses": [
+      {
+        "center_mm": [5, 5, 1.65],
+        "axis": [0, 0, 1],
+        "across_flats_mm": 5.6,
+        "depth_mm": 3.3,
+        "fits": "M3 nut",
+        "through_hole_diameter_mm": 3.2
+      }
+    ]
+  }
 }
 ```
 
 Planar faces sorted by area descending, at most 100; cylindrical faces at most 50. These are
 the geometry SOL needs to write face selectors (normal + near point) and hole positions
 without ever being given an index.
+
+`features` is recognised from ALL faces (not the capped lists), in the add-on's pure
+`recognize.py` (SOLUSDEV-331 live finding: SOL could not find "the two M3 hex-nut recesses" on
+the SO-101 wrist from raw faces). `holes`: concave cylinders 1-7 mm in diameter that wrap at
+least 225 degrees (concave fillets wrap less), split faces merged; `center_mm` is mid-depth on the
+axis; `fits` names the ISO 273 clearance size or is null. At most 40, sorted by diameter then
+position. `hex_recesses`: three pairs of opposite inward-facing walls 60 degrees apart around one
+axis, across-flats 3-9 mm; `fits` names the ISO 4032 nut a printed pocket (nominal to +0.8 mm)
+takes, or null; `through_hole_diameter_mm` is a recognised hole on the same axis, or null. At
+most 20. Both are geometry, never names from the file.
 
 ### `measure` (read)
 
