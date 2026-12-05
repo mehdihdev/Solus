@@ -327,6 +327,47 @@ def test_a_hole_outside_its_face_is_refused(staged_addon: Path, tmp_path: Path) 
     )
 
     assert failure(failed)["details"]["reason"] == "position_outside_face"
+    assert failure(failed)["details"]["position"] == 0
+
+
+def test_a_hole_in_an_existing_opening_names_the_opening_and_the_position(
+    staged_addon: Path, tmp_path: Path
+) -> None:
+    """Live finding on the SO-101 Moving Jaw: its flat face has five small openings where older
+    holes break through, SOL's positions kept landing in them, and "position_outside_face" with no
+    index made it guess three times. The failure names the position and says it is an opening."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    plan = plate_plan("Opening")
+    top = {"normal": [0, 0, 1], "near": [20, 15, 5]}
+    plan["ops"] += [
+        {
+            "id": "first",
+            "op": "hole",
+            "body": "plate",
+            "face": top,
+            "positions": [[10, 15, 5]],
+            "diameter_mm": 3,
+            "through_all": True,
+        },
+        {
+            "id": "second",
+            "op": "hole",
+            "body": "plate",
+            "face": top,
+            "positions": [[30, 15, 5], [10, 15, 5]],
+            "diameter_mm": 3,
+            "through_all": True,
+        },
+    ]
+
+    (failed,) = run_steps(
+        staged_addon, tmp_path, [build_step(workspace, plan, expected_absent=True)]
+    )
+
+    details = failure(failed)["details"]
+    assert details["reason"] == "position_in_face_opening"
+    assert details["position"] == 1 and details["op_id"] == "second"
 
 
 # --- the deadline passing mid-build aborts the transaction -----------------------------------

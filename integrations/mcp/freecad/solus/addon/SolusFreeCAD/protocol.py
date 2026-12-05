@@ -68,14 +68,21 @@ class AddonError(Exception):
 
 
 def op_failed(
-    reason: str, *, op_id: str | None = None, op: str | None = None, committed: bool = False
+    reason: str,
+    *,
+    op_id: str | None = None,
+    op: str | None = None,
+    committed: bool = False,
+    position: int | None = None,
 ) -> AddonError:
-    """`op_failed` with a stable reason (and which op, when known)."""
+    """`op_failed` with a stable reason (and which op and plan position, when known)."""
     details: dict[str, Any] = {"reason": reason, "committed": committed}
     if op_id is not None:
         details["op_id"] = op_id
     if op is not None:
         details["op"] = op
+    if position is not None:
+        details["position"] = position
     return AddonError(CODE_OP_FAILED, details)
 
 

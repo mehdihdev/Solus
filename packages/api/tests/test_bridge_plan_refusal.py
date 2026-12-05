@@ -91,3 +91,29 @@ def test_an_operation_failure_with_unsafe_fields_names_nothing_from_them() -> No
 
     assert exc.code is ToolErrorCode.INVALID_ARGS
     assert "rm" not in exc.message and "Ignore" not in exc.message
+
+
+def test_a_failed_position_is_named_so_sol_moves_only_that_one() -> None:
+    """Live finding (SO-101 Moving Jaw): three dry runs failed on a position that landed in an
+    existing opening of the face; SOL could not tell which of its positions was wrong."""
+    text = (
+        "op_failed: x\ndetails: "
+        '{"op":"hole","op_id":"pad_holes","reason":"position_in_face_opening","position":1}'
+    )
+
+    exc = companion_exception("freecad.build_design", _error(text))
+
+    assert "position_in_face_opening" in exc.message
+    assert "positions[1]" in exc.message
+
+
+@pytest.mark.parametrize("position", ["1; drop", -1, 10_000, True, 1.5])
+def test_an_unsafe_position_is_not_named(position: object) -> None:
+    import json
+
+    details = {"op": "hole", "op_id": "h", "reason": "position_outside_face", "position": position}
+    exc = companion_exception(
+        "freecad.build_design", _error(f"op_failed: x\ndetails: {json.dumps(details)}")
+    )
+
+    assert "positions[" not in exc.message and "drop" not in exc.message

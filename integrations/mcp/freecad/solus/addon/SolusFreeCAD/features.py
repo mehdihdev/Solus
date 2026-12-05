@@ -168,15 +168,27 @@ def _hole_sketch(
     return sketch
 
 
+def _placement_miss(face: Any, flat: Any) -> str | None:
+    """None when `flat` is on the face; else whether it fell in one of the face's openings (an
+    existing hole breaking through it) or off the face's outline."""
+    if face.isInside(flat, INSIDE_TOLERANCE_MM, True):
+        return None
+    outline = fc.Part.Face(face.OuterWire)
+    if outline.isInside(flat, INSIDE_TOLERANCE_MM, True):
+        return "position_in_face_opening"
+    return "position_outside_face"
+
+
 def build_hole(ctx: BuildContext, op: models.Hole) -> None:
     body = ctx.body(op.body)
     face = selectors.resolve_face(ctx.solid(op.face.of, op.body), op.face.normal, op.face.near)
     frame = selectors.face_frame(face)
     centres = []
-    for position in op.positions:
+    for index, position in enumerate(op.positions):
         flat, local = _local_point(fc.App.Vector(*position), frame)
-        if not face.isInside(flat, INSIDE_TOLERANCE_MM, True):
-            raise protocol.op_failed("position_outside_face", op_id=op.id, op=op.OP)
+        miss = _placement_miss(face, flat)
+        if miss is not None:
+            raise protocol.op_failed(miss, op_id=op.id, op=op.OP, position=index)
         centres.append(local)
     sketch = _hole_sketch(ctx, body, op, "hole", frame, centres, op.diameter_mm / 2.0)
     last = _pocket(

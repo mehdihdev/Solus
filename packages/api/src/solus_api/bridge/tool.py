@@ -35,6 +35,8 @@ _ISSUE_PATH: Final = re.compile(r"\$(?:\.[A-Za-z_][A-Za-z0-9_]{0,40}|\[\d{1,4}\]
 _ISSUE_CODE: Final = re.compile(r"[a-z][a-z0-9_]{0,40}")
 _OP_ID: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
 _MAX_SHOWN_ISSUES: Final = 8
+#: The largest plan position index a failure may name (a hole takes at most 32 positions).
+_MAX_POSITION: Final = 63
 
 
 def _details(message: str) -> dict[str, Any] | None:
@@ -67,15 +69,25 @@ def _plan_issues(message: str) -> list[str]:
     return shown[:_MAX_SHOWN_ISSUES]
 
 
+def _position(value: object) -> int | None:
+    """A plan position index, only when it is a plain int in range (never a bool)."""
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_POSITION:
+        return value
+    return None
+
+
 def _op_failure(message: str) -> str:
     details = _details(message) or {}
     op_id = _safe(details.get("op_id"), _OP_ID)
     op = _safe(details.get("op"), _ISSUE_CODE)
     reason = _safe(details.get("reason"), _ISSUE_CODE)
+    position = _position(details.get("position"))
     which = " ".join(part for part in (op, f"'{op_id}'" if op_id else None) if part)
+    where = f" at positions[{position}]" if position is not None else ""
     return (
         f"Operation {which or '(unnamed)'} failed"
-        f"{f' ({reason})' if reason else ''} and nothing was built. Change the plan and retry."
+        f"{f' ({reason}{where})' if reason else ''} and nothing was built. Change the plan and "
+        "retry."
     )
 
 
