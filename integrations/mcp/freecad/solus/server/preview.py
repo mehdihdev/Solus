@@ -120,3 +120,28 @@ def card_rows(plan_rows: tuple[Row, ...], metrics: Any, warnings: Any) -> tuple[
 
 def row_dicts(rows: tuple[Row, ...]) -> list[dict[str, Any]]:
     return [{"n": row.n, "kind": row.kind, "text": row.text} for row in rows]
+
+
+_FIXED_LABELS: Final = {
+    "document": "Document",
+    "save": "Save",
+    "result": "Check",
+    "warning": "Warning",
+}
+
+
+def preview_rows(rows: tuple[Row, ...]) -> list[dict[str, Any]]:
+    """The same rows in the bridge's complete-preview contract, {label, before, after}: what the
+    API's approval gate reads (the KiCad and machine forks speak it too). An op row that wraps
+    onto the next lines (they start with two spaces) keeps its step label."""
+    out: list[dict[str, Any]] = []
+    step = 0
+    for row in rows:
+        if row.kind == "op":
+            continued = row.text.startswith("  ") and step > 0
+            step += 0 if continued else 1
+            label = f"Step {step} (cont.)" if continued else f"Step {step}"
+        else:
+            label = _FIXED_LABELS.get(row.kind, "Note")
+        out.append({"label": label, "before": None, "after": row.text})
+    return out

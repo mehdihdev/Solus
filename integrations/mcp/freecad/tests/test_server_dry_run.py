@@ -351,3 +351,24 @@ def test_save_document_refuses_a_symlinked_target(tmp_path: Path) -> None:
 
 def test_overlay_module_exposes_the_preview_renderer() -> None:
     assert callable(overlay_module("server.preview").card_rows)
+
+
+def test_dry_run_speaks_the_bridges_complete_preview_contract(tmp_path: Path) -> None:
+    """Live SOLUSDEV-331 finding: the API's complete-preview gate reads `preview` rows shaped
+    {label, before, after} (the contract the KiCad and machine forks use); the fork returned only
+    its own {n, kind, text} rows, so every successful FreeCAD dry run was refused as incomplete."""
+    with fake_addon() as addon:
+        addon.handlers["solus.build"] = lambda _p: _dry_result()
+
+        out = _invoke(addon, tmp_path, "build_design", _build_args()).structuredContent
+
+    preview, rows = out["preview"], out["rows"]
+    assert 1 <= len(preview) <= 40 and len(preview) == len(rows)
+    assert all(set(row) == {"label", "before", "after"} for row in preview)
+    assert all(row["label"].strip() and row["before"] is None for row in preview)
+    assert all(isinstance(row["after"], str) and len(row["after"]) <= 400 for row in preview)
+    assert [row["after"] for row in preview] == [row["text"] for row in rows]
+    labels = [row["label"] for row in preview]
+    assert labels[0] == "Document"
+    assert "Step 1" in labels and "Check" in labels
+    assert not any("ADDON TEXT" in row["after"] for row in preview)

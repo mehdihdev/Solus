@@ -12,7 +12,7 @@ from ..ops.validate import check_workspace_path, parse_plan
 from .arguments import Args, reject_non_finite
 from .errors import FreeCADToolError, invalid
 from .plan_input import inline_plan_schema
-from .preview import card_rows, row_dicts
+from .preview import card_rows, preview_rows, row_dicts
 from .toolkit import (
     DOC_SCHEMA,
     FINGERPRINT_SCHEMA,
@@ -91,6 +91,7 @@ def _dry_run_output(plan: DesignPlan, fingerprint: str, result: dict[str, Any]) 
         "plan_fingerprint": fingerprint,
         "document": document,
         "rows": row_dicts(rows),
+        "preview": preview_rows(rows),
         "metrics": result["metrics"],
         "warnings": result.get("warnings") or [],
     }

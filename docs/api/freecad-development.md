@@ -332,6 +332,7 @@ dirties the target document (its fingerprint is unchanged after). Output:
     "fingerprint": "<Fingerprint>|null"
   },
   "rows": [{ "n": 1, "kind": "document", "text": "Edit document Mount" }],
+  "preview": [{ "label": "Document", "before": null, "after": "Edit document Mount" }],
   "metrics": {
     "bbox_mm": { "min": [0, 0, 0], "max": [40, 30, 5], "size": [40, 30, 5] },
     "volume_mm3": 5812.4,
@@ -349,6 +350,12 @@ dirties the target document (its fingerprint is unchanged after). Output:
   "warnings": []
 }
 ```
+
+`preview` is the same rows in the bridge's complete-preview contract, `{label, before, after}`
+(the shape the KiCad and machine forks use; the API's approval gate reads only it): `label` is
+`Document`, `Step <k>` (a wrapped op line is `Step <k> (cont.)`), `Save`, `Check` (result rows) or
+`Warning`; `before` is null; `after` is the row text. SOLUSDEV-331 live finding: without it every
+successful dry run was refused as an incomplete preview.
 
 `rows` are the preview rows of section 6 (plan rows plus result rows, at most 40 in total).
 `interference.pairs` are `{a,b,volume_mm3}` between solids in the resulting document
