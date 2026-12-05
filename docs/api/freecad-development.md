@@ -197,7 +197,8 @@ Output:
         "fits": "M3 nut",
         "through_hole_diameter_mm": 3.2
       }
-    ]
+    ],
+    "truncated": false
   }
 }
 ```
@@ -206,7 +207,9 @@ Planar faces sorted by area descending, at most 100; cylindrical faces at most 5
 the geometry SOL needs to write face selectors (normal + near point) and hole positions
 without ever being given an index.
 
-`features` is recognised from ALL faces (not the capped lists), in the add-on's pure
+`features` is recognised from the faces small enough to be a fastener feature (planar walls up
+to 200 mm², bores up to 4 mm radius, at most 600 of each, not the capped lists above;
+`features.truncated` is true when more were present), under the call's deadline, in the add-on's pure
 `recognize.py` (SOLUSDEV-331 live finding: SOL could not find "the two M3 hex-nut recesses" on
 the SO-101 wrist from raw faces). `holes`: concave cylinders 1-7 mm in diameter that wrap at
 least 225 degrees (concave fillets wrap less), split faces merged; `center_mm` is mid-depth on the

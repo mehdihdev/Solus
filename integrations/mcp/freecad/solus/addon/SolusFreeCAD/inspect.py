@@ -17,6 +17,11 @@ MAX_STEP_BYTES = 50 * 1024 * 1024
 MAX_PLANAR_FACES = 100
 MAX_CYLINDRICAL_FACES = 50
 MAX_CLEARANCE_PAIRS = 120
+#: Recognition inputs (security review): faces small enough to be a nut-pocket wall or a fastener
+#: bore, at most this many of each kind.
+MAX_RECOGNITION_FACES = 600
+MAX_WALL_AREA_MM2 = 200.0
+MAX_BORE_RADIUS_MM = 4.0
 _MEASURES = ("bbox", "volume", "area", "center_of_mass", "distance")
 
 
@@ -122,12 +127,24 @@ def _bore(face: Any) -> recognize.CylinderFace:
     )
 
 
-def _features(planar: list[Any], cylinders: list[Any]) -> dict[str, Any]:
-    """Holes and hex nut recesses, recognised from ALL faces (the face lists above are capped)."""
-    found_holes = recognize.holes([_bore(f) for f in cylinders])
+def _features(
+    planar: list[Any], cylinders: list[Any], deadline: protocol.Deadline
+) -> dict[str, Any]:
+    """Holes and hex nut recesses from the small faces a fastener feature is made of; bounded and
+    deadline-checked (security review: the matching is quadratic in faces)."""
+
+    def check() -> None:
+        deadline.check(op="inspect_step")
+
+    walls = [f for f in planar if float(f.Area) <= MAX_WALL_AREA_MM2]
+    bores = [f for f in cylinders if float(f.Surface.Radius) <= MAX_BORE_RADIUS_MM]
+    found_holes = recognize.holes([_bore(f) for f in bores[:MAX_RECOGNITION_FACES]], check)
     return {
         "holes": found_holes,
-        "hex_recesses": recognize.hex_recesses([_wall(f) for f in planar], found_holes),
+        "hex_recesses": recognize.hex_recesses(
+            [_wall(f) for f in walls[:MAX_RECOGNITION_FACES]], found_holes, check
+        ),
+        "truncated": len(walls) > MAX_RECOGNITION_FACES or len(bores) > MAX_RECOGNITION_FACES,
     }
 
 
@@ -159,7 +176,7 @@ def inspect_step(params: dict[str, Any], deadline: protocol.Deadline) -> dict[st
             "planar_faces": len(planar) > MAX_PLANAR_FACES,
             "cylindrical_faces": len(cylinders) > MAX_CYLINDRICAL_FACES,
         },
-        "features": _features(planar, cylinders),
+        "features": _features(planar, cylinders, deadline),
     }
 
 

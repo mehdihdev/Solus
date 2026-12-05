@@ -13,7 +13,7 @@ away and are not reported.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +21,16 @@ Vec = tuple[float, float, float]
 
 MAX_HOLES = 40
 MAX_HEX_RECESSES = 20
+#: Bounds on the quadratic work (security review): candidate wall pairs kept.
+MAX_WALL_PAIRS = 2000
+#: Called in every outer loop; raises once the call's deadline has passed.
+Check = Callable[[], None]
+
+
+def _no_check() -> None:
+    return None
+
+
 #: Fastener-sized holes only (mm diameter); larger bores are bearings, shafts and cut-outs.
 HOLE_DIAMETER_RANGE = (1.0, 7.0)
 #: Across-flats of the hex pockets worth reporting (mm): M2 nuts up to oversized M4 pockets.
@@ -124,11 +134,12 @@ def _same_cylinder(a: CylinderFace, b: CylinderFace) -> bool:
     )
 
 
-def holes(cylinders: Sequence[CylinderFace]) -> list[dict[str, Any]]:
+def holes(cylinders: Sequence[CylinderFace], check: Check = _no_check) -> list[dict[str, Any]]:
     """Fastener-sized holes: split cylinder faces merged, bosses dropped, at most MAX_HOLES."""
     low, high = HOLE_DIAMETER_RANGE
     groups: list[list[CylinderFace]] = []
     for face in cylinders:
+        check()
         if not face.concave or not low <= 2 * face.radius <= high:
             continue
         group = next((g for g in groups if _same_cylinder(g[0], face)), None)
@@ -168,10 +179,13 @@ class _WallPair:
     faces: tuple[PlanarFace, PlanarFace]
 
 
-def _opposite_walls(faces: Sequence[PlanarFace]) -> list[_WallPair]:
+def _opposite_walls(faces: Sequence[PlanarFace], check: Check = _no_check) -> list[_WallPair]:
     low, high = ACROSS_FLATS_RANGE
     pairs: list[_WallPair] = []
     for i, a in enumerate(faces):
+        check()
+        if len(pairs) >= MAX_WALL_PAIRS:
+            break
         na = _direction(a.normal)
         for b in faces[i + 1 :]:
             if _inner(na, _direction(b.normal)) > -_PARALLEL:
@@ -180,7 +194,7 @@ def _opposite_walls(faces: Sequence[PlanarFace]) -> list[_WallPair]:
             if low <= across <= high:
                 midpoint = _times(_plus(a.centroid, b.centroid), 0.5)
                 pairs.append(_WallPair(na, midpoint, across, (a, b)))
-    return pairs
+    return pairs[:MAX_WALL_PAIRS]
 
 
 def _at_sixty(a: _WallPair, b: _WallPair) -> bool:
@@ -196,10 +210,13 @@ def _together(a: _WallPair, b: _WallPair) -> bool:
     )
 
 
-def _hexagons(pairs: Sequence[_WallPair]) -> list[tuple[_WallPair, _WallPair, _WallPair]]:
+def _hexagons(
+    pairs: Sequence[_WallPair], check: Check = _no_check
+) -> list[tuple[_WallPair, _WallPair, _WallPair]]:
     used: set[int] = set()
     found: list[tuple[_WallPair, _WallPair, _WallPair]] = []
     for i, a in enumerate(pairs):
+        check()
         if i in used:
             continue
         mates = [j for j, b in enumerate(pairs) if j not in used and j != i and _together(a, b)]
@@ -260,9 +277,12 @@ def _hex_entry(
 
 
 def hex_recesses(
-    faces: Sequence[PlanarFace], hole_list: Sequence[dict[str, Any]] = ()
+    faces: Sequence[PlanarFace],
+    hole_list: Sequence[dict[str, Any]] = (),
+    check: Check = _no_check,
 ) -> list[dict[str, Any]]:
     """Hexagonal pockets: three opposite wall pairs 60 degrees apart around one axis."""
-    found = [_hex_entry(h, hole_list) for h in _hexagons(_opposite_walls(faces))]
+    pairs = _opposite_walls(faces, check)
+    found = [_hex_entry(h, hole_list) for h in _hexagons(pairs, check)]
     found.sort(key=lambda r: r["center_mm"])
     return found[:MAX_HEX_RECESSES]

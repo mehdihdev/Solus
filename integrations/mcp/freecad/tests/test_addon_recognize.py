@@ -153,3 +153,32 @@ def test_a_concave_fillet_is_not_a_hole() -> None:
     found = rz.holes([fillet, *halves])
 
     assert [h["diameter_mm"] for h in found] == [pytest.approx(3.4)]
+
+
+def test_recognition_checks_the_deadline_in_its_loops() -> None:
+    """Security review: recognition is quadratic in faces, so it must stop at the call's deadline
+    instead of tying up FreeCAD's GUI thread on a hostile STEP."""
+
+    class ExpiredError(Exception):
+        pass
+
+    calls = {"n": 0}
+
+    def check() -> None:
+        calls["n"] += 1
+        if calls["n"] > 3:
+            raise ExpiredError
+
+    walls = [face for i in range(10) for face in _hex_faces((float(i) * 20, 0, 0), 5.6, 3)]
+    with pytest.raises(ExpiredError):
+        rz.hex_recesses(walls, check=check)
+    calls["n"] = 0
+    with pytest.raises(ExpiredError):
+        rz.holes([_hole((float(i) * 10, 0, 0), 1.7, 0, 3) for i in range(10)], check=check)
+
+
+def test_wall_pairs_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rz, "MAX_WALL_PAIRS", 30)
+    walls = [face for i in range(20) for face in _hex_faces((i * 20.0, 0, 0), 5.6, 3)]
+
+    assert len(rz._opposite_walls(walls)) == 30
