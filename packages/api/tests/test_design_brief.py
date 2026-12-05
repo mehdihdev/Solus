@@ -276,3 +276,14 @@ def test_the_pcb_default_carries_its_own_note() -> None:
 
     pcb = next(c for c in payload["constraints"] if c["name"] == "pcb_thickness")
     assert "PCB" in pcb["note"]
+
+
+def test_the_procedure_keeps_reads_in_the_chosen_tool() -> None:
+    """Live finding: designing in FreeCAD, SOL also called onshape.list_parts on the project's
+    Onshape source (Onshape calls spend a yearly quota). The procedure names one tool's reads."""
+    freecad = " ".join(to_payload(build_brief("a mount in FreeCAD", _graph()))["procedure"])
+    onshape_graph = [_entity("w1", "SO-101 Wrist Roll", connector="onshape")]
+    onshape = " ".join(to_payload(build_brief(INTENT, onshape_graph))["procedure"])
+
+    assert "Use only the freecad tools" in freecad and "onshape" not in freecad
+    assert "Use only the onshape tools" in onshape
