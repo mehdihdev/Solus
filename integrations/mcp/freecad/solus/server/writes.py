@@ -11,6 +11,7 @@ from ..ops.rows import Row, render_plan_rows
 from ..ops.validate import check_workspace_path, parse_plan
 from .arguments import Args, reject_non_finite
 from .errors import FreeCADToolError, invalid
+from .plan_input import inline_plan_schema
 from .preview import card_rows, row_dicts
 from .toolkit import (
     DOC_SCHEMA,
@@ -162,7 +163,7 @@ def write_tools() -> tuple[ToolSpec, ...]:
             "expected_fingerprint (document exists) or expected_absent true. Needs user "
             "confirmation.",
             {
-                "plan": {"type": "object"},
+                "plan": inline_plan_schema(),
                 "expected_fingerprint": FINGERPRINT_SCHEMA,
                 "expected_absent": {"type": "boolean", "default": False},
                 "dry_run": {"type": "boolean", "default": False},
