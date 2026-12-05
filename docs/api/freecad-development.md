@@ -593,7 +593,7 @@ A ref to a missing geometry, a part the type lacks, or the wrong arity or type i
 | ------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
 | `body`        | id                 | a body-defining op                                                                                                               |
 | `face`        | FaceSelector       | the face to drill from; the hole axis is the negative outward normal                                                             |
-| `positions`   | array of `[x,y,z]` | 1..32 coordinate points, projected onto the face plane; each must lie inside the face (else `op_failed` `position_outside_face`, or `position_in_face_opening` when it lands in an opening such as an existing hole; `details.position` is the failing index) |
+| `positions`   | array of `[x,y,z]` | 1..32 coordinate points, projected onto the face plane; each hole, rim and centre (the counterbore's when larger), must lie on the face: else `op_failed` `position_outside_face` (centre off the face), `hole_crosses_face_edge` (centre on it, rim over its edge) or `position_in_face_opening` (centre or rim in an opening such as an existing hole); `details.position` is the failing index |
 | `diameter_mm` | number             | dimension                                                                                                                        |
 | `depth_mm`    | number             | dimension; exactly one of `depth_mm` and `through_all`                                                                           |
 | `through_all` | boolean            | `true`; `false` counts as absent                                                                                                 |
@@ -776,7 +776,7 @@ Raised as `<code>: <fixed explanation>` (section 1). The first five are the stab
 | `not_a_solid`            | the object has no solid shape for this measurement                                 | `{}`                                                                                 |
 
 `op_failed.reason` values: `recompute_failed`, `invalid_shape`, `selector_no_match`,
-`selector_ambiguous`, `position_outside_face`, `position_in_face_opening`, `sketch_underconstrained`, `solver_failed`,
+`selector_ambiguous`, `position_outside_face`, `hole_crosses_face_edge`, `position_in_face_opening`, `sketch_underconstrained`, `solver_failed`,
 `step_import_failed`, `object_not_found`, `file_exists`, `rpc_timeout`,
 `rpc_timeout_outcome_unknown`, `save_failed`. `details.committed` is optional: present
 (`true`/`false`) when the add-on knows whether the document was changed, absent for

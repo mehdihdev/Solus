@@ -395,6 +395,70 @@ def test_a_hole_in_an_existing_opening_names_the_opening_and_the_position(
     assert details["position"] == 1 and details["op_id"] == "second"
 
 
+def _one_hole_plan(document: str, positions: list[list[float]], diameter: float) -> dict[str, Any]:
+    plan = plate_plan(document)
+    plan["ops"].append(
+        {
+            "id": "drill",
+            "op": "hole",
+            "body": "plate",
+            "face": {"normal": [0, 0, 1], "near": [20, 15, 5]},
+            "positions": positions,
+            "diameter_mm": diameter,
+            "through_all": True,
+        }
+    )
+    return plan
+
+
+def test_a_hole_whose_rim_crosses_the_face_edge_is_refused(
+    staged_addon: Path, tmp_path: Path
+) -> None:
+    """Live finding on the SO-101 Moving Jaw: SOL put a 3.4 mm hole's centre exactly on the end of
+    the flat face, half the hole off it, and the dry run passed because only the centre was
+    checked. The whole rim must lie on the face."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    plan = _one_hole_plan("Edge", [[20, 15, 5], [39, 15, 5]], 3)
+
+    (failed,) = run_steps(
+        staged_addon, tmp_path, [build_step(workspace, plan, expected_absent=True)]
+    )
+
+    details = failure(failed)["details"]
+    assert details["reason"] == "hole_crosses_face_edge"
+    assert details["position"] == 1
+
+
+def test_a_hole_whose_rim_cuts_into_an_opening_is_refused(
+    staged_addon: Path, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    plan = _one_hole_plan("RimOpening", [[10, 15, 5]], 3)
+    plan["ops"].append({**plan["ops"][-1], "id": "second", "positions": [[12.5, 15, 5]]})
+
+    (failed,) = run_steps(
+        staged_addon, tmp_path, [build_step(workspace, plan, expected_absent=True)]
+    )
+
+    details = failure(failed)["details"]
+    assert details["reason"] == "position_in_face_opening"
+    assert details["position"] == 0 and details["op_id"] == "second"
+
+
+def test_a_hole_well_inside_its_face_still_builds(staged_addon: Path, tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    plan = _one_hole_plan("Inside", [[37, 15, 5], [20, 3, 5]], 3)
+
+    (built,) = run_steps(
+        staged_addon, tmp_path, [build_step(workspace, plan, expected_absent=True)]
+    )
+
+    assert built["ok"], built.get("result")
+
+
 # --- the deadline passing mid-build aborts the transaction -----------------------------------
 
 

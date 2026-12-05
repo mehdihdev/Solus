@@ -10,7 +10,7 @@
   "solus_freecad_addon/documents.py": "80796a064c03f0bc868f59cae23d6da0c30d9d86113d3664be9011ee53686f1c",
   "solus_freecad_addon/executor.py": "3388f794e9d621d974ae86d249dde0b82e4b291e89fb02ee9e2dfa5b55b43a98",
   "solus_freecad_addon/fc.py": "66f7ae46fdcb230e964eda37e69fef7baddf98e88a505d15c84cf0748ba2d666",
-  "solus_freecad_addon/features.py": "fa32048a98af372123b20ae7e1eedf231982b84c82c462cf04da8c9ed54661ab",
+  "solus_freecad_addon/features.py": "16be23a6a43dd80317c66c0ed06b5f4945794875d960806596efca99875c9892",
   "solus_freecad_addon/gui.py": "2d372cc2b72bb6694c607d5b547a792c070d7c97ec605ebd761c2c0579704253",
   "solus_freecad_addon/inspect.py": "ca216fc88ea2ad4075ff4e108819647cbdd9d5455fbafead6a6ee8dfcb768d7c",
   "solus_freecad_addon/ops/__init__.py": "14fbf088c72360fd0dd3256575ee14682800fbe035871a6cdac706d6c3253965",

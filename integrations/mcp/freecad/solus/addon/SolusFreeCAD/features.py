@@ -6,6 +6,7 @@ construction that behaves the same for a through-all and a blind hole on any pla
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from .sketch import place_on_frame
 MAX_STEP_BYTES = 50 * 1024 * 1024
 VOLUME_EPS_MM3 = 1.0e-6
 INSIDE_TOLERANCE_MM = 1.0e-6
+RIM_SAMPLES = 24
 THROUGH_ALL = 1
 BODY_LABEL = "Body"
 
@@ -168,25 +170,43 @@ def _hole_sketch(
     return sketch
 
 
-def _placement_miss(face: Any, flat: Any) -> str | None:
-    """None when `flat` is on the face; else whether it fell in one of the face's openings (an
-    existing hole breaking through it) or off the face's outline."""
-    if face.isInside(flat, INSIDE_TOLERANCE_MM, True):
+def _point_miss(face: Any, outline: Any, point: Any) -> str | None:
+    if face.isInside(point, INSIDE_TOLERANCE_MM, True):
         return None
-    outline = fc.Part.Face(face.OuterWire)
-    if outline.isInside(flat, INSIDE_TOLERANCE_MM, True):
+    if outline.isInside(point, INSIDE_TOLERANCE_MM, True):
         return "position_in_face_opening"
     return "position_outside_face"
+
+
+def _placement_miss(face: Any, frame: Any, flat: Any, radius: float) -> str | None:
+    """None when the whole hole of `radius` around `flat` lies on the face. Else the centre's own
+    miss (in one of the face's openings, such as an existing hole breaking through it, or off the
+    face), or, for a centre on the face, whether its rim cuts into an opening or crosses the face
+    edge (live finding: SOL centred a hole on the end of the SO-101 jaw's flat face)."""
+    outline = fc.Part.Face(face.OuterWire)
+    centre = _point_miss(face, outline, flat)
+    if centre is not None:
+        return centre
+    _origin, u, v, _n = frame
+    for k in range(RIM_SAMPLES):
+        angle = 2.0 * math.pi * k / RIM_SAMPLES
+        du, dv = radius * math.cos(angle), radius * math.sin(angle)
+        rim = flat + fc.App.Vector(u.x * du + v.x * dv, u.y * du + v.y * dv, u.z * du + v.z * dv)
+        miss = _point_miss(face, outline, rim)
+        if miss is not None:
+            return "hole_crosses_face_edge" if miss == "position_outside_face" else miss
+    return None
 
 
 def build_hole(ctx: BuildContext, op: models.Hole) -> None:
     body = ctx.body(op.body)
     face = selectors.resolve_face(ctx.solid(op.face.of, op.body), op.face.normal, op.face.near)
     frame = selectors.face_frame(face)
+    radius = max(op.diameter_mm, op.counterbore.diameter_mm if op.counterbore else 0.0) / 2.0
     centres = []
     for index, position in enumerate(op.positions):
         flat, local = _local_point(fc.App.Vector(*position), frame)
-        miss = _placement_miss(face, flat)
+        miss = _placement_miss(face, frame, flat, radius)
         if miss is not None:
             raise protocol.op_failed(miss, op_id=op.id, op=op.OP, position=index)
         centres.append(local)
