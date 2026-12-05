@@ -203,7 +203,10 @@ Output:
 }
 ```
 
-Planar faces sorted by area descending, at most 100; cylindrical faces at most 50. These are
+Keys arrive in the order shown in prose here, not the example: the summary, then `features` and
+`truncated`, then `cylindrical_faces` and `planar_faces` last, because SOL reads a tool result
+through a size cap (16,000 characters for this tool, `bridge/allowlist.py`) and the recognised
+features must survive it. Planar faces sorted by area descending, at most 100; cylindrical faces at most 50. These are
 the geometry SOL needs to write face selectors (normal + near point) and hole positions
 without ever being given an index.
 

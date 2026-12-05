@@ -606,6 +606,11 @@ def test_inspect_step_reads_a_real_so101_part(staged_addon: Path, tmp_path: Path
     )
 
     info = ok(read)
+    # Recognised features lead, raw face lists trail: SOL reads tool results through a size cap
+    # (live SOLUSDEV-331 finding: the features were cut off when they came last).
+    keys = list(info)
+    assert keys.index("features") < keys.index("cylindrical_faces") < keys.index("planar_faces")
+    assert keys.index("truncated") < keys.index("cylindrical_faces")
     assert info["path"] == SO101_STEP
     assert info["solid_count"] == 1
     assert info["face_count"] == 237

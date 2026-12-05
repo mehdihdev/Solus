@@ -163,6 +163,8 @@ def inspect_step(params: dict[str, Any], deadline: protocol.Deadline) -> dict[st
         raise protocol.op_failed("step_import_failed", op="inspect_step") from None
     planar = _by_area([f for f in shape.Faces if selectors.is_planar(f)])
     cylinders = _by_area([f for f in shape.Faces if isinstance(f.Surface, fc.Part.Cylinder)])
+    # Recognised features first, raw face lists last: SOL reads a tool result through a size
+    # cap, so what it most needs must come before the bulk (live SOLUSDEV-331 finding).
     return {
         "path": relative,
         "bbox_mm": state.bbox_min_max(shape),
@@ -170,13 +172,13 @@ def inspect_step(params: dict[str, Any], deadline: protocol.Deadline) -> dict[st
         "area_mm2": float(shape.Area),
         "solid_count": len(shape.Solids),
         "face_count": len(shape.Faces),
-        "planar_faces": [_planar_entry(f) for f in planar[:MAX_PLANAR_FACES]],
-        "cylindrical_faces": [_cylinder_entry(f) for f in cylinders[:MAX_CYLINDRICAL_FACES]],
+        "features": _features(planar, cylinders, deadline),
         "truncated": {
             "planar_faces": len(planar) > MAX_PLANAR_FACES,
             "cylindrical_faces": len(cylinders) > MAX_CYLINDRICAL_FACES,
         },
-        "features": _features(planar, cylinders, deadline),
+        "cylindrical_faces": [_cylinder_entry(f) for f in cylinders[:MAX_CYLINDRICAL_FACES]],
+        "planar_faces": [_planar_entry(f) for f in planar[:MAX_PLANAR_FACES]],
     }
 
 
