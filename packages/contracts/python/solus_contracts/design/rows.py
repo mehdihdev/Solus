@@ -31,7 +31,10 @@ from .models import (
     Geometry,
     Hole,
     ImportStep,
+    Insert,
     Line,
+    Mate,
+    MateSide,
     Op,
     Pad,
     Place,
@@ -248,6 +251,34 @@ def _place_atoms(op: Place, body_names: dict[str, str]) -> list[str]:
     return [first, *_comma(rest)]
 
 
+_MATE_VERBS = {
+    "fastened": "Fasten",
+    "revolute": "Hinge",
+    "slider": "Slide",
+    "cylindrical": "Cylindrical mate",
+    "planar": "Planar mate",
+}
+
+
+def _side(side: MateSide, names: dict[str, str]) -> str:
+    name = side.part if side.part is not None else names.get(side.instance or "", "")
+    return f"{_name(name)} {_face(side.face)}"
+
+
+def _mate_atoms(op: Mate, names: dict[str, str]) -> list[str]:
+    first = f"{_MATE_VERBS[op.kind]} {_side(op.moving, names)}"
+    rest = [f"to {_side(op.fixed, names)}"]
+    if op.offset_mm:
+        rest.append(f"gap {_n(op.offset_mm)} mm")
+    return [first, *_comma(rest)]
+
+
+def _assembly_atoms(op: Insert | Mate, names: dict[str, str]) -> list[str]:
+    if isinstance(op, Insert):
+        return [f"Insert {_name(names.get(op.body, op.body))} into the assembly"]
+    return _mate_atoms(op, names)
+
+
 def _label(op: Op) -> list[str]:
     if op.label is None:
         return []
@@ -275,6 +306,8 @@ def _op_atoms(op: Op, body_names: dict[str, str]) -> tuple[str, list[str]]:
         return "op", [f"Chamfer {_n(op.size_mm)} mm on {_edge_count(op.edges)}"]
     if isinstance(op, Place):
         return "op", _place_atoms(op, body_names)
+    if isinstance(op, (Insert, Mate)):
+        return "op", _assembly_atoms(op, body_names)
     save = (
         "Save in place" if op.path is None else f"Save to {clean_text(op.path, ROW_TEXT_MAX * 4)}"
     )
@@ -296,6 +329,10 @@ def _document_text(plan: DesignPlan, document_exists: bool | None) -> str:
 def _entries(plan: DesignPlan) -> list[tuple[str, list[str]]]:
     """(kind, atoms) per row group; a sketch directly followed by its pad/pocket is one group."""
     body_names = {op.id: op.name for op in plan.ops if isinstance(op, (Body, ImportStep))}
+    # An inserted instance reads as its body's name (ids never reach the card).
+    body_names.update(
+        {op.id: body_names.get(op.body, op.body) for op in plan.ops if isinstance(op, Insert)}
+    )
     entries: list[tuple[str, list[str]]] = []
     ops = plan.ops
     index = 0

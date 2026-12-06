@@ -798,8 +798,118 @@
           },
           "required": ["op", "id"],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "insert"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "body": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": ["op", "id", "body"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "mate"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/label"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "enum": ["fastened", "revolute", "slider", "cylindrical", "planar"]
+            },
+            "moving": {
+              "$ref": "#/$defs/mateSide"
+            },
+            "fixed": {
+              "$ref": "#/$defs/mateSide"
+            },
+            "offset_mm": {
+              "type": "number",
+              "minimum": -2000,
+              "maximum": 2000
+            }
+          },
+          "required": ["op", "id", "kind", "moving", "fixed"],
+          "additionalProperties": false
         }
       ]
+    },
+    "assemblyFace": {
+      "type": "object",
+      "properties": {
+        "normal": {
+          "$ref": "#/$defs/vector3"
+        },
+        "near": {
+          "$ref": "#/$defs/point3"
+        },
+        "of": {
+          "type": "null"
+        }
+      },
+      "required": ["normal", "near"],
+      "additionalProperties": false
+    },
+    "mateSide": {
+      "type": "object",
+      "description": "Exactly one of instance (an earlier insert) or part (an existing assembly part; fixed side only).",
+      "properties": {
+        "instance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "part": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "face": {
+          "$ref": "#/$defs/assemblyFace"
+        }
+      },
+      "required": ["face"],
+      "additionalProperties": false
     }
   }
 }

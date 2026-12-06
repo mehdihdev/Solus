@@ -37,7 +37,7 @@ def test_documented_limits_are_named_constants() -> None:
     assert (models.MAX_ROWS, models.RESULT_ROW_RESERVE, models.MAX_PLAN_ROWS) == (40, 6, 34)
 
 
-def test_the_op_vocabulary_is_exactly_the_documented_ten() -> None:
+def test_the_op_vocabulary_is_exactly_the_documented_twelve() -> None:
     assert set(models.OP_NAMES) == {
         "body",
         "import_step",
@@ -49,8 +49,10 @@ def test_the_op_vocabulary_is_exactly_the_documented_ten() -> None:
         "chamfer",
         "place",
         "save",
+        "insert",
+        "mate",
     }
-    assert len(models.OP_NAMES) == 10
+    assert len(models.OP_NAMES) == 12
 
 
 def test_no_op_can_run_code() -> None:

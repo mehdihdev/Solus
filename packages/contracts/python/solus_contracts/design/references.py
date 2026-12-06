@@ -4,6 +4,7 @@ the parser stays under the project's file-size cap."""
 from __future__ import annotations
 
 from .models import (
+    ASSEMBLY_OP_NAMES,
     BODY_OPS,
     SOLID_OPS,
     Chamfer,
@@ -12,6 +13,8 @@ from .models import (
     FaceSelector,
     Fillet,
     Hole,
+    Insert,
+    Mate,
     Op,
     Pad,
     Place,
@@ -43,11 +46,20 @@ class ReferenceChecker:
         self._lineage: dict[str, str] = {}
 
     def run(self) -> None:
+        assembly_started = False
         for index, op in enumerate(self._ops):
+            is_assembly = op.OP in ASSEMBLY_OP_NAMES
+            if assembly_started and not is_assembly:
+                raise _fail(f"$.ops[{index}]", "assembly_op_order")
+            assembly_started = assembly_started or is_assembly
             self._check(op, index, f"$.ops[{index}]")
 
     def _check(self, op: Op, index: int, base: str) -> None:
-        if isinstance(op, BODY_OPS):
+        if isinstance(op, Insert):
+            self._resolve(op.body, f"{base}.body", index, BODY_OPS)
+        elif isinstance(op, Mate):
+            self._mate(op, index, base)
+        elif isinstance(op, BODY_OPS):
             self._lineage[op.id] = op.id
         elif isinstance(op, Sketch):
             self._sketch(op, index, base)
@@ -59,6 +71,15 @@ class ReferenceChecker:
                 raise _fail(base, "save_not_last")
         else:
             self._body_feature(op, index, base)
+
+    def _mate(self, op: Mate, index: int, base: str) -> None:
+        moving = op.moving.instance or ""
+        self._resolve(moving, f"{base}.moving.instance", index, (Insert,))
+        if op.fixed.instance is not None:
+            path = f"{base}.fixed.instance"
+            self._resolve(op.fixed.instance, path, index, (Insert,))
+            if op.fixed.instance == moving:
+                raise _fail(path, "bad_value")
 
     def _resolve(self, ref: str, path: str, index: int, kinds: tuple[type, ...]) -> Op:
         found = self._position.get(ref)

@@ -14,6 +14,7 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from .assembly import read_insert, read_mate
 from .models import (
     CONSTRAINT_KINDS,
     COORD_MAX,
@@ -708,6 +709,8 @@ _OP_READERS: dict[str, Callable[[_Obj, str], Op]] = {
     "chamfer": _chamfer,
     "place": _place,
     "save": _save,
+    "insert": read_insert,
+    "mate": read_mate,
 }
 
 

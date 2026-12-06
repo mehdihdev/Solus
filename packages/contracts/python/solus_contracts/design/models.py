@@ -61,7 +61,13 @@ OP_NAMES = (
     "chamfer",
     "place",
     "save",
+    "insert",
+    "mate",
 )
+#: Assembly ops (ADR-047.8): after every part op, in the assembly frame.
+ASSEMBLY_OP_NAMES = ("insert", "mate")
+MATE_KINDS = ("fastened", "revolute", "slider", "cylindrical", "planar")
+MATE_OFFSET_MAX = 2000.0
 #: Which parts of each sketch geometry a constraint ref may name (`g1.start`).
 GEOMETRY_PARTS: dict[str, tuple[str, ...]] = {
     "line": ("start", "end"),
@@ -317,7 +323,51 @@ class Save:
     label: str | None = None
 
 
-Op = Body | ImportStep | Sketch | Pad | Pocket | Hole | Fillet | Chamfer | Place | Save
+@dataclass(frozen=True, kw_only=True)
+class Insert:
+    """An assembly instance of a plan body's part (ADR-047.8)."""
+
+    OP: ClassVar[str] = "insert"
+    id: str
+    body: str
+    label: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class MateSide:
+    """One side of a mate: an instance this plan inserted, or (fixed side only) an existing part
+    of the assembly by name. The selector is in the assembly frame, so it has no `of`."""
+
+    instance: str | None = None
+    part: str | None = None
+    face: FaceSelector
+
+
+@dataclass(frozen=True, kw_only=True)
+class Mate:
+    OP: ClassVar[str] = "mate"
+    id: str
+    kind: str
+    moving: MateSide
+    fixed: MateSide
+    offset_mm: float = 0.0
+    label: str | None = None
+
+
+Op = (
+    Body
+    | ImportStep
+    | Sketch
+    | Pad
+    | Pocket
+    | Hole
+    | Fillet
+    | Chamfer
+    | Place
+    | Save
+    | Insert
+    | Mate
+)
 
 #: Ops that define a body id (the `body` field of later ops must name one).
 BODY_OPS = (Body, ImportStep)
