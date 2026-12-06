@@ -26,7 +26,7 @@
   "solus_freecad_addon/preview.py": "3abc5b8ce51f82605d9b0a94b5d313e05b90dc54a560094aeefa58dec58753a2",
   "solus_freecad_addon/protocol.py": "8c6b46f0b8b5fee95a9abe2a5d36aaade08f234849ad0dc53c11359501fd45e3",
   "solus_freecad_addon/recognize.py": "80dfb9d512e793670779341dc2e6ca9fb5991a9e233f34ab51a5f636a96c5af8",
-  "solus_freecad_addon/rpc.py": "38a598c0a273f2a8e19b7d280ba2f0297f85ec19260f811f9c2b5c98623acd32",
+  "solus_freecad_addon/rpc.py": "4da47e6dbe014cbcc8016f7bdb9d560e012ea8635b93ce202b891f21a88b26a2",
   "solus_freecad_addon/selectors.py": "fd4c5f3b16159a2f67d77bbefec6c49f647de44e22b0b0ea03437b1bb0233195",
   "solus_freecad_addon/service.py": "25807a0aa9ccdb3f57df722d2fbbe012d0054afdd0ab7dc9db2b88e16a24f445",
   "solus_freecad_addon/sketch.py": "da725bf731c996c4c1c1e18c92a3faca7c5e94eec1ce01a674008c01050857e0",

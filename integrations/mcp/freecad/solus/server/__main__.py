@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Entry point `bin/launch` execs (fixed argv, no arguments).
 
-T1 stub: the typed server lands in SOLUSDEV-331 T4. Until then this exits with EX_SOFTWARE rather
-than pretending to serve, so a launched-but-unimplemented fork is visibly not ready.
+It serves the typed Solus FreeCAD tools (docs/api/freecad-development.md section 2) over stdio.
 
 It runs as a plain script, so it first puts the fork directory (the parent of `solus/`) on the
 import path and removes its own directory, which Python adds first and which would otherwise turn

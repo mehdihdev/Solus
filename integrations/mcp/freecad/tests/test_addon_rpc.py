@@ -638,3 +638,10 @@ def test_a_running_task_cannot_be_cancelled() -> None:
 
     assert task.try_start() is True
     assert task.try_cancel() is False
+
+
+def test_load_token_refuses_an_oversized_file(tmp_path: Path) -> None:
+    _write_token_file(tmp_path, "x" * (rpc.MAX_TOKEN_FILE_BYTES + 1))
+
+    with pytest.raises(rpc.TokenError):
+        rpc.load_token(tmp_path)

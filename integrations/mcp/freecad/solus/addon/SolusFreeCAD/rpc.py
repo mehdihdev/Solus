@@ -70,18 +70,30 @@ def token_matches(supplied: str, expected: str) -> bool:
     return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
 
+MAX_TOKEN_FILE_BYTES = 4096
+
+
 def load_token(state_dir: Path = STATE_DIR) -> str:
     """Read `rpc-token` (mode 0600, written by the companion's install). Never logs the value."""
     path = state_dir / "rpc-token"
     try:
-        info = os.lstat(path)
-    except OSError:
+        # O_NOFOLLOW + fstat: the checks and the read are on the SAME file, so a symlink swapped
+        # in after a check is never followed (Phase 4 finding).
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
         raise TokenError("token file missing") from None
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
-        raise TokenError("token file must be a regular file")
-    if os.name == "posix" and info.st_mode & 0o077:
-        raise TokenError("token file must not be readable by group or others")
-    token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        raise TokenError("token file must be a regular file") from None
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise TokenError("token file must be a regular file")
+        if os.name == "posix" and info.st_mode & 0o077:
+            raise TokenError("token file must not be readable by group or others")
+        raw = handle.read(MAX_TOKEN_FILE_BYTES + 1)
+    if len(raw) > MAX_TOKEN_FILE_BYTES:
+        raise TokenError("token file too large")
+    token = raw.decode("utf-8", "replace").strip()
     if len(token) < MIN_TOKEN_CHARS:
         raise TokenError("token too short")
     return token
