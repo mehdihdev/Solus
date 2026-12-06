@@ -74,6 +74,32 @@ async def test_a_hung_build_times_out_and_the_pool_recovers() -> None:
         occ.reset()
 
 
+async def test_one_callers_timeout_never_kills_another_callers_job() -> None:
+    occ = OccPool(max_workers=2, timeout_seconds=6.0)
+    try:
+        hung = asyncio.create_task(occ.run(_spin, 60.0))
+        await asyncio.sleep(3.0)
+        other = asyncio.create_task(occ.run(_spin, 3.5))
+
+        with pytest.raises(OccWorkerError):
+            await hung
+        assert await other != os.getpid()
+    finally:
+        occ.reset()
+
+
+async def test_the_timeout_starts_when_a_job_starts_not_while_it_queues() -> None:
+    occ = OccPool(max_workers=1, timeout_seconds=6.0)
+    try:
+        first = asyncio.create_task(occ.run(_spin, 3.5))
+        queued = asyncio.create_task(occ.run(_spin, 3.5))
+
+        assert await first != os.getpid()
+        assert await queued != os.getpid()
+    finally:
+        occ.reset()
+
+
 async def test_a_crashed_worker_is_replaced(pool: OccPool) -> None:
     with pytest.raises(OccWorkerError) as raised:
         await pool.run(_crash)
