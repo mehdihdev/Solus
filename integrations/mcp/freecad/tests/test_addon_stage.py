@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from solus_contracts.design import models
 
 from ..solus.addon import build_addon
 from .freecad_paths import SOLUS_DIR
@@ -43,11 +44,16 @@ def test_the_mod_folder_top_level_holds_only_the_entry_files_and_the_package(
     assert build_addon.PACKAGE_DIRNAME not in sys.stdlib_module_names
 
 
-def test_the_staged_ops_are_byte_identical_to_the_fork_ops(staged: Path) -> None:
+def test_the_staged_ops_are_byte_identical_to_the_fork_ops_and_the_contract(staged: Path) -> None:
+    ops = staged / "SolusFreeCAD" / build_addon.PACKAGE_DIRNAME / "ops"
     for source in (SOLUS_DIR / "ops").iterdir():
-        if source.is_file():
-            copy = staged / "SolusFreeCAD" / build_addon.PACKAGE_DIRNAME / "ops" / source.name
-            assert copy.read_bytes() == source.read_bytes(), source.name
+        if source.is_file() and source.suffix == ".py":
+            assert (ops / source.name).read_bytes() == source.read_bytes(), source.name
+    contract = Path(models.__file__).parent
+    for source in contract.iterdir():
+        if source.suffix in (".py", ".json") and source.name != "__init__.py":
+            assert (ops / source.name).read_bytes() == source.read_bytes(), source.name
+    assert build_addon.CONTRACT_DIR.resolve() == contract.resolve()
 
 
 def test_stage_never_copies_caches_or_tests(staged: Path) -> None:

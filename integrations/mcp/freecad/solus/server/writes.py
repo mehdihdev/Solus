@@ -5,10 +5,11 @@ from __future__ import annotations
 
 from typing import Any, Final
 
-from ..ops.fingerprint import plan_fingerprint
-from ..ops.models import DesignPlan, PlanValidationError
-from ..ops.rows import Row, render_plan_rows
-from ..ops.validate import check_workspace_path, parse_plan
+from solus_contracts.design.fingerprint import plan_fingerprint
+from solus_contracts.design.models import DesignPlan, PlanValidationError
+from solus_contracts.design.rows import Row, render_plan_rows
+from solus_contracts.design.validate import check_workspace_path, parse_plan
+
 from .arguments import Args, reject_non_finite
 from .errors import FreeCADToolError, invalid
 from .plan_input import inline_plan_schema

@@ -60,6 +60,10 @@ uv run --package solus-companion --with "pyinstaller==$PYINSTALLER_VERSION" pyin
 # .venv anyway. --collect-data above bundles runtime/managed_manifest.json.
 rsync -a --delete --exclude '*.template.md' --exclude '.venv/' --exclude '__pycache__/' \
   --exclude 'node_modules/' --exclude '.pytest_cache/' integrations/mcp/ "$out/mcp/"
+# The DesignPlan contract (ADR-047.7) rides along for the FreeCAD fork and its add-on build, which
+# find it at mcp/_contracts/ in a packaged companion (the repository path in development).
+rsync -a --delete --exclude '__pycache__/' packages/contracts/python/solus_contracts/ \
+  "$out/mcp/_contracts/solus_contracts/"
 
 # macOS signing (sol-drive.md §5): hardened runtime, the companion's own
 # identifier, verified against the Solus team's Developer ID requirement.

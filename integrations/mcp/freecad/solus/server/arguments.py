@@ -11,9 +11,10 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from ..ops.fingerprint import is_fingerprint
-from ..ops.models import MAX_PATH, PlanValidationError
-from ..ops.validate import check_workspace_path
+from solus_contracts.design.fingerprint import is_fingerprint
+from solus_contracts.design.models import MAX_PATH, PlanValidationError
+from solus_contracts.design.validate import check_workspace_path
+
 from .errors import FreeCADToolError, invalid
 
 MAX_INPUT_BYTES: Final = 128 * 1024

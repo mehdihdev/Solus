@@ -13,7 +13,9 @@ import json
 from pathlib import Path
 from typing import Any, Final
 
-_SCHEMA_PATH: Final = Path(__file__).resolve().parent.parent / "ops" / "plan_schema.json"
+from solus_contracts import design
+
+_SCHEMA_PATH: Final = Path(design.__file__).resolve().parent / "plan_schema.json"
 _DROPPED_KEYS: Final = ("$schema", "$id", "$defs")
 _MAX_DEPTH: Final = 32
 

@@ -11,10 +11,10 @@ import math
 from typing import Any
 
 import pytest
+from solus_contracts.design import models
+from solus_contracts.design.rows import render_plan_rows
+from solus_contracts.design.validate import PlanValidationError, parse_plan
 
-from ..solus.ops import models
-from ..solus.ops.rows import render_plan_rows
-from ..solus.ops.validate import PlanValidationError, parse_plan
 from .plan_samples import Plan, camera_mount_plan, kitchen_sink_plan
 
 

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,11 @@ def _make_source(root: Path) -> fa.AddonSource:
     (addon / "InitGui.py").write_text("# gui\n")
     (addon / "pkg" / "rpc.py").write_text("X = 1\n")
     (ops / "__init__.py").write_text("")
-    (ops / "models.py").write_text("Y = 2\n")
+    (ops / "rpc_auth.py").write_text("Y = 2\n")
+    contract = root / "_contracts" / "solus_contracts" / "design"
+    contract.mkdir(parents=True)
+    (contract / "__init__.py").write_text("# contract package\n")
+    (contract / "models.py").write_text("Z = 3\n")
     source = fa.AddonSource.from_integrations_root(root)
     _write_manifest(source)
     return source
@@ -71,7 +76,10 @@ def test_install_copies_addon_and_ops_and_reports_installed(
     assert (target / "Init.py").read_text() == "# init\n"
     package = target / fa.PACKAGE_DIRNAME
     assert (package / "pkg" / "rpc.py").read_text() == "X = 1\n"
-    assert (package / fa.OPS_DIRNAME / "models.py").read_text() == "Y = 2\n"
+    assert (package / fa.OPS_DIRNAME / "rpc_auth.py").read_text() == "Y = 2\n"
+    # The plan contract lands beside the fork's ops; its package `__init__` does not.
+    assert (package / fa.OPS_DIRNAME / "models.py").read_text() == "Z = 3\n"
+    assert (package / fa.OPS_DIRNAME / "__init__.py").read_text() == ""
     # FreeCAD puts the Mod folder on sys.path: only entry files and the private package on top.
     assert {entry.name for entry in target.iterdir()} == {
         "Init.py",
@@ -472,8 +480,23 @@ def test_staging_rules_skip_tests_and_bytecode_like_the_build(
         "InitGui.py",
         "solus_freecad_addon/pkg/rpc.py",
         "solus_freecad_addon/ops/__init__.py",
+        "solus_freecad_addon/ops/rpc_auth.py",
         "solus_freecad_addon/ops/models.py",
     }
+
+
+def test_a_contract_file_that_collides_with_a_fork_ops_file_is_refused(
+    source: fa.AddonSource, mod_dir: Path, home: Path
+) -> None:
+    (source.contract_dir / "rpc_auth.py").write_text("Q = 9\n")
+    _assert_refused_untouched(source, mod_dir, home, "unsafe_source")
+
+
+def test_a_missing_plan_contract_is_refused(
+    source: fa.AddonSource, mod_dir: Path, home: Path
+) -> None:
+    missing = replace(source, contract_dir=source.contract_dir / "missing")
+    _assert_refused_untouched(missing, mod_dir, home, "source_missing")
 
 
 def test_the_shipped_tree_matches_its_committed_manifest() -> None:
@@ -504,7 +527,7 @@ def test_a_broken_shipped_add_on_is_not_offered_as_an_update(
     """Phase 4 finding: a missing shipped source read as `update_available`, so the user's
     "update" then failed. The installed add-on is still reported as it is."""
     fa.install_addon(source, mod_dir, home=home)
-    broken = fa.AddonSource(source.addon_dir / "missing", source.ops_dir, source.manifest_path)
+    broken = replace(source, addon_dir=source.addon_dir / "missing")
 
     status = fa.addon_status(mod_dir, home=home, source=broken)
 

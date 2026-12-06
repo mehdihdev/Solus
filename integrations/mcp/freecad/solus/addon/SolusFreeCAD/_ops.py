@@ -1,8 +1,10 @@
 """Where the plan IR comes from.
 
-Installed layout: the companion copies `solus/ops/` next to this file as `ops/` (see
-`build_addon.py`), so `from .ops import ...` works with FreeCAD's standalone package loading.
-Repository layout (tests, development): `ops` is a sibling of `addon/` inside the `solus` package.
+Installed layout: the companion copies the `solus_contracts.design` contract and the fork's
+`solus/ops/rpc_auth.py` next to this file as `ops/` (see `build_addon.py`), so
+`from .ops import ...` works with FreeCAD's standalone package loading. Repository layout
+(tests, development): the contract is importable as `solus_contracts.design` and `rpc_auth` sits
+in the fork's `solus/ops/`.
 Either way the add-on runs the SAME validator the fork runs; nothing is duplicated in the tree.
 """
 
@@ -17,6 +19,8 @@ try:
         validate,
     )
 except ImportError:
-    from ...ops import fingerprint, models, rows, rpc_auth, validate
+    from solus_contracts.design import fingerprint, models, rows, validate
+
+    from ...ops import rpc_auth
 
 __all__ = ["fingerprint", "models", "rows", "rpc_auth", "validate"]

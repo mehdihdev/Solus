@@ -1,13 +1,14 @@
 """Stage the installable add-on: FreeCAD's entry files at `SolusFreeCAD/` and everything else in
-one private package, `SolusFreeCAD/solus_freecad_addon/` (the plan IR in its `ops/`).
+one private package, `SolusFreeCAD/solus_freecad_addon/` (the plan contract and `rpc_auth` in its
+`ops/`).
 
 FreeCAD puts every Mod folder on `sys.path`, so only the entry files may sit at the top: a
 top-level `selectors.py` or `inspect.py` would shadow the standard library for the whole session.
 
-The repository keeps ONE copy of the plan IR (`solus/ops/`); the staged tree is a build output, not
-a second source. The companion's install step (T5) copies a staged tree into FreeCAD's Mod folder
-and verifies it against `file_hashes`. Usage: `python build_addon.py <empty-destination>` stages
-a tree;
+The repository keeps ONE copy of the plan IR, the `solus_contracts.design` contract
+(ADR-047.7); the staged tree is a build output, not a second source. The companion's install step
+(T5) copies a staged tree into FreeCAD's Mod folder and verifies it against `file_hashes`.
+Usage: `python build_addon.py <empty-destination>` stages a tree;
 `python build_addon.py --write-manifest` regenerates the committed `addon-manifest.json` (the
 hashes of the staged tree, which the companion verifies the source against before it copies).
 """
@@ -24,6 +25,11 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 ADDON_DIR = _HERE / "SolusFreeCAD"
 OPS_DIR = _HERE.parent / "ops"
+#: The plan contract: `mcp/_contracts/` in a packaged companion, else the repository's contracts.
+_MCP_ROOT = _HERE.parents[2]
+_REPO_CONTRACT = _MCP_ROOT.parents[1] / "packages/contracts/python/solus_contracts/design"
+_PACKAGED_CONTRACT = _MCP_ROOT / "_contracts" / "solus_contracts" / "design"
+CONTRACT_DIR = _PACKAGED_CONTRACT if _PACKAGED_CONTRACT.is_dir() else _REPO_CONTRACT
 MANIFEST_PATH = _HERE / "addon-manifest.json"
 PACKAGE_DIRNAME = "solus_freecad_addon"
 ENTRY_FILES = ("Init.py", "InitGui.py", "package.xml")
@@ -58,6 +64,10 @@ def stage(destination: Path) -> Path:
     for name in ENTRY_FILES:
         shutil.copyfile(ADDON_DIR / name, root / name)
     _copy_tree(OPS_DIR, package / "ops")
+    for entry in sorted(CONTRACT_DIR.iterdir()):
+        if entry.is_file() and not entry.is_symlink() and entry.suffix in (".py", ".json"):
+            if entry.name != "__init__.py":
+                shutil.copyfile(entry, package / "ops" / entry.name)
     return destination
 
 

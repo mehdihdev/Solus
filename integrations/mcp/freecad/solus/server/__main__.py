@@ -12,6 +12,11 @@ import sys
 from pathlib import Path
 
 _FORK_DIR = Path(__file__).resolve().parents[2]
+#: The plan contract (ADR-047.7): `mcp/_contracts/` in a packaged companion, else the repository's.
+_CONTRACT_ROOTS = (
+    _FORK_DIR.parent / "_contracts",
+    _FORK_DIR.parents[2] / "packages" / "contracts" / "python",
+)
 
 
 def _bootstrap_sys_path() -> None:
@@ -21,6 +26,11 @@ def _bootstrap_sys_path() -> None:
     fork = str(_FORK_DIR)
     if fork not in sys.path:
         sys.path.insert(0, fork)
+    contracts = next(
+        (root for root in _CONTRACT_ROOTS if (root / "solus_contracts").is_dir()), None
+    )
+    if contracts is not None and str(contracts) not in sys.path:
+        sys.path.insert(1, str(contracts))
 
 
 def main() -> int:

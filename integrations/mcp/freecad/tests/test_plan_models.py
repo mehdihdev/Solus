@@ -9,9 +9,9 @@ import importlib
 import json
 
 import pytest
+from solus_contracts.design import models
+from solus_contracts.design.validate import parse_plan
 
-from ..solus.ops import models
-from ..solus.ops.validate import parse_plan
 from .plan_samples import all_golden_plans, kitchen_sink_plan
 
 
@@ -182,7 +182,7 @@ def test_models_import_nothing_outside_the_standard_library() -> None:
 
 
 def test_ops_modules_use_only_relative_imports_internally() -> None:
-    """So the same package works as `solus.ops` in the server and inside the add-on."""
+    """So the same contract works as `solus_contracts.design` and as `ops/` inside the add-on."""
     for module_name in ("models", "validate", "rows", "fingerprint"):
         module = importlib.import_module(f"{models.__package__}.{module_name}")
         text = open(module.__file__ or "", encoding="utf-8").read()

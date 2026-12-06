@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from solus_contracts.design import models
 
-from ..solus.ops import models
 from .plan_samples import all_golden_plans
 
-SCHEMA_PATH = Path(__file__).resolve().parents[1] / "solus" / "ops" / "plan_schema.json"
+SCHEMA_PATH = Path(models.__file__).resolve().parent / "plan_schema.json"
 
 
 def _schema() -> dict[str, Any]:

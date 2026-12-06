@@ -8,9 +8,9 @@ import uuid
 from typing import Any, Final
 
 from mcp import types
+from solus_contracts.design.models import PlanValidationError
+from solus_contracts.design.validate import check_workspace_path
 
-from ..ops.models import PlanValidationError
-from ..ops.validate import check_workspace_path
 from .arguments import Args
 from .errors import FreeCADToolError, invalid
 from .toolkit import (

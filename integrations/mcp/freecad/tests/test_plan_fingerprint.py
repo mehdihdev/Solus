@@ -6,15 +6,15 @@ import re
 from typing import Any
 
 import pytest
-
-from ..solus.ops.fingerprint import (
+from solus_contracts.design.fingerprint import (
     canonical_json,
     format_digest,
     is_fingerprint,
     plan_fingerprint,
     state_fingerprint,
 )
-from ..solus.ops.validate import parse_plan
+from solus_contracts.design.validate import parse_plan
+
 from .plan_samples import Plan, all_golden_plans, camera_mount_plan, kitchen_sink_plan
 
 FINGERPRINT = re.compile(r"^[0-9a-f]{16}(:[0-9a-f]{16}){3}$")

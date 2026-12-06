@@ -105,6 +105,7 @@ def test_token_installed_by_the_addon_flows_to_the_fork(tmp_path: Path, home: Pa
     ops.mkdir(parents=True)
     (addon / "Init.py").write_text("#\n")
     (ops / "__init__.py").write_text("")
+    (src / "_contracts" / "solus_contracts" / "design").mkdir(parents=True)
     source = fa.AddonSource.from_integrations_root(src)
     source.manifest_path.write_text(json.dumps(fa.build_manifest(source)), encoding="utf-8")
     fa.install_addon(source, tmp_path / "Mod", home=home)

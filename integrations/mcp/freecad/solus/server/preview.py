@@ -12,8 +12,9 @@ import re
 from collections.abc import Mapping
 from typing import Any, Final
 
-from ..ops.models import MAX_ROWS
-from ..ops.rows import Row, append_rows, clean_text, format_number
+from solus_contracts.design.models import MAX_ROWS
+from solus_contracts.design.rows import Row, append_rows, clean_text, format_number
+
 from .errors import FreeCADToolError
 
 NAME_LIMIT: Final = 40

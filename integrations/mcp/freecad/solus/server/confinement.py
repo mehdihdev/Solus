@@ -14,8 +14,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from ..ops.models import ARTIFACT_DIR_NAME, PlanValidationError
-from ..ops.validate import check_workspace_path
+from solus_contracts.design.models import ARTIFACT_DIR_NAME, PlanValidationError
+from solus_contracts.design.validate import check_workspace_path
+
 from .errors import FreeCADToolError
 
 _ARTIFACT_NAME: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")

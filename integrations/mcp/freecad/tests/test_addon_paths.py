@@ -4,9 +4,9 @@ import os
 from pathlib import Path
 
 import pytest
+from solus_contracts.design import models
 
 from ..solus.addon.SolusFreeCAD import paths, protocol
-from ..solus.ops import models
 
 
 def _code(raised: pytest.ExceptionInfo[protocol.AddonError]) -> str:

@@ -1,7 +1,4 @@
-"""The DesignPlan IR (SOLUSDEV-331, docs/api/freecad-development.md section 3).
-
-Pure standard library, so the same code runs in the fork's server and inside FreeCAD's bundled
-Python (which has no pydantic): frozen dataclasses (`models`), strict validation (`validate`),
-preview rows (`rows`) and stable digests (`fingerprint`). Nothing here imports FreeCAD, the MCP SDK
-or any other package, and modules import each other relatively so the package works under any name.
+"""The fork's private protocol pieces. The DesignPlan itself is the `solus_contracts.design`
+contract (ADR-047.7); the launcher puts the contracts on the import path and the add-on build
+copies them into the add-on's `ops/` beside `rpc_auth`.
 """

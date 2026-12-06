@@ -9,14 +9,14 @@ import copy
 from typing import Any
 
 import pytest
-
-from ..solus.ops import models
-from ..solus.ops.validate import (
+from solus_contracts.design import models
+from solus_contracts.design.validate import (
     PlanValidationError,
     check_document_target,
     check_workspace_path,
     parse_plan,
 )
+
 from .plan_samples import (
     Plan,
     all_golden_plans,

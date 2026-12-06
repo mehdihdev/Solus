@@ -13,7 +13,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, Final
 
-from ..ops.models import MAX_POSITIONS
+from solus_contracts.design.models import MAX_POSITIONS
 
 MAX_DETAILS_BYTES: Final = 2048
 MAX_ISSUES: Final = 20

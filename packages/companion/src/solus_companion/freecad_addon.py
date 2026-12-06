@@ -1,16 +1,15 @@
 """Install, verify and remove the Solus FreeCAD add-on (ADR-045, mcp-fork-runtime.md §13).
 
-The add-on (`integrations/mcp/freecad/solus/addon/SolusFreeCAD/`) plus a copy of the plan IR
-(`.../solus/ops/`, stdlib only) is copied into FreeCAD's user `Mod/SolusFreeCAD/`: FreeCAD's entry
-files (`ENTRY_FILES`) at the top, every other file in the private package
-`Mod/SolusFreeCAD/solus_freecad_addon/` (ops at `.../solus_freecad_addon/ops/`). FreeCAD puts each
-Mod folder on `sys.path`, so a top-level `selectors.py` would shadow the standard library.
-The copy refuses symlinks, special files and path traversal, is staged
-in a sibling temp directory and renamed into place, and its sha256 manifest is recorded in
-`~/.solus/freecad/` (machine-private, ADR-034) so later tampering is detectable. Each install
-also mints a fresh loopback-RPC token, stored 0600 in the same directory and never logged,
-returned or placed in an error message.
-"""
+The add-on (`integrations/mcp/freecad/solus/addon/SolusFreeCAD/`), the plan contract
+(`solus_contracts/design`, stdlib only, ADR-047.7) and `solus/ops/rpc_auth.py` are copied into
+FreeCAD's user `Mod/SolusFreeCAD/`: FreeCAD's entry files (`ENTRY_FILES`) at the top, every other
+file in the private package `Mod/SolusFreeCAD/solus_freecad_addon/` (ops at
+`.../solus_freecad_addon/ops/`). FreeCAD puts each Mod folder on `sys.path`, so a top-level
+`selectors.py` would shadow the standard library. The copy refuses symlinks, special files and path
+traversal, is staged in a sibling temp directory and renamed into place, and its sha256 manifest is
+recorded in `~/.solus/freecad/` (machine-private, ADR-034) so later tampering is detectable. Each
+install also mints a fresh loopback-RPC token, stored 0600 in the same directory and never logged,
+returned or placed in an error message."""
 
 import contextlib
 import hashlib
@@ -83,14 +82,20 @@ class AddonSource:
     ops_dir: Path
     #: The committed `{posix path: sha256}` of the staged tree (`build_addon.py --write-manifest`).
     manifest_path: Path
+    #: The DesignPlan contract (`solus_contracts/design`, ADR-047.7), copied into the add-on's
+    #: `ops/` beside the fork's own ops files. Its `__init__.py` is not copied.
+    contract_dir: Path
 
     @classmethod
     def from_integrations_root(cls, root: Path) -> "AddonSource":
         solus = root / "freecad" / "solus"
+        packaged = root / "_contracts" / "solus_contracts" / "design"
+        repository = root.parents[1] / "packages" / "contracts" / "python" / "solus_contracts"
         return cls(
             addon_dir=solus / "addon" / ADDON_NAME,
             ops_dir=solus / OPS_DIRNAME,
             manifest_path=solus / "addon" / MANIFEST_FILENAME,
+            contract_dir=packaged if packaged.is_dir() else repository / "design",
         )
 
 
@@ -210,22 +215,30 @@ def _digest(files: dict[str, str]) -> str:
 
 
 def _collect_source(source: AddonSource) -> dict[str, bytes]:
-    for directory in (source.addon_dir, source.ops_dir):
+    for directory in (source.addon_dir, source.ops_dir, source.contract_dir):
         if not directory.is_symlink() and not directory.is_dir():
             raise AddonError("source_missing", "The shipped FreeCAD add-on files were not found")
+    prefix = f"{PACKAGE_DIRNAME}/{OPS_DIRNAME}/"
     try:
         scanned = _scan(source.addon_dir)
-        ops = _scan(source.ops_dir, prefix=f"{PACKAGE_DIRNAME}/{OPS_DIRNAME}/")
+        ops = _scan(source.ops_dir, prefix=prefix)
+        contract = {
+            rel: data
+            for rel, data in _scan(source.contract_dir, prefix=prefix).items()
+            if rel != f"{prefix}__init__.py" and rel.endswith((".py", ".json"))
+        }
     except _UnsafeTreeError as exc:
         logger.error("refused add-on source: %s", exc.reason)
         raise AddonError("unsafe_source", f"The add-on source was refused ({exc.reason})") from exc
     if any(rel == OPS_DIRNAME or rel.startswith(f"{OPS_DIRNAME}/") for rel in scanned):
         raise AddonError("unsafe_source", "The add-on source collides with the ops folder")
+    if set(ops) & set(contract):
+        raise AddonError("unsafe_source", "The add-on source collides with the plan contract")
     addon = {
         rel if rel in ENTRY_FILES else f"{PACKAGE_DIRNAME}/{rel}": data
         for rel, data in scanned.items()
     }
-    return {**addon, **ops}
+    return {**addon, **ops, **contract}
 
 
 def _committed_manifest(source: AddonSource) -> dict[str, str]:
