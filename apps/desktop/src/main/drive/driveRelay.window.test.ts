@@ -179,3 +179,55 @@ describe('createDriveRelay — window-bound', () => {
     expect(setDriveChild).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('relayRefusal — site-bound (SOLUSDEV-331 T7)', () => {
+  const SITE: SolFrontApp = {
+    drivable: true,
+    binding: 'site',
+    site: 'cad.onshape.com',
+    bundleId: 'org.mozilla.firefox',
+    name: 'Firefox',
+    pid: 515,
+    windowId: 9,
+    title: 'Onshape'
+  }
+  const bound = ['--bundle', 'org.mozilla.firefox', '--pid', '515', '--window', '9']
+
+  it('accepts the summoned Firefox window exactly like a window-bound one', () => {
+    expect(relayRefusal(['capture', ...bound], null, SITE)).toBeNull()
+    expect(relayRefusal(['act', ...bound, 'click', '--x', '1', '--y', '2'], null, SITE)).toBeNull()
+  })
+
+  it.each([
+    ['another pid', ['--bundle', 'org.mozilla.firefox', '--pid', '516', '--window', '9']],
+    ['another window', ['--bundle', 'org.mozilla.firefox', '--pid', '515', '--window', '10']],
+    ['another bundle', ['--bundle', 'com.google.Chrome', '--pid', '515', '--window', '9']]
+  ])('refuses window_mismatch: %s', (_label, flags) => {
+    expect(relayRefusal(['capture', ...flags], null, SITE)).toEqual({
+      code: 'window_mismatch',
+      message: expect.any(String)
+    })
+  })
+
+  it('forwards the call to the transport unchanged', async () => {
+    const request = vi.fn().mockResolvedValue({ ok: true })
+    const transport: DriveTransport = { request } as unknown as DriveTransport
+    const writes: string[] = []
+    const link = createFrontAppLink()
+    link.setTracker({ snapshot: () => SITE, clear: () => undefined } as unknown as FrontAppTracker)
+    const relay = createDriveRelay({
+      packaged: false,
+      transport: () => transport,
+      write: (_c, line) => void writes.push(line),
+      frontApp: link
+    })
+    const child = {}
+    relay.attach(child, { workspace: null })
+    relay.request(child, { id: 1, argv: ['capture', ...bound] })
+    await vi.waitFor(() => expect(writes).toHaveLength(1))
+    expect(request).toHaveBeenCalledWith(
+      { op: 'run', argv: ['capture', ...bound] },
+      expect.any(AbortSignal)
+    )
+  })
+})

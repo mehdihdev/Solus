@@ -8,7 +8,9 @@
 //   - project-bound (KiCad) capture/act need `--within`.
 //   - every other capture/act is window-bound: exactly one `--pid`, and
 //     (--bundle, --pid, --window) equal to the summon snapshot — else
-//     `window_mismatch`.
+//     `window_mismatch`. A site-bound front (Onshape in Firefox, ADR-041
+//     2026-12-06) is a window-bound one for this check; the helper re-checks
+//     the tab host on every call.
 // Anything else gets a refusal and nothing reaches the agent. drive_cancel, or
 // the child going away, aborts the call in flight.
 import type { DriveTransport } from './driveTransport'
@@ -66,7 +68,12 @@ function windowRefusal(
   if (window === undefined) return usage('--window must appear exactly once')
   const pid = positions(argv, '--pid')
   if (pid.length !== 1) return mismatch('a window-bound call needs exactly one --pid')
-  if (front === null || !front.drivable || front.binding !== 'window' || front.windowId === null) {
+  if (
+    front === null ||
+    !front.drivable ||
+    (front.binding !== 'window' && front.binding !== 'site') ||
+    front.windowId === null
+  ) {
     return mismatch('SOL was not summoned over a drivable window')
   }
   const same =
