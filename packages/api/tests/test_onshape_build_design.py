@@ -75,6 +75,53 @@ async def test_the_output_fits_the_result_cap() -> None:
     assert out["truncated"] is True and 0 < len(out["parts"]) < 80
 
 
+async def test_a_truncated_result_names_the_parts_it_left_out() -> None:
+    parts = {f"P{i}": box((i * 20, 0, 0), (10, 10, 10)) for i in range(80)}
+    connector = _connector(step_of(parts))
+
+    out = await INSPECT_PART_STUDIO.run(connector, AsyncMock(), dict(ARGS))
+
+    described = {part["name"] for part in out["parts"]}
+    assert out["omitted_count"] == 80 - len(described)
+    assert set(out["omitted_parts"]).isdisjoint(described)
+    assert set(out["omitted_parts"]) | described == set(parts)
+    assert "part_names" in out["next"]
+    assert len(json.dumps(out)) <= MAX_INSPECT_CHARS
+
+
+async def test_part_names_narrow_the_description_to_matching_parts() -> None:
+    parts = {f"P{i}": box((i * 20, 0, 0), (10, 10, 10)) for i in range(80)}
+    parts["blocco_giunto_polso"] = box((0, 50, 0), (43, 29, 16))
+    connector = _connector(step_of(parts))
+
+    out = await INSPECT_PART_STUDIO.run(
+        connector, AsyncMock(), {**ARGS, "part_names": ["GIUNTO_polso"]}
+    )
+
+    assert [part["name"] for part in out["parts"]] == ["blocco_giunto_polso"]
+    assert "truncated" not in out and "omitted_parts" not in out
+    assert out["unmatched"] == 80
+
+
+async def test_part_names_that_match_nothing_say_so() -> None:
+    connector = _connector(step_of({"Wrist_Roll": box((0, 0, 0), (1, 1, 1))}))
+
+    out = await INSPECT_PART_STUDIO.run(connector, AsyncMock(), {**ARGS, "part_names": ["jaw"]})
+
+    assert out["parts"] == [] and out["omitted_parts"] == ["Wrist_Roll"]
+
+
+@pytest.mark.parametrize("bad", [[], ["x"] * 9, [""], ["x" * 65], "jaw", [3]])
+async def test_part_names_are_validated_before_any_call(bad: Any) -> None:
+    connector = _connector(None)
+
+    with pytest.raises(ConnectorError) as raised:
+        await INSPECT_PART_STUDIO.run(connector, AsyncMock(), {**ARGS, "part_names": bad})
+
+    assert raised.value.code == "config_invalid"
+    connector._current_microversion.assert_not_awaited()  # type: ignore[attr-defined]
+
+
 async def test_an_unreadable_export_is_export_unavailable() -> None:
     connector = _connector("ISO-10303-21; garbage")
 
@@ -103,7 +150,7 @@ async def test_design_export_goes_through_the_export_cache_keyed_by_microversion
         keys.append(key)
         return await fetch()
 
-    connector._cached = cached  # type: ignore[method-assign,assignment]
+    connector._cached = cached  # type: ignore[method-assign]
     connector._geometry_export = AsyncMock(return_value="STEP")  # type: ignore[method-assign]
 
     text = await connector.design_export(
@@ -118,7 +165,9 @@ async def test_design_export_goes_through_the_export_cache_keyed_by_microversion
     assert text == "STEP"
     (key,) = keys
     assert DID in key and EID in key and "m" * 24 in key and "export" in key
-    target = connector._geometry_export.await_args.args[1]  # type: ignore[attr-defined]
+    export = connector._geometry_export
+    assert isinstance(export, AsyncMock) and export.await_args is not None
+    target = export.await_args.args[1]
     assert (target.element_id, target.collection) == (EID, "partstudios")
 
 
@@ -312,7 +361,9 @@ async def test_part_ids_map_unique_names_only_and_drop_bad_ids() -> None:
     )
 
     assert ids == {"Wrist_Roll": "JHD"}
-    path = connector.get_json.await_args.args[1]  # type: ignore[attr-defined]
+    get_json = connector.get_json
+    assert isinstance(get_json, AsyncMock) and get_json.await_args is not None
+    path = get_json.await_args.args[1]
     assert path == f"/api/v6/parts/d/{DID}/m/{'m' * 24}/e/{EID}"
 
 

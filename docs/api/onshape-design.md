@@ -40,8 +40,10 @@ route is added. A change here is a tier-1 amendment (ADR-032), called out in the
 
 ### `onshape.inspect_part_studio` (read)
 
-Input: `{document_id, workspace_id, element_id}` (24-hex Onshape ids, the same validation as the
-existing Onshape tools; the document must be one the project tracks).
+Input: `{document_id, workspace_id, element_id, part_names?}` (24-hex Onshape ids, the same
+validation as the existing Onshape tools; the document must be one the project tracks).
+`part_names` (optional, 1-8 strings of 1-64 characters) describes only the parts whose name
+contains one of them, case-insensitive; the output then adds `unmatched` (the count left out).
 
 Reads the current workspace microversion (1 call), then the stored STEP export of that element at
 that microversion (`read_stored_export`, no call). With no export at that microversion it fetches
@@ -81,6 +83,11 @@ one through the metered connector (ADR-047.2) and stores it. Output, at most 16 
 
 Features come first, then the planar faces (largest first, at most 24 per part). Part names are
 untrusted data (ingested text, CLAUDE.md section 7), escaped and length-bounded.
+
+A Part Studio too large for the cap (the SO-101 gripper studio has 103 parts) is cut short:
+`truncated: true`, and the parts not described are named, as many as fit, in `omitted_parts`
+with `omitted_count` and a fixed `next` hint to call again with `part_names`. Filters that match
+nothing return `parts: []` and the names in `omitted_parts`.
 
 ### `onshape.build_design` (write, dry-run capable, confirmation required)
 

@@ -116,13 +116,59 @@ def _describe(step_text: str) -> list[dict[str, Any]]:
     return [{**part, "name": clean_name(part.get("name"))} for part in parts]
 
 
-def _bounded(microversion: str, parts: list[dict[str, Any]]) -> dict[str, Any]:
+MAX_PART_FILTERS: Final = 8
+_NEXT: Final = (
+    "Call again with part_names (substrings of the omitted names) to describe those parts."
+)
+
+
+def _part_filters(args: dict[str, Any]) -> tuple[str, ...] | None:
+    raw = args.get("part_names")
+    if raw is None:
+        return None
+    if (
+        not isinstance(raw, list)
+        or not 0 < len(raw) <= MAX_PART_FILTERS
+        or not all(isinstance(n, str) and 0 < len(n.strip()) <= MAX_NAME_CHARS for n in raw)
+    ):
+        raise ConnectorError(
+            "config_invalid", f"part_names must be 1-{MAX_PART_FILTERS} names, each 1-64 chars."
+        )
+    return tuple(name.strip().casefold() for name in raw)
+
+
+def _with_omitted(out: dict[str, Any], names: list[str]) -> dict[str, Any]:
+    """Name the parts left out, as many as fit the cap, so SOL can ask for them by name."""
+    if not names:
+        return out
+    listed = {**out, "omitted_count": len(names), "next": _NEXT, "omitted_parts": []}
+    for name in names:
+        candidate = {**listed, "omitted_parts": [*listed["omitted_parts"], name]}
+        if len(json.dumps(candidate)) > MAX_INSPECT_CHARS:
+            break
+        listed = candidate
+    return listed
+
+
+def _bounded(
+    microversion: str, parts: list[dict[str, Any]], filters: tuple[str, ...] | None = None
+) -> dict[str, Any]:
     out: dict[str, Any] = {"microversion": microversion, "previewed_locally": True, "parts": []}
-    for part in parts:
+    chosen = [
+        part
+        for part in parts
+        if filters is None or any(f in part["name"].casefold() for f in filters)
+    ]
+    if filters is not None:
+        out["unmatched"] = len(parts) - len(chosen)
+    for index, part in enumerate(chosen):
         candidate = {**out, "parts": [*out["parts"], part]}
-        if len(json.dumps({**candidate, "truncated": True})) > MAX_INSPECT_CHARS:
-            return {**out, "truncated": True}
+        if len(json.dumps({**candidate, "truncated": True})) > MAX_INSPECT_CHARS * 3 // 4:
+            rest = [p["name"] for p in chosen[index:]]
+            return _with_omitted({**out, "truncated": True}, rest)
         out = candidate
+    if not chosen:
+        return _with_omitted(out, [p["name"] for p in parts])
     return out
 
 
@@ -134,12 +180,13 @@ async def _inspect(
         validated_id(args, "workspace_id"),
         validated_id(args, "element_id"),
     )
+    filters = _part_filters(args)
     microversion = await current_microversion(connector, client, ids[0], ids[1])
     step_text = await element_step(
         connector, client, ids, collection=PART_STUDIOS, microversion=microversion
     )
     parts = await asyncio.to_thread(_describe, step_text)
-    return _bounded(microversion, parts)
+    return _bounded(microversion, parts, filters)
 
 
 INSPECT_PART_STUDIO: Final = OnshapeOperation(
@@ -149,11 +196,22 @@ INSPECT_PART_STUDIO: Final = OnshapeOperation(
         "Onshape geometry calls): volume, bounding box, holes and hex recesses (diameter, axis, "
         "centre), and the largest planar faces (normal, a point on the face, area). Use it "
         "before writing a DesignPlan for onshape.build_design: face selectors take a normal and "
-        "a point from here. Returns the current microversion."
+        "a point from here. Returns the current microversion. A large Part Studio is truncated "
+        "and lists the omitted part names: pass part_names (case-insensitive substrings) to "
+        "describe only the parts you need."
     ),
     params={
         "type": "object",
-        "properties": TARGET_PARAMS,
+        "properties": {
+            **TARGET_PARAMS,
+            "part_names": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": MAX_NAME_CHARS},
+                "minItems": 1,
+                "maxItems": MAX_PART_FILTERS,
+                "description": "Only describe parts whose name contains one of these.",
+            },
+        },
         "required": ["document_id", "workspace_id", "element_id"],
         "additionalProperties": False,
     },
