@@ -70,7 +70,26 @@ Each `.mov` also has a `_1080.mp4` copy.
 The first full run hung for 2.5 hours in `tests/acceptance` (the recording and robot-link hardware
 acceptance tests), which this ticket does not touch. Before it hung, `test_p12_routed_writes_acceptance`
 was already failing, and memory notes record that it also fails on main. I stopped that run and
-reran without `tests/acceptance`, with a 120 s per-test timeout: **RESULT_PLACEHOLDER**.
+reran without `tests/acceptance`, with a 120 s per-test timeout (3 h 30 min, serial):
+**24,562 passed, 191 failed, 95 errors, 150 skipped**.
+
+- **One failure was this ticket's, and is fixed.** `test_sol_runtime.py::test_only_the_gated_dispatcher_reaches_registry_invoke`
+  flagged `agent/tools/design_dry_run.py`. It calls `build.invoke` directly, which is how it is
+  meant to work: a reviewed adapter that always forces `dry_run: true`. The fix lists it in the
+  test's reviewed-adapter set, the same way `board_flash.py`'s dry runs are listed, with a comment.
+  That file now passes (41 tests). **Reviewers: please confirm this exemption.**
+- **All 95 errors** are Alembic migration tests that stop on `KeyError: 'SOLUS_TEST_DATABASE_URL'`
+  because that variable was not set for this local run. This includes 331's own
+  `test_freecad_source_type_migration.py`. They are environment errors, not code failures. CI sets
+  the variable; locally, rerun them with it set to an isolated test database.
+- **The other 190 failures were not introduced by 331.** I reran all 24 failing non-migration
+  files on a detached checkout of `main` and on this branch, and compared the failing test IDs. The
+  failures match one for one (74 failures in one group of files, 112 in the rest, the same tests on
+  both), with one exception: `test_live_kicad_write.py`. On the `main` checkout it is skipped
+  because that checkout has no KiCad fork venv. Here it runs and fails because `SOLUS_MCP_PYTHON`
+  is not set. 331 does not change that test, the KiCad fork, or `bin/launch`. The failures are in
+  the robot-link decoder, the converter sandbox, the process guard, Onshape twin export and
+  similar areas, none of which this ticket touches.
 
 ## 4. Phase 4 reviews and what was done
 
@@ -156,17 +175,18 @@ A fresh security reviewer re-checked commits `6b531bfd`, `c78cc752` and `aa35a18
 **H-1 PASS, M-2 PASS, L-1 PASS**, with no new CRITICAL or HIGH issues. It raised five new LOW
 items:
 
-| LOW | Status |
-| --- | --- |
-| The workspace guard checked one string while the method then resolved it again | **Fixed** (`eaef3bd4`): the method receives the canonical root that was checked |
-| The companion never repaired a loosely-permissioned `workspaces.json`, and the add-on fails closed on one | **Fixed** (`eaef3bd4`) |
-| A challenge flood could evict a live nonce | Already safe: with a single TTL the oldest nonce is always the first to expire. A test now documents this (`eaef3bd4`). Local DoS by flooding remains possible, as it is by squatting the port range. |
-| Restart race: the challenge and the call use two TCP connections, so if FreeCAD exits in between and another user binds the port, that user receives one signed request body (workspace path, plan). The token never leaks and the reply is rejected. | **Open.** Fix: carry both on one keep-alive connection. |
-| Document reads (`inspect_document`, `measure`, `get_view`…) act on any open FreeCAD document by name, including ones opened from outside the registered roots | **Open, design call for the MR.** Either refuse documents whose file is outside the registered roots, or record it as an accepted risk in API doc §4. |
+| LOW                                                                                                                                                                                                                                                   | Status                                                                                                                                                                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The workspace guard checked one string while the method then resolved it again                                                                                                                                                                        | **Fixed** (`eaef3bd4`): the method receives the canonical root that was checked                                                                                                                       |
+| The companion never repaired a loosely-permissioned `workspaces.json`, and the add-on fails closed on one                                                                                                                                             | **Fixed** (`eaef3bd4`)                                                                                                                                                                                |
+| A challenge flood could evict a live nonce                                                                                                                                                                                                            | Already safe: with a single TTL the oldest nonce is always the first to expire. A test now documents this (`eaef3bd4`). Local DoS by flooding remains possible, as it is by squatting the port range. |
+| Restart race: the challenge and the call use two TCP connections, so if FreeCAD exits in between and another user binds the port, that user receives one signed request body (workspace path, plan). The token never leaks and the reply is rejected. | **Open.** Fix: carry both on one keep-alive connection.                                                                                                                                               |
+| Document reads (`inspect_document`, `measure`, `get_view`…) act on any open FreeCAD document by name, including ones opened from outside the registered roots                                                                                         | **Open, design call for the MR.** Either refuse documents whose file is outside the registered roots, or record it as an accepted risk in API doc §4.                                                 |
 
 **Not covered by any automated test:** the `gui.start` → `RootGate` wiring, because the stage
 test stubs `start`. I verified it live instead, in your FreeCAD 26.3 GUI after reinstalling the
 add-on, on 2026-12-05:
+
 - the protocol 2 handshake works;
 - an unregistered workspace gets `path_outside_workspace`, and works once registered;
 - a client with the wrong token is refused before it sends anything.
