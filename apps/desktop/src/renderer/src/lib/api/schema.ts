@@ -6044,7 +6044,9 @@ export interface components {
       /** Drivable */
       drivable: boolean
       /** Binding */
-      binding: ('project' | 'window') | null
+      binding: ('project' | 'window' | 'site') | null
+      /** Site */
+      site?: 'cad.onshape.com' | null
     }
     /**
      * GazeboSimConfig

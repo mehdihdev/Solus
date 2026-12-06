@@ -31,7 +31,8 @@ describe('toFrontAppBody', () => {
       pid: 4242,
       window_id: 77,
       drivable: true,
-      binding: 'window'
+      binding: 'window',
+      site: null
     })
   })
 
@@ -52,7 +53,8 @@ describe('toFrontAppBody', () => {
       pid: 9,
       window_id: null,
       drivable: true,
-      binding: 'project'
+      binding: 'project',
+      site: null
     })
   })
 
@@ -70,7 +72,8 @@ describe('toFrontAppBody', () => {
       pid: null,
       window_id: null,
       drivable: false,
-      binding: null
+      binding: null,
+      site: null
     })
     expect(Object.keys(body).sort()).toEqual([
       'binding',
@@ -78,6 +81,7 @@ describe('toFrontAppBody', () => {
       'drivable',
       'name',
       'pid',
+      'site',
       'title',
       'window_id'
     ])
@@ -101,7 +105,8 @@ describe('toFrontAppBody', () => {
       pid: null,
       window_id: null,
       drivable: false,
-      binding: null
+      binding: null,
+      site: null
     })
   })
 })
