@@ -573,7 +573,7 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   actions, time, tokens and rounds are shared across segments, and any non-done segment ends the
   plan there. The bind needs `binding: "site"` with `site` equal to the stored site; Firefox on
   another page ends the step at once (`refused/wrong_site`). Sentences: `wrong_site`,
-  `outside_page`, `sensitive_page`, `focus_outside_page`. Events carry `app: "onshape"`,
+  `outside_page`, `sensitive_page`, `focus_outside_page`. An onshape intent that shares, changes permissions, exports, downloads, publishes or deletes a document (`refused_site_intent`; deleting a feature is an ordinary edit) is `invalid_args` before any card, and the loop refuses it again before binding (`intent_refused`). Events carry `app: "onshape"`,
   `binding: "site"`.
 - **Plan budget**: `Budget.for_plan(n)` adds 6 actions, 40 s and 150k input tokens per op to the
   ordinary budget, capped by `Settings.drive_plan_max_actions` (80), `drive_plan_max_seconds` (600)
