@@ -323,3 +323,46 @@ def test_the_plan_caps_come_from_settings(settings: Any) -> None:
     )
     budget = _drive_budget(capped).for_plan(500)
     assert (budget.max_actions, budget.max_seconds, budget.max_input_tokens) == (40, 300.0, 900_000)
+
+
+@pytest.mark.parametrize(
+    "intent",
+    [
+        "Share this document with the team",
+        "Change the permissions so anyone can edit",
+        "Export the Part Studio as STEP",
+        "Publish the document to the public library",
+        "Delete the document",
+        "Remove this tab from the document",
+        "Download the assembly",
+        "Make public the wrist mount",
+        "Ｅｘｐｏｒｔ the part",
+    ],
+)
+def test_an_onshape_step_that_shares_deletes_exports_or_publishes_is_refused(intent: str) -> None:
+    from solus_api.agent.drive.executor import refused_site_intent
+
+    assert refused_site_intent(intent)
+    with pytest.raises(ToolException):
+        _tool(Runner(outcome())).stored_args({"app": "onshape", "intent": intent})
+
+
+@pytest.mark.parametrize(
+    "intent",
+    [
+        "Delete the fillet on the top edge",
+        "Remove the sketch on the front face",
+        "Build the wrist mount in the open Part Studio",
+    ],
+)
+def test_ordinary_onshape_edits_are_not_refused(intent: str) -> None:
+    from solus_api.agent.drive.executor import refused_site_intent
+
+    assert not refused_site_intent(intent)
+
+
+async def test_the_executor_refuses_a_site_step_it_should_never_have_got() -> None:
+    port, model = FakePort(identities=[_site()]), FakeModel([])
+    result = await executor(port, model)[0].run("Share this document", WINDOW)
+    assert (result.outcome, result.code) == ("refused", "intent_refused")
+    assert port.captures == 0 and model.calls == []

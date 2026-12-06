@@ -107,6 +107,23 @@ def refused_intent(intent: str) -> bool:
     return _REFUSED_INTENT.search(folded) is not None
 
 
+#: ADR-041 amendment 2026-12-06: an Onshape step never shares, changes permissions, exports,
+#: downloads, publishes, or deletes a document (deleting a feature is an ordinary edit).
+_REFUSED_SITE_INTENT: Final = re.compile(
+    r"(?<!\w)(?:shar(?:e|ing)|permission|export|download|publish|transfer|make public"
+    r"|(?:delet|remov|trash)\w*\s+(?:the\s+|this\s+|a\s+|that\s+)?"
+    r"(?:document|tab|element|workspace|version|branch|folder))"
+)
+
+
+def refused_site_intent(intent: str) -> bool:
+    """`refused_intent`, plus what a site-bound (Onshape) step may never do."""
+    if refused_intent(intent):
+        return True
+    folded = unicodedata.normalize("NFKC", intent).casefold()
+    return _REFUSED_SITE_INTENT.search(folded) is not None
+
+
 SYSTEM_PROMPT: Final = """\
 You operate one desktop app window on the user's Mac for one approved goal.
 You see only that window. Coordinates are pixels in the latest screenshot; every \
@@ -280,7 +297,7 @@ class DriveExecutor:
         site = isinstance(target, WindowBinding) and target.site is not None
         system = f"{SYSTEM_PROMPT}\n\n{SITE_RULES}" if site else SYSTEM_PROMPT
         try:
-            if refused_intent(intent):
+            if refused_site_intent(intent) if site else refused_intent(intent):
                 raise _Stop("refused", "intent_refused")
             run.identity = await self._bind(target, run)
             if not steps:

@@ -41,6 +41,7 @@ from solus_api.agent.drive.executor import (
     StepOutcome,
     Target,
     refused_intent,
+    refused_site_intent,
     visible_text,
 )
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
@@ -71,6 +72,10 @@ _WINDOWED: Final = (FRONT, ONSHAPE)
 _ONSHAPE_LABEL: Final = f"Onshape ({SITE_HOST}) in Firefox"
 #: One plan step's text for the loop: the op's card text and its exact values.
 _STEP_MAX: Final = 900
+SITE_INTENT_REFUSED: Final = (
+    "drive.step can't share, change permissions, export, download, publish or delete an "
+    "Onshape document; the person does that themselves"
+)
 PLAN_NOT_CHECKED: Final = (
     "drive.step builds a plan in Onshape only after design.dry_run checked it (cad freecad, "
     "against the local STEP files); dry-run this exact plan first"
@@ -336,6 +341,8 @@ class DriveStepTool:
             )
         if refused_intent(intent):
             raise ToolException(INTENT_REFUSED, code=ToolErrorCode.INVALID_ARGS)
+        if parsed.app == ONSHAPE and refused_site_intent(intent):
+            raise ToolException(SITE_INTENT_REFUSED, code=ToolErrorCode.INVALID_ARGS)
         return parsed
 
     async def preview(self, args: dict[str, Any]) -> list[dict[str, Any]]:
