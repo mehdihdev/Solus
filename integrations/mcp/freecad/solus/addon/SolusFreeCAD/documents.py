@@ -199,7 +199,7 @@ def _export_target(params: dict[str, Any], workspace: str, kind: str) -> tuple[P
         relative = args.string(params, "path")
         target = paths.new_file(workspace, relative, _EXPORT_SUFFIXES[kind], create_parents=True)
         return target, relative
-    directory = paths.artifact_directory(args.string(params, "artifact_dir"))
+    directory = paths.artifact_directory(args.string(params, "artifact_dir"), workspace)
     return directory / f"{uuid.uuid4().hex}{_EXPORT_DEFAULT[kind]}", None
 
 

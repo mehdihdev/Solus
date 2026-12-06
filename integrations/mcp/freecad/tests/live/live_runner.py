@@ -158,7 +158,9 @@ def run_all_steps():
     service = importlib.import_module("solus_freecad_addon.service")
     rpc = importlib.import_module("solus_freecad_addon.rpc")
     selectors = importlib.import_module("solus_freecad_addon.selectors")
-    table = service.build_methods(service.AddonInfo(freecad_version="live", gui=False))
+    table = service.build_methods(
+        service.AddonInfo(freecad_version="live", gui=False, workspace_allowed=lambda _w: True)
+    )
     results = []
     for step in steps:
         kind = step.get("method")

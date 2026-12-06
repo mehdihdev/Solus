@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from ..solus.addon.SolusFreeCAD import paths, protocol
+from ..solus.ops import models
 
 
 def _code(raised: pytest.ExceptionInfo[protocol.AddonError]) -> str:
@@ -152,11 +153,17 @@ def test_relative_name_of_a_file_inside_and_outside(tmp_path: Path) -> None:
     assert paths.relative_to_workspace(str(tmp_path), "") is None
 
 
-def test_the_artifact_directory_must_be_an_existing_absolute_directory(tmp_path: Path) -> None:
-    assert paths.artifact_directory(str(tmp_path)) == tmp_path.resolve()
-    for bad in ("relative", str(tmp_path / "nope"), ""):
+def test_the_artifact_directory_must_be_the_workspace_artifact_folder(tmp_path: Path) -> None:
+    """Phase 4 security: any absolute directory let a token holder export a copy anywhere."""
+    own = tmp_path / models.ARTIFACT_DIR_NAME
+    own.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    assert paths.artifact_directory(str(own), str(tmp_path)) == own.resolve()
+    for bad in ("relative", str(tmp_path / "nope"), "", str(elsewhere), str(tmp_path), "/tmp"):
         with pytest.raises(protocol.AddonError):
-            paths.artifact_directory(bad)
+            paths.artifact_directory(bad, str(tmp_path))
 
 
 def test_a_dry_run_new_file_check_creates_nothing(tmp_path: Path) -> None:

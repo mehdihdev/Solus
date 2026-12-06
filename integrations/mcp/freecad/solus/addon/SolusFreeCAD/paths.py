@@ -118,9 +118,10 @@ def relative_to_workspace(workspace: str, file_path: str) -> str | None:
         return None
 
 
-def artifact_directory(directory: str) -> Path:
-    """The fork-owned directory an export artifact is written to: absolute, an existing
-    directory, not a symlink. (The fork chooses and cleans it; the add-on never creates it.)"""
+def artifact_directory(directory: str, workspace: str) -> Path:
+    """The fork-owned directory an export artifact is written to: exactly the workspace's
+    `solus-artifacts` folder, an existing directory, not a symlink. (The fork creates and cleans
+    it; the add-on never creates it, and never writes an artifact anywhere else.)"""
     if not isinstance(directory, str) or not os.path.isabs(directory):
         raise _outside()
     try:
@@ -129,4 +130,7 @@ def artifact_directory(directory: str) -> Path:
         raise _outside() from None
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
         raise _outside()
-    return Path(os.path.realpath(directory))
+    resolved = Path(os.path.realpath(directory))
+    if resolved != workspace_root(workspace) / models.ARTIFACT_DIR_NAME:
+        raise _outside()
+    return resolved

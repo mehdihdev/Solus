@@ -18,6 +18,8 @@ MAX_OPS = 60
 MAX_GEOMETRY = 64
 MAX_CONSTRAINTS = 128
 MAX_POSITIONS = 32
+#: The fork's private export folder inside a workspace; the add-on writes artifacts only there.
+ARTIFACT_DIR_NAME = "solus-artifacts"
 MAX_EDGES = 16
 MAX_PLAN_BYTES = 128 * 1024
 DIM_MIN = 0.01

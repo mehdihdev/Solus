@@ -858,7 +858,7 @@ def test_save_and_export_write_new_files_and_never_overwrite(
 ) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
-    artifacts = tmp_path / "artifacts"
+    artifacts = workspace / "solus-artifacts"
     artifacts.mkdir()
     base = [
         build_step(workspace, plate_plan(), expected_absent=True),

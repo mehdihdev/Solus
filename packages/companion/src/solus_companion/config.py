@@ -19,6 +19,7 @@ workspace should not silently let a fork guess one.
 """
 
 import asyncio
+import functools
 import ipaddress
 import json
 import logging
@@ -36,7 +37,7 @@ from solus_contracts import SOLUS_HOME_DIRNAME
 
 from solus_companion import __version__
 from solus_companion.credentials import CredentialRelay
-from solus_companion.freecad_addon import read_rpc_port, read_rpc_token
+from solus_companion.freecad_addon import read_rpc_port, read_rpc_token, register_workspace
 from solus_companion.kicad_discovery import KICAD_CLI_ENV, find_kicad_cli
 from solus_companion.platforms import unavailable_reason
 from solus_companion.runtime.forks import LOCK_NAME, fork_lock
@@ -502,17 +503,21 @@ FREECAD_TOKEN_ENV = "SOLUS_FREECAD_RPC_TOKEN"  # noqa: S105 - an env var name, n
 FREECAD_PORT_ENV = "SOLUS_FREECAD_RPC_PORT"
 
 
-def _freecad_rpc_env() -> dict[str, str]:
-    """The add-on's loopback RPC token and port (ADR-045), read from machine state.
+def _freecad_rpc_env(workspace: str | None = None) -> dict[str, str]:
+    """The add-on's loopback RPC token and port (ADR-045), read from machine state, and the
+    fork's workspace registered as a root the add-on may work in.
 
     Without a valid token file (add-on not installed, or the file is loose/malformed) nothing
-    is delivered and the fork reports the add-on unavailable. The token is never logged."""
+    is delivered or registered and the fork reports the add-on unavailable. The token is never
+    logged."""
     token = read_rpc_token()
     if token is None:
         logger.info(
             "no FreeCAD add-on token on this machine; freecad tools will report setup needed"
         )
         return {}
+    if workspace:
+        register_workspace(workspace)
     return {FREECAD_TOKEN_ENV: token, FREECAD_PORT_ENV: str(read_rpc_port())}
 
 
@@ -604,7 +609,11 @@ def discover_servers(
                 command=command,
                 url=url,
                 env=env,
-                env_provider=_freecad_rpc_env if name == FREECAD_SERVER else None,
+                env_provider=(
+                    functools.partial(_freecad_rpc_env, workspace)
+                    if name == FREECAD_SERVER
+                    else None
+                ),
                 env_passthrough=_env_passthrough(server_dir, name),
                 cwd=server_dir.resolve(),
             )

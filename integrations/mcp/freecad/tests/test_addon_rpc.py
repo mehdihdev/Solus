@@ -8,12 +8,10 @@ import http.client
 import json
 import os
 import socket
-import sys
 import threading
 import types
 import xmlrpc.client
 from collections.abc import Iterator
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -315,22 +313,9 @@ def test_a_method_table_with_a_bad_name_is_refused(name: str) -> None:
         )
 
 
-@pytest.fixture
-def addon_modules(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType]:
-    """Import `service` against fake FreeCAD modules, then forget everything that imported them."""
-    for name in ("FreeCAD", "Part", "PartDesign", "Sketcher", "FreeCADGui"):
-        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
-    before = set(sys.modules)
-    service = import_module(f"{PACKAGE}.service")
-    yield service
-    for name in set(sys.modules) - before:
-        if name.startswith(PACKAGE):
-            del sys.modules[name]
-
-
 def _table(service: types.ModuleType, *, gui: bool = True) -> dict[str, rpc.MethodSpec]:
     table: dict[str, rpc.MethodSpec] = service.build_methods(
-        service.AddonInfo(freecad_version="26.3", gui=gui)
+        service.AddonInfo(freecad_version="26.3", gui=gui, workspace_allowed=lambda _w: True)
     )
     return table
 

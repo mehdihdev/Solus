@@ -37,6 +37,10 @@ ENTRY_FILES = frozenset({"Init.py", "InitGui.py", "package.xml"})
 STATE_DIRNAME = "freecad"
 TOKEN_FILENAME = "rpc-token"  # noqa: S105 - a file name, not a secret
 PORT_FILENAME = "rpc-port"
+#: The workspace roots the add-on may work in (read by the add-on's `workspaces.py`).
+WORKSPACES_FILENAME = "workspaces.json"
+MAX_WORKSPACE_ROOTS = 32
+_MAX_WORKSPACES_FILE_BYTES = 64 * 1024
 RECORD_PREFIX = "addon-manifest-"
 MANIFEST_FILENAME = "addon-manifest.json"
 DEFAULT_RPC_PORT = 9886
@@ -446,7 +450,7 @@ def _drop_machine_state_if_unused(home: Path | None) -> None:
     state = state_dir(home)
     if not state.is_dir() or any(state.glob(f"{RECORD_PREFIX}*.json")):
         return
-    for name in (TOKEN_FILENAME, PORT_FILENAME):
+    for name in (TOKEN_FILENAME, PORT_FILENAME, WORKSPACES_FILENAME):
         with contextlib.suppress(OSError):
             (state / name).unlink()
     with contextlib.suppress(OSError):
@@ -486,3 +490,50 @@ def read_rpc_port(home: Path | None = None) -> int:
     if value is not None and _PORT_RE.fullmatch(value) and int(value) in RPC_PORT_RANGE:
         return int(value)
     return DEFAULT_RPC_PORT
+
+
+# --- workspace roots the add-on may use ----------------------------------------------------
+
+
+def _registered_roots(state: Path) -> list[str]:
+    path = state / WORKSPACES_FILENAME
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return []
+    with os.fdopen(fd, "rb") as stream:
+        raw = stream.read(_MAX_WORKSPACES_FILE_BYTES + 1)
+    try:
+        roots = json.loads(raw)["roots"]
+    except (ValueError, KeyError, TypeError):
+        return []
+    if not isinstance(roots, list):
+        return []
+    return [root for root in roots if isinstance(root, str) and os.path.isabs(root)]
+
+
+def register_workspace(workspace: str, home: Path | None = None) -> None:
+    """Record *workspace* (its real path) as a root the add-on may work in.
+
+    Called when the fork is handed the token for that workspace, so the add-on never works
+    anywhere the person did not link (Phase 4 security M-2). Keeps the newest
+    MAX_WORKSPACE_ROOTS; a relative or missing workspace is ignored."""
+    if not workspace or not os.path.isabs(workspace) or not os.path.isdir(workspace):
+        logger.warning("not registering a FreeCAD workspace that is not an absolute folder")
+        return
+    root = os.path.realpath(workspace)
+    state = state_dir(home)
+    roots = _registered_roots(state)
+    if root in roots:
+        return
+    kept = [*roots, root][-MAX_WORKSPACE_ROOTS:]
+    _ensure_private_dir(state)
+    final = state / WORKSPACES_FILENAME
+    tmp = final.with_name(f".{final.name}.tmp-{secrets.token_hex(4)}")
+    try:
+        _write_private_file(tmp, json.dumps({"roots": kept}).encode())
+        os.replace(tmp, final)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        logger.error("could not register the FreeCAD workspace: %s", type(exc).__name__)

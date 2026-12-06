@@ -102,7 +102,9 @@ def test_the_staged_package_loads_by_path_and_imports_its_own_ops(
     service = importlib.import_module("solus_freecad_addon.service")
     ops_models = importlib.import_module("solus_freecad_addon.ops.models")
 
-    assert service.build_methods(service.AddonInfo(freecad_version="26.3", gui=False))
+    assert service.build_methods(
+        service.AddonInfo(freecad_version="26.3", gui=False, workspace_allowed=lambda _w: True)
+    )
     assert ops_models.SCHEMA_VERSION == 1
     assert sys.path == path_before
 

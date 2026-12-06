@@ -701,12 +701,12 @@ generic attribute access, no calls into other add-ons.
 | `solus.inspect_step`     | `{workspace, path}`                                                      | as `inspect_step`                                                                                                                                      |
 | `solus.measure`          | `{document, what, object, other?}`                                       | as `measure`                                                                                                                                           |
 | `solus.check_clearance`  | `{document, objects, min_clearance_mm}`                                  | as `check_clearance`                                                                                                                                   |
-| `solus.export_document`  | `{workspace, document, format, path?, artifact_dir?}`                    | as `export_document`, the artifact written to `artifact_dir` (chosen by the fork; the add-on accepts any absolute, existing, non-symlink directory) |
+| `solus.export_document`  | `{workspace, document, format, path?, artifact_dir?}`                    | as `export_document`, the artifact written to `artifact_dir`, which must be exactly `<workspace>/solus-artifacts` (created by the fork; an existing, non-symlink directory) |
 | `solus.get_view`         | `{document, view, width_px, height_px, highlight}`                       | `{width_px, height_px, png_base64}` (decoded at most 2 MiB)                                                                                            |
 | `solus.build`            | `{workspace, plan, expected_fingerprint?, expected_absent?, dry_run}`    | as `build_design` output                                                                                                                               |
 | `solus.save_document`    | `{workspace, document, expected_fingerprint, path?, overwrite, dry_run}` | as `save_document` output                                                                                                                              |
 
-`workspace` is the absolute workspace root (the add-on re-confines paths against it). An
+`workspace` is the absolute workspace root (the add-on re-confines paths against it). It must be one of the roots the companion registered in `~/.solus/freecad/workspaces.json` (mode 0600, `{"roots":[...]}`, real paths, newest 32 kept) when it handed the fork the token for that workspace; any other root, and any call when the registry is missing, loose, linked or malformed, is `path_outside_workspace` before the method runs. Uninstall removes the registry. Phase 4 security finding M-2. An
 unknown method is the XML-RPC fault `-32601` (the fork maps it to `addon_unavailable`,
 `protocol_mismatch`). `protocol_version` is bumped on any incompatible change here; the fork
 refuses a mismatched add-on.

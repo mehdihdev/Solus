@@ -14,11 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from ..ops.models import PlanValidationError
+from ..ops.models import ARTIFACT_DIR_NAME, PlanValidationError
 from ..ops.validate import check_workspace_path
 from .errors import FreeCADToolError
 
-ARTIFACT_DIR_NAME: Final = "solus-artifacts"
 _ARTIFACT_NAME: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _PRIVATE_DIR: Final = 0o700
 _PRIVATE_FILE: Final = 0o600

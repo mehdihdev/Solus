@@ -130,3 +130,65 @@ def test_freecad_launch_rereads_the_token_at_every_spawn(tmp_path: Path, home: P
 
 def test_other_forks_have_no_dynamic_env(tmp_path: Path, home: Path) -> None:
     assert discover_servers(_fork_root(tmp_path, name="kicad"))[0].env_provider is None
+
+
+def _registered(home: Path) -> list[str]:
+    path = home / ".solus" / "freecad" / "workspaces.json"
+    assert path.stat().st_mode & 0o077 == 0
+    roots: list[str] = json.loads(path.read_text())["roots"]
+    return roots
+
+
+def test_spawning_the_fork_registers_its_workspace_for_the_add_on(
+    tmp_path: Path, home: Path
+) -> None:
+    """Phase 4 security M-2: the add-on only works in roots the companion handed the fork."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    _write_state(home, "n" * 43)
+
+    _env(discover_servers(_fork_root(tmp_path), workspace=str(workspace))[0])
+
+    assert _registered(home) == [str(workspace.resolve())]
+
+
+def test_no_token_means_nothing_is_registered(tmp_path: Path, home: Path) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    _env(discover_servers(_fork_root(tmp_path), workspace=str(workspace))[0])
+
+    assert not (home / ".solus" / "freecad" / "workspaces.json").exists()
+
+
+def test_registration_is_deduplicated_and_bounded(home: Path, tmp_path: Path) -> None:
+    _write_state(home, "n" * 43)
+    roots = []
+    for index in range(fa.MAX_WORKSPACE_ROOTS + 3):
+        root = tmp_path / f"ws{index}"
+        root.mkdir()
+        roots.append(str(root.resolve()))
+        fa.register_workspace(str(root), home=home)
+        fa.register_workspace(str(root), home=home)
+
+    assert _registered(home) == roots[-fa.MAX_WORKSPACE_ROOTS :]
+
+
+@pytest.mark.parametrize("workspace", ["relative/ws", "/definitely/not/here", ""])
+def test_a_bad_workspace_is_never_registered(home: Path, workspace: str) -> None:
+    _write_state(home, "n" * 43)
+
+    fa.register_workspace(workspace, home=home)
+
+    assert not (home / ".solus" / "freecad" / "workspaces.json").exists()
+
+
+def test_uninstall_forgets_the_registered_workspaces(tmp_path: Path, home: Path) -> None:
+    _write_state(home, "n" * 43)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    fa.register_workspace(str(workspace), home=home)
+
+    fa.uninstall_addon((tmp_path / "Mod",), home=home)
+
+    assert not (home / ".solus" / "freecad" / "workspaces.json").exists()

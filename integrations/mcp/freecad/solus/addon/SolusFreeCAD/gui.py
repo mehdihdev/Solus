@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import importlib
 import sys
+from pathlib import Path
 from typing import Any
 
-from . import awake, fc, protocol, rpc, service
+from . import awake, fc, protocol, rpc, service, workspaces
 
 PUMP_INTERVAL_MS = 100
 _server: rpc.RpcServer | None = None
@@ -76,7 +77,12 @@ def start(state_dir: Any = rpc.STATE_DIR) -> rpc.RpcServer | None:
     holder: dict[str, Any] = {}
     dispatcher = rpc.GuiDispatcher(wake=lambda: holder["pump"].wake.emit())
     holder["pump"] = _make_pump(qt_core, dispatcher)
-    info = service.AddonInfo(freecad_version=_version(), gui=True, busy=lambda: dispatcher.busy)
+    info = service.AddonInfo(
+        freecad_version=_version(),
+        gui=True,
+        workspace_allowed=workspaces.RootGate(Path(state_dir)).allows,
+        busy=lambda: dispatcher.busy,
+    )
     server = rpc.RpcServer(
         service.build_methods(info), token, dispatcher, state_dir=state_dir, log=warn
     )

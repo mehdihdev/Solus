@@ -22,10 +22,12 @@ BUILD_TIMEOUT_S = 120
 
 @dataclass
 class AddonInfo:
-    """What `solus.hello` reports; captured once on the GUI thread at start."""
+    """What `solus.hello` reports; captured once on the GUI thread at start. `workspace_allowed`
+    says whether a method may work in a workspace root (`workspaces.RootGate.allows`)."""
 
     freecad_version: str
     gui: bool
+    workspace_allowed: Callable[[object], bool]
     instance_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     busy: Callable[[], bool] = lambda: False
 
@@ -58,6 +60,18 @@ def _status(info: AddonInfo) -> MethodSpec:
     return MethodSpec(handler=handler, timeout_s=READ_TIMEOUT_S, on_gui=False)
 
 
+def guard_workspace(spec: MethodSpec, allowed: Callable[[object], bool]) -> MethodSpec:
+    """`spec`, refusing any call that names a workspace root the companion did not register."""
+    inner = spec.handler
+
+    def handler(params: dict[str, Any], deadline: protocol.Deadline) -> dict[str, Any]:
+        if "workspace" in params and not allowed(params["workspace"]):
+            raise protocol.AddonError(protocol.CODE_PATH_OUTSIDE)
+        return inner(params, deadline)
+
+    return MethodSpec(handler, spec.timeout_s, spec.on_gui)
+
+
 def build_methods(info: AddonInfo) -> dict[str, MethodSpec]:
     """The complete method table, keyed by RPC method name."""
     table: dict[str, MethodSpec] = {
@@ -73,5 +87,6 @@ def build_methods(info: AddonInfo) -> dict[str, MethodSpec]:
         "solus.build": MethodSpec(executor.build, BUILD_TIMEOUT_S),
         "solus.save_document": MethodSpec(documents.save_document, READ_TIMEOUT_S),
     }
+    table = {name: guard_workspace(spec, info.workspace_allowed) for name, spec in table.items()}
     table["solus.hello"] = _hello(info, lambda: sorted(table))
     return table
