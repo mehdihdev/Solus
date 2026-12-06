@@ -5,6 +5,7 @@ generic attribute access, no calls into other add-ons. Anything not listed here 
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -65,9 +66,16 @@ def guard_workspace(spec: MethodSpec, allowed: Callable[[object], bool]) -> Meth
     inner = spec.handler
 
     def handler(params: dict[str, Any], deadline: protocol.Deadline) -> dict[str, Any]:
-        if "workspace" in params and not allowed(params["workspace"]):
+        if "workspace" not in params:
+            return inner(params, deadline)
+        workspace = params["workspace"]
+        if not isinstance(workspace, str) or not os.path.isabs(workspace):
             raise protocol.AddonError(protocol.CODE_PATH_OUTSIDE)
-        return inner(params, deadline)
+        root = os.path.realpath(workspace)
+        if not allowed(root):
+            raise protocol.AddonError(protocol.CODE_PATH_OUTSIDE)
+        # The method works in the canonical root that was checked, never the caller's string.
+        return inner({**params, "workspace": root}, deadline)
 
     return MethodSpec(handler, spec.timeout_s, spec.on_gui)
 

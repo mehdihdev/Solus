@@ -214,6 +214,21 @@ def test_a_challenge_without_a_well_formed_client_nonce_is_400(
     assert response.getheader(rpc_auth.HEADER_PROOF) is None
 
 
+def test_a_challenge_flood_drops_expired_nonces_before_live_ones() -> None:
+    """Re-check LOW: a flood of challenges must not evict a live nonce while expired ones remain."""
+    now = [0.0]
+    challenges = rpc.Challenges(ttl_s=10, cap=3, clock=lambda: now[0])
+    stale = [challenges.issue(), challenges.issue()]
+    now[0] = 5.0
+    live = challenges.issue()
+    now[0] = 11.0  # the first two have expired, `live` has not
+    challenges.issue()
+    challenges.issue()
+
+    assert challenges.consume(live)
+    assert not any(challenges.consume(nonce) for nonce in stale)
+
+
 def test_challenges_expire_and_are_capped() -> None:
     now = [0.0]
     challenges = rpc.Challenges(ttl_s=10, cap=2, clock=lambda: now[0])

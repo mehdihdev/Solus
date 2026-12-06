@@ -495,14 +495,22 @@ def read_rpc_port(home: Path | None = None) -> int:
 # --- workspace roots the add-on may use ----------------------------------------------------
 
 
-def _registered_roots(state: Path) -> list[str]:
+def _registered_roots(state: Path) -> tuple[list[str], bool]:
+    """The recorded roots and whether the file is private (0600, regular); the add-on ignores a
+    file that is not, so such a file must be rewritten."""
     path = state / WORKSPACES_FILENAME
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
-        return []
+        return [], False
     with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        private = stat.S_ISREG(info.st_mode) and (os.name == "nt" or not info.st_mode & 0o077)
         raw = stream.read(_MAX_WORKSPACES_FILE_BYTES + 1)
+    return _parse_roots(raw), private
+
+
+def _parse_roots(raw: bytes) -> list[str]:
     try:
         roots = json.loads(raw)["roots"]
     except (ValueError, KeyError, TypeError):
@@ -523,10 +531,10 @@ def register_workspace(workspace: str, home: Path | None = None) -> None:
         return
     root = os.path.realpath(workspace)
     state = state_dir(home)
-    roots = _registered_roots(state)
-    if root in roots:
+    roots, private = _registered_roots(state)
+    if root in roots and private:
         return
-    kept = [*roots, root][-MAX_WORKSPACE_ROOTS:]
+    kept = [*(r for r in roots if r != root), root][-MAX_WORKSPACE_ROOTS:]
     _ensure_private_dir(state)
     final = state / WORKSPACES_FILENAME
     tmp = final.with_name(f".{final.name}.tmp-{secrets.token_hex(4)}")

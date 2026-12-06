@@ -87,7 +87,7 @@ class Challenges:
         self._lock = threading.Lock()
 
     def issue(self) -> str:
-        nonce = rpc_auth.new_nonce()
+        nonce: str = rpc_auth.new_nonce()
         with self._lock:
             while len(self._issued) >= self._cap:
                 del self._issued[next(iter(self._issued))]

@@ -117,3 +117,26 @@ def test_the_guard_passes_a_registered_workspace_through(addon_modules: types.Mo
     guarded.handler({}, protocol.Deadline.after(5))  # methods without a workspace are unchanged
 
     assert seen == [{"workspace": "/ok"}, {}]
+
+
+def test_the_guard_hands_the_method_the_root_it_checked(
+    addon_modules: types.ModuleType, tmp_path: Path
+) -> None:
+    """Re-check LOW: the method must use the canonical root the guard approved, so a symlink
+    swapped in between the check and the use cannot move it."""
+    service = addon_modules
+    root = tmp_path / "ws"
+    root.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(root, target_is_directory=True)
+    seen: list[dict[str, Any]] = []
+
+    def method(params: dict[str, Any], _deadline: protocol.Deadline) -> dict[str, Any]:
+        seen.append(params)
+        return {}
+
+    allowed = {str(root.resolve())}
+    guarded = service.guard_workspace(service.MethodSpec(method, 5), lambda w: w in allowed)
+    guarded.handler({"workspace": str(link)}, protocol.Deadline.after(5))
+
+    assert seen == [{"workspace": str(root.resolve())}]

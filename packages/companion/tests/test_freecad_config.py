@@ -192,3 +192,18 @@ def test_uninstall_forgets_the_registered_workspaces(tmp_path: Path, home: Path)
     fa.uninstall_addon((tmp_path / "Mod",), home=home)
 
     assert not (home / ".solus" / "freecad" / "workspaces.json").exists()
+
+
+def test_a_loosely_permissioned_registry_is_rewritten_private(home: Path, tmp_path: Path) -> None:
+    """Re-check LOW: the add-on refuses a loose registry, so the companion must repair it even
+    when the root is already listed."""
+    _write_state(home, "n" * 43)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    fa.register_workspace(str(workspace), home=home)
+    registry = home / ".solus" / "freecad" / "workspaces.json"
+    registry.chmod(0o644)
+
+    fa.register_workspace(str(workspace), home=home)
+
+    assert _registered(home) == [str(workspace.resolve())]
