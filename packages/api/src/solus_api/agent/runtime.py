@@ -197,6 +197,9 @@ def build_sol_registry(
     # what `link_environment` (a user tool) files from, and a tool cannot be built
     # from an inventory that has not been walked yet.
     fetch_environments: EnvironmentFetch | None = None
+    #: RAW (unwrapped) bridge and Onshape tools; `design.dry_run` wraps the design builds among
+    #: them (FreeCAD over the bridge, Onshape in-process).
+    design_builds: list[Tool] = []
     if bridge is not None and user_id is not None and team_id is not None:
         fetch_environments = _register_bridge_tools(
             registry,
@@ -210,6 +213,7 @@ def build_sol_registry(
             artifact_store=artifact_store,
             graph_hub=graph_hub,
             hardware_local=hardware_local,
+            design_builds=design_builds,
         )
     _register_drive_step(
         registry,
@@ -333,6 +337,8 @@ def build_sol_registry(
         ):
             register_owned_routine(tool, family="onshape")
             registry.register(tool)
+            design_builds.append(tool)
+    _register_design_dry_run(registry, design_builds)
     if connectors is not None and user_id is not None and team_id is not None:
         # SOLX-04: connecting a tool is a SOL action. Function-local import so
         # the reasoning import graph only touches connectors when wired.
@@ -776,6 +782,18 @@ def _internal_only(spec: "BridgeToolSpec") -> bool:
     )
 
 
+def _register_design_dry_run(registry: ToolRegistry, builds: "Sequence[Tool]") -> None:
+    """ADR-046 item 6 / ADR-047: SOL trial-builds a design plan with no card. The read tool
+    invokes the RAW build tools directly with `dry_run` forced true by Solus code (a dry run
+    builds only in a hidden scratch document or a local preview); each build itself stays gated
+    and parks the one card."""
+    from solus_api.agent.tools.design_dry_run import design_dry_run_for
+
+    dry_run_tool = design_dry_run_for(builds)
+    if dry_run_tool is not None:
+        registry.register(dry_run_tool)
+
+
 def _register_bridge_tools(
     registry: ToolRegistry,
     session_factory: async_sessionmaker[AsyncSession],
@@ -789,6 +807,7 @@ def _register_bridge_tools(
     artifact_store: "ArtifactStore | None" = None,
     graph_hub: "LiveHub | None" = None,
     hardware_local: Any | None = None,
+    design_builds: "list[Tool] | None" = None,
 ) -> "EnvironmentFetch | None":
     """Register model-facing entries from the live cloud-validated inventory.
 
@@ -916,14 +935,8 @@ def _register_bridge_tools(
         # §10.1: marks the plan-snapshot `code.exec` only; every other tool is a no-op.
         register_owned_routine(registered, family="command")
         registry.register(registered)
-    # ADR-046 item 6: SOL trial-builds a design plan with no card. The read tool invokes the
-    # raw build tool directly with `dry_run` forced true by Solus code (a dry run builds only in
-    # a hidden scratch document); the build itself stays gated and parks the one card.
-    from solus_api.agent.tools.design_dry_run import design_dry_run_for
-
-    dry_run_tool = design_dry_run_for(tools)
-    if dry_run_tool is not None:
-        registry.register(dry_run_tool)
+    if design_builds is not None:
+        design_builds.extend(tools)
     return environments
 
 
