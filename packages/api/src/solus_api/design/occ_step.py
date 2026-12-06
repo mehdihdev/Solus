@@ -1,9 +1,10 @@
 """Reading a stored STEP export into named, located solids (ADR-047.2).
 
-The export is untrusted: text over 64 MiB, more than 2000 solids or an assembly nested past 32
-levels is refused, and anything OpenCascade cannot read is a `StepError` (the caller reports
-`export_unavailable`), never a crash. Pure: the only file is a private temporary one OpenCascade
-needs to read from, removed on the way out; no name or geometry is logged.
+The export is untrusted: text over 64 MiB, more than 2000 solids, more than 10 000 assembly
+nodes or an assembly nested past 32 levels is refused, and anything OpenCascade cannot read is a
+`StepError` (the caller reports `export_unavailable`), never a crash. Pure: the only file is a
+private temporary one OpenCascade needs to read from, removed on the way out; no name or geometry
+is logged.
 """
 
 from __future__ import annotations
@@ -28,6 +29,9 @@ from solus_api.design import occ_geom as g
 MAX_STEP_BYTES = 64 * 1024 * 1024
 MAX_SOLIDS = 2000
 MAX_DEPTH = 32
+#: Every assembly node visited, shared instances counted each time: a DAG export reusing one
+#: sub-assembly at every level would otherwise multiply work while staying under MAX_SOLIDS.
+MAX_VISITS = 10_000
 UNNAMED = "Unnamed"
 
 
@@ -74,6 +78,7 @@ class _Walker:
     def __init__(self, tool: Any) -> None:
         self.tool = tool
         self.parts: list[StepPart] = []
+        self.visits = 0
 
     def leaf(self, label: Any, name: str, location: Any) -> None:
         shape = self.tool.GetShape_s(label).Moved(location)
@@ -85,6 +90,9 @@ class _Walker:
     def walk(self, label: Any, name: str, location: Any, depth: int) -> None:
         if depth > MAX_DEPTH:
             raise StepError("too_deep")
+        self.visits += 1
+        if self.visits > MAX_VISITS:
+            raise StepError("too_many_nodes")
         if not self.tool.IsAssembly_s(label):
             self.leaf(label, name, location)
             return

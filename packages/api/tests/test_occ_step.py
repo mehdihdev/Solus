@@ -72,3 +72,13 @@ def test_over_deep_nesting_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(occ_step.StepError, match="too_deep"):
         occ_step.read_parts(text)
+
+
+def test_too_many_assembly_nodes_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A DAG export can reuse one sub-assembly at every level: nodes are bounded, not only
+    solids (security review 2026-12-06)."""
+    monkeypatch.setattr(occ_step, "MAX_VISITS", 1)
+    text = assembly_step_of([("A", box((0, 0, 0), (1, 1, 1)), (0, 0, 0))])
+
+    with pytest.raises(occ_step.StepError, match="too_many_nodes"):
+        occ_step.read_parts(text)

@@ -100,3 +100,23 @@ def test_with_inserted_instances_the_assembly_is_the_scene() -> None:
     assert result["bbox_mm"]["min"] == pytest.approx([100, 0, -2])
     assert result["volume_mm3"] == pytest.approx(125.0 + 5000.0)
     assert result["interference"]["count"] == 0
+
+
+@pytest.mark.parametrize(("cap", "value"), [("MAX_COMMON_CHECKS", 3), ("MAX_BOX_TESTS", 5)])
+def test_interference_work_is_bounded_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, cap: str, value: int
+) -> None:
+    """An untrusted export of thousands of solids must not cost millions of booleans."""
+    monkeypatch.setattr(occ_metrics, cap, value)
+    parts = [(f"P{i}", box((0, 0, 0), (5, 5, 5))) for i in range(8)]
+
+    interference = occ_metrics.metrics(_state(parts))["interference"]
+
+    assert interference["truncated"] is True
+    assert interference["count"] <= value
+
+
+def test_a_complete_check_is_not_marked_truncated() -> None:
+    parts = [(f"P{i}", box((0, 0, 0), (5, 5, 5))) for i in range(3)]
+
+    assert "truncated" not in occ_metrics.metrics(_state(parts))["interference"]

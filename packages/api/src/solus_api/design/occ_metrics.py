@@ -17,6 +17,10 @@ from solus_api.design.occ_state import BuildState
 from solus_api.design.types import Vec3
 
 MAX_PAIRS_LISTED = 20
+#: Work bounds on an untrusted export (2000 solids would be about two million pairs): at most this
+#: many box tests and this many boolean commons; past either, interference is `truncated`.
+MAX_BOX_TESTS = 200_000
+MAX_COMMON_CHECKS = 256
 INTERFERENCE_MIN_MM3 = 1.0e-3
 _BOX_SLACK_MM = 1.0e-6
 _DECIMALS = 6
@@ -64,8 +68,8 @@ def _body_entry(state: BuildState, body_id: str, name: str) -> dict[str, Any]:
     }
 
 
-def _overlap(a: Any, b: Any) -> bool:
-    (alo, ahi), (blo, bhi) = g.bbox(a), g.bbox(b)
+def _boxes_overlap(first: tuple[Vec3, Vec3], second: tuple[Vec3, Vec3]) -> bool:
+    (alo, ahi), (blo, bhi) = first, second
     return all(
         alo[i] <= bhi[i] + _BOX_SLACK_MM and blo[i] <= ahi[i] + _BOX_SLACK_MM for i in range(3)
     )
@@ -73,11 +77,16 @@ def _overlap(a: Any, b: Any) -> bool:
 
 def _interference(scene: list[tuple[str, Any]]) -> dict[str, Any]:
     pairs: list[dict[str, Any]] = []
-    count = 0
+    count = tests = commons = 0
+    boxes = [g.bbox(shape) for _name, shape in scene]
     for index, (first, a) in enumerate(scene):
-        for second, b in scene[index + 1 :]:
-            if not _overlap(a, b):
+        for offset, (second, b) in enumerate(scene[index + 1 :], start=index + 1):
+            tests += 1
+            if tests > MAX_BOX_TESTS or commons >= MAX_COMMON_CHECKS:
+                return {"count": count, "pairs": pairs, "truncated": True}
+            if not _boxes_overlap(boxes[index], boxes[offset]):
                 continue
+            commons += 1
             volume = g.common_volume(a, b)
             if volume <= INTERFERENCE_MIN_MM3:
                 continue
