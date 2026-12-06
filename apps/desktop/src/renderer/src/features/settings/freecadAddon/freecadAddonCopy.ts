@@ -81,6 +81,7 @@ const ERRORS: Readonly<Record<AddonErrorCode, string>> = {
   unsafe_target: "FreeCAD's Mod folder isn't safe to write to, so nothing was changed.",
   copy_verification_failed: "The add-on copy didn't verify, so nothing was changed. Try again.",
   install_failed: "The add-on couldn't be installed. Nothing was changed. Try again.",
+  uninstall_failed: "The add-on couldn't be fully removed. Quit FreeCAD, then try Uninstall again.",
   unavailable: "Solus couldn't reach its local helper. Restart Solus and try again.",
   timeout: 'That took too long and was stopped. Try again.',
   internal: 'Something went wrong. Try again in a moment.'

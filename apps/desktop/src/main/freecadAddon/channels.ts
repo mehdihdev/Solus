@@ -22,6 +22,7 @@ export const ADDON_ERROR_CODES = [
   'unsafe_target',
   'copy_verification_failed',
   'install_failed',
+  'uninstall_failed',
   'unavailable',
   'timeout',
   'internal'

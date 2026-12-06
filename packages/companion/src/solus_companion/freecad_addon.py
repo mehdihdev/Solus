@@ -382,16 +382,20 @@ def addon_status(
         return AddonStatus("tampered", token_present, detail="record_missing")
     if not _installed_matches(target, recorded):
         return AddonStatus("tampered", token_present, detail="files_changed")
-    if source is not None and _digest(_shipped_manifest(source)) != _digest(recorded):
+    shipped = _shipped_manifest(source) if source is not None else None
+    if shipped is not None and _digest(shipped) != _digest(recorded):
         return AddonStatus("version_mismatch", token_present, detail="update_available")
     return AddonStatus("installed", token_present)
 
 
-def _shipped_manifest(source: AddonSource) -> dict[str, str]:
+def _shipped_manifest(source: AddonSource) -> dict[str, str] | None:
+    """The shipped add-on's manifest, or None when it is missing or unsafe: a broken source is
+    never offered as an update (the install itself reports why)."""
     try:
         return build_manifest(source)
-    except AddonError:
-        return {}
+    except AddonError as exc:
+        logger.warning("shipped FreeCAD add-on unreadable: %s", exc.code)
+        return None
 
 
 def addon_status_across(
@@ -419,16 +423,20 @@ def uninstall_addon(mod_dirs: tuple[Path, ...], *, home: Path | None = None) -> 
     for mod_dir in mod_dirs:
         _check_target(mod_dir / ADDON_NAME)
     removed = False
-    for mod_dir in mod_dirs:
-        target = mod_dir / ADDON_NAME
-        record = _record_path(mod_dir, home)
-        if target.is_dir():
-            shutil.rmtree(target)
-            removed = True
-        if record.exists():
-            record.unlink()
-            removed = True
-    _drop_machine_state_if_unused(home)
+    try:
+        for mod_dir in mod_dirs:
+            target = mod_dir / ADDON_NAME
+            record = _record_path(mod_dir, home)
+            if target.is_dir():
+                shutil.rmtree(target)
+                removed = True
+            if record.exists():
+                record.unlink()
+                removed = True
+        _drop_machine_state_if_unused(home)
+    except OSError as exc:
+        logger.error("add-on uninstall failed: %s", type(exc).__name__)
+        raise AddonError("uninstall_failed", "The FreeCAD add-on could not be removed") from exc
     if removed:
         logger.info("removed the FreeCAD add-on")
     return removed

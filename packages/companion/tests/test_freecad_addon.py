@@ -481,3 +481,31 @@ def test_the_shipped_tree_matches_its_committed_manifest() -> None:
     real = fa.AddonSource.from_integrations_root(root)
     committed = json.loads(real.manifest_path.read_text(encoding="utf-8"))
     assert fa.build_manifest(real) == committed
+
+
+def test_an_uninstall_that_hits_a_file_system_error_raises_a_stable_code(
+    source: fa.AddonSource, mod_dir: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase 4 finding: a permission error escaped as a raw traceback, not an AddonError."""
+    fa.install_addon(source, mod_dir, home=home)
+
+    def denied(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(fa.shutil, "rmtree", denied)
+    with pytest.raises(fa.AddonError) as err:
+        fa.uninstall_addon((mod_dir,), home=home)
+    assert err.value.code == "uninstall_failed"
+
+
+def test_a_broken_shipped_add_on_is_not_offered_as_an_update(
+    source: fa.AddonSource, mod_dir: Path, home: Path
+) -> None:
+    """Phase 4 finding: a missing shipped source read as `update_available`, so the user's
+    "update" then failed. The installed add-on is still reported as it is."""
+    fa.install_addon(source, mod_dir, home=home)
+    broken = fa.AddonSource(source.addon_dir / "missing", source.ops_dir, source.manifest_path)
+
+    status = fa.addon_status(mod_dir, home=home, source=broken)
+
+    assert status.state == "installed"
