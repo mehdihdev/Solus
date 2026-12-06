@@ -32,6 +32,7 @@ id. Swap for a real id if a future export format carries one.
 from __future__ import annotations
 
 import asyncio
+import copy
 import dataclasses
 import functools
 import hashlib
@@ -966,6 +967,41 @@ class OnshapeConnector(OAuthConnector):
             self._payload_key("export", document_id, microversion, element_id, _DOCUMENT_KEYED),
             lambda: self._geometry_export(client, target, microversion),
         )
+
+    async def design_part_ids(
+        self, client: httpx.AsyncClient, *, document_id: str, element_id: str, microversion: str
+    ) -> dict[str, str]:
+        """SOLUSDEV-331: part name -> part id of a Part Studio at `microversion` (cached by the
+        immutable microversion, so one call at most). A name that two parts share maps to
+        nothing: a plan may only edit a part it can name unambiguously."""
+        self._validate_revision(microversion)
+        rows = await self._cached(
+            self._payload_key("part-ids", document_id, microversion, element_id),
+            lambda: self._read_part_ids(client, document_id, microversion, element_id),
+        )
+        names = [name for name, _part_id in rows]
+        return {name: part_id for name, part_id in rows if names.count(name) == 1}
+
+    async def _read_part_ids(
+        self, client: httpx.AsyncClient, document_id: str, version: str, element_id: str
+    ) -> list[tuple[str, str]]:
+        body = await self.get_json(
+            client, f"/api/v6/parts/d/{document_id}/m/{version}/e/{element_id}", what="parts"
+        )
+        rows: list[tuple[str, str]] = []
+        for part in body if isinstance(body, list) else []:
+            name = part.get("name") if isinstance(part, dict) else None
+            part_id = part.get("partId") if isinstance(part, dict) else None
+            if isinstance(name, str) and isinstance(part_id, str) and _ID_RE.fullmatch(part_id):
+                rows.append((name, part_id))
+        return rows
+
+    def for_rollback(self) -> OnshapeConnector:
+        """This connector, its meter admitting as the user's own action (see
+        `CallMeter.for_purpose`): rolling back a half-built design must not be deferred."""
+        clone = copy.copy(self)
+        clone._meter = self._meter.for_purpose("user") if self._meter is not None else None
+        return clone
 
     async def _geometry_export(
         self, client: httpx.AsyncClient, target: _Target, version: str

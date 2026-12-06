@@ -163,6 +163,7 @@ _CONSENT_SUMMARIES: dict[str, str] = {
     "onshape.rename_feature": "Rename a feature in an Onshape Part Studio",
     "onshape.delete_feature": "Delete a feature from an Onshape Part Studio",
     "onshape.delete_instance": "Remove a part from an Onshape assembly",
+    "onshape.build_design": "Build a design in an Onshape Part Studio as native features",
 }
 
 _WRITE_ACCESS = "write"

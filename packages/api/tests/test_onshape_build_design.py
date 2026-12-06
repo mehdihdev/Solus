@@ -136,3 +136,203 @@ async def test_design_export_refuses_an_unknown_collection() -> None:
         )
 
     assert raised.value.code == "config_invalid"
+
+
+# ----------------------------------------------------------------- onshape.build_design
+
+from onshape_design_twin import TARGET, OnshapeTwin, mount_plan  # noqa: E402
+from solus_api.connectors.onshape_build_design import BUILD_DESIGN  # noqa: E402
+from solus_api.connectors.onshape_confirmation import PreviewBinding  # noqa: E402
+
+BUILD_ARGS: dict[str, Any] = {
+    "document_id": TARGET.document_id,
+    "workspace_id": TARGET.workspace_id,
+    "element_id": TARGET.element_id,
+}
+
+
+def _plan_dict() -> dict[str, Any]:
+    plan, _local = mount_plan()
+    return plan.to_dict()
+
+
+def _twin_connector(twin: OnshapeTwin, studio: str = "") -> OnshapeConnector:
+    connector = OnshapeConnector(client_id="fixture", client_secret="fixture")
+    connector.design_export = AsyncMock(return_value=studio)  # type: ignore[method-assign]
+    return connector
+
+
+async def _run(twin: OnshapeTwin, args: dict[str, Any], **kw: Any) -> Any:
+    connector = _twin_connector(twin, **kw)
+    async with twin.client() as client:
+        return await BUILD_DESIGN.run(connector, client, args)
+
+
+async def _approve_and_build(twin: OnshapeTwin, args: dict[str, Any]) -> Any:
+    connector = _twin_connector(twin)
+    binding = PreviewBinding()
+    async with twin.client() as client:
+        assert BUILD_DESIGN.preview is not None
+        binding.remember(args, await BUILD_DESIGN.preview(connector, client, args))
+        with binding.execution(args):
+            return await BUILD_DESIGN.run(connector, client, args)
+
+
+def test_the_build_is_a_confirmed_dry_run_capable_write() -> None:
+    assert BUILD_DESIGN.name == "onshape.build_design"
+    assert BUILD_DESIGN.requires_confirmation is True
+    assert {"write", "local_dry_run"} <= set(BUILD_DESIGN.tags)
+    assert BUILD_DESIGN.preview is not None
+    assert BUILD_DESIGN.params["additionalProperties"] is False
+
+
+async def test_a_dry_run_previews_locally_with_one_call_and_writes_nothing() -> None:
+    twin = OnshapeTwin()
+
+    out = await _run(twin, {**BUILD_ARGS, "plan": _plan_dict(), "dry_run": True})
+
+    assert out["dry_run"] is True
+    assert out["document"]["microversion"] == "mv0" and out["document"]["exists"] is True
+    assert len(out["document"]["fingerprint"].split(":")) == 4
+    assert out["metrics"]["bodies"][0]["name"] == "Wrist mount"
+    assert out["preview"][-1]["after"] == (
+        f"Onshape API calls for this build: about {out['call_estimate']}"
+    )
+    assert [c.method for c in twin.calls] == ["GET"]  # the microversion, nothing else
+
+
+async def test_the_approved_build_posts_native_features_and_reports_them() -> None:
+    twin = OnshapeTwin()
+    args = {**BUILD_ARGS, "plan": _plan_dict(), "expected_microversion": "mv0"}
+
+    out = await _approve_and_build(twin, args)
+
+    assert out["dry_run"] is False
+    assert out["document"]["microversion_before"] == "mv0"
+    assert out["feature_states"]["error"] == 0
+    assert twin.features and not twin.deletes()
+    assert out["calls_used"] >= len(twin.posts())
+
+
+async def test_a_real_run_needs_the_dry_runs_microversion() -> None:
+    twin = OnshapeTwin()
+
+    with pytest.raises(ConnectorError) as raised:
+        await _approve_and_build(twin, {**BUILD_ARGS, "plan": _plan_dict()})
+
+    assert raised.value.code == "config_invalid"
+    assert "expected_microversion" in raised.value.message
+    assert twin.posts() == []
+
+
+async def test_a_moved_part_studio_is_stale_and_nothing_is_written() -> None:
+    twin = OnshapeTwin()
+    args = {**BUILD_ARGS, "plan": _plan_dict(), "expected_microversion": "mv-old"}
+
+    with pytest.raises(ConnectorError) as raised:
+        await _approve_and_build(twin, args)
+
+    assert raised.value.code == "stale_state" and twin.posts() == []
+
+
+async def test_a_real_run_without_the_approved_card_never_writes() -> None:
+    twin = OnshapeTwin()
+    args = {**BUILD_ARGS, "plan": _plan_dict(), "expected_microversion": "mv0"}
+
+    with pytest.raises(Exception):  # noqa: B017 - the gate's own stale refusal
+        await _run(twin, args)
+
+    assert twin.posts() == []
+
+
+async def test_an_onshape_feature_error_rolls_everything_back() -> None:
+    twin = OnshapeTwin(error_features={3})
+    args = {**BUILD_ARGS, "plan": _plan_dict(), "expected_microversion": "mv0"}
+
+    with pytest.raises(ConnectorError) as raised:
+        await _approve_and_build(twin, args)
+
+    assert raised.value.code == "op_failed"
+    posted = [c for c in twin.posts() if c.path.endswith("/features")]
+    assert len(twin.deletes()) == len(posted) and twin.features == []
+
+
+@pytest.mark.parametrize(
+    ("edit", "fragment"),
+    [
+        (lambda p: p["ops"].append({"id": "sv", "op": "save"}), "unsupported_op"),
+        (
+            lambda p: p["ops"].append({"id": "i", "op": "insert", "body": "mount"}),
+            "$.assembly_id: missing_field",
+        ),
+        (lambda p: p.update(ops=[]), "$.ops"),
+    ],
+)
+async def test_plans_onshape_cannot_build_are_refused_before_any_call(
+    edit: Any, fragment: str
+) -> None:
+    twin = OnshapeTwin()
+    plan = _plan_dict()
+    edit(plan)
+
+    with pytest.raises(ConnectorError) as raised:
+        await _run(twin, {**BUILD_ARGS, "plan": plan, "dry_run": True})
+
+    assert raised.value.code == "config_invalid" and fragment in raised.value.message
+    assert twin.calls == []
+
+
+async def test_a_local_op_failure_names_the_op_and_posts_nothing() -> None:
+    twin = OnshapeTwin()
+    plan = _plan_dict()
+    fillet = next(op for op in plan["ops"] if op["op"] == "fillet")
+    fillet["edges"] = [{"near": [500, 500, 500]}]
+
+    with pytest.raises(ConnectorError) as raised:
+        await _run(twin, {**BUILD_ARGS, "plan": plan, "dry_run": True})
+
+    assert raised.value.code == "config_invalid"
+    assert "Operation fillet 'f1' failed" in raised.value.message
+    assert twin.posts() == []
+
+
+async def test_part_ids_map_unique_names_only_and_drop_bad_ids() -> None:
+    connector = OnshapeConnector(client_id="fixture", client_secret="fixture")
+    connector.get_json = AsyncMock(  # type: ignore[method-assign]
+        return_value=[
+            {"name": "Wrist_Roll", "partId": "JHD"},
+            {"name": "Twin", "partId": "JHE"},
+            {"name": "Twin", "partId": "JHF"},
+            {"name": "Bad", "partId": "../x"},
+        ]
+    )
+
+    ids = await connector.design_part_ids(
+        AsyncMock(), document_id=DID, element_id=EID, microversion="m" * 24
+    )
+
+    assert ids == {"Wrist_Roll": "JHD"}
+    path = connector.get_json.await_args.args[1]  # type: ignore[attr-defined]
+    assert path == f"/api/v6/parts/d/{DID}/m/{'m' * 24}/e/{EID}"
+
+
+def test_rollback_admits_as_the_users_own_action_on_the_same_ledger() -> None:
+    from solus_api.connectors.quota import CallMeter
+
+    meter = CallMeter(
+        None,
+        provider="onshape",
+        account_ref="a",
+        year=2026,
+        allowance=1,
+        degrade_ratio=0.9,
+        purpose="agent",
+    )
+    connector = OnshapeConnector(client_id="fixture", client_secret="fixture", meter=meter)
+
+    rollback = connector.for_rollback()
+
+    assert rollback is not connector and rollback._meter is not meter
+    assert rollback._meter._purpose == "user" and meter._purpose == "agent"  # type: ignore[union-attr]
+    assert rollback._meter._account_ref == "a"  # type: ignore[union-attr]
+    assert OnshapeConnector(client_id="f", client_secret="f").for_rollback()._meter is None
