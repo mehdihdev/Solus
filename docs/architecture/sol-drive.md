@@ -272,6 +272,9 @@ denied). The host is a compiled-in constant (`SiteBoundApps`), never an argument
 _Window identity._ The AX window is tied to the CG window id exactly (`_AXUIElementGetWindow`); two windows
 at the same spot are never confused, and no exact match reads as unreadable (fail closed).
 
+_Page rectangle._ The page bounds are the `AXWebArea` frame. Firefox can report that frame as zero-sized; then the frame of its direct
+`AXScrollArea` parent is used, and anything else (empty, unreadable, another parent role) is unreadable (fail closed).
+
 _Which URL._ The helper reads the `AXURL` of the window's single `AXWebArea`. When it is readable it decides:
 it must be `https://` with the host exactly `cad.onshape.com` (no userinfo, port, trailing dot, subdomain,
 lookalike or punycode form), and display text is ignored. Only when `AXURL` is unreadable does the trimmed
@@ -555,6 +558,26 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   points. Model pixels map to points by `points/image`. The assistant content is replayed verbatim
   (`Usage.provider_items` — Opus 5.5 thinking blocks must come back unchanged); screenshots are never
   pruned.
+- **Onshape in Firefox (ADR-041 amendment 2026-12-06, SOLUSDEV-331).** With a site-bound turn
+  `front_app` (§2.2), `drive.step` offers `app: "onshape"` (and not `front`), with an optional `plan`
+  (a DesignPlan; only with `onshape`). Solus code stamps the site-bound `window` and, for a plan, the
+  dry-run `checks` into the stored arguments. A plan must pass `parse_plan` and
+  `check_supported(plan, "onshape")`, and must have been checked by `design.dry_run` for this user
+  within 30 min (`design/checked_plans.py`: keyed on the plan's build ops, so `import_step`, `place`,
+  `save`, title and document are ignored; process-local, bounded); otherwise `invalid_args`
+  (`plan_not_checked` sentence) and no card. The card: App `Onshape (cad.onshape.com) in Firefox`,
+  Window, What SOL will do, one `Plan n` row per card row of the plan, Dry run (`checked locally`,
+  with any warnings), Screen, Budget, Heads up. The loop adds `SITE_RULES` to the system prompt and
+  runs the plan as one segment per op, each with a fresh history (intro: the fenced goal plus the op
+  as `<step>` — its card text and exact values, `<`/`>` replaced so it cannot close the fence);
+  actions, time, tokens and rounds are shared across segments, and any non-done segment ends the
+  plan there. The bind needs `binding: "site"` with `site` equal to the stored site; Firefox on
+  another page ends the step at once (`refused/wrong_site`). Sentences: `wrong_site`,
+  `outside_page`, `sensitive_page`, `focus_outside_page`. Events carry `app: "onshape"`,
+  `binding: "site"`.
+- **Plan budget**: `Budget.for_plan(n)` adds 6 actions, 40 s and 150k input tokens per op to the
+  ordinary budget, capped by `Settings.drive_plan_max_actions` (80), `drive_plan_max_seconds` (600)
+  and `drive_plan_max_input_tokens` (1.5M).
 - **Budget**: N = 15 actions, T = 120 s wall-clock from bind, model time included, and a 400k
   input-token ceiling (`Settings.drive_max_*`). Every identify, capture and model round is cut at the time
   left (a round answering after the deadline never runs); one helper action has its own 15 s bound, since

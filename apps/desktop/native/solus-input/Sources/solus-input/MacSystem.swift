@@ -141,8 +141,18 @@ struct MacSystem: SystemPort {
     }
 
     func pageBounds(window: WindowInfo) -> Rect? {
-        guard let area = singleWebArea(window), let rect = frame(area) else { return nil }
-        return Rect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
+        guard let area = singleWebArea(window) else { return nil }
+        var parent: CFTypeRef?
+        let parentElement: AXUIElement? =
+            AXUIElementCopyAttributeValue(area, kAXParentAttribute as CFString, &parent) == .success
+            && parent.map({ CFGetTypeID($0) == AXUIElementGetTypeID() }) == true
+            ? (parent as! AXUIElement) : nil // type id checked above
+        func rect(_ element: AXUIElement?) -> Rect? {
+            element.flatMap(frame).map { Rect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
+        }
+        return PageFrame.resolve(webArea: rect(area),
+                                 parentRole: parentElement.flatMap { stringAttribute($0, kAXRoleAttribute) },
+                                 parent: rect(parentElement))
     }
 
     /// `AXURL` of the page; an `AXURL` (CFURL) or string value both read.

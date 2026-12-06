@@ -375,3 +375,32 @@ final class SiteCropTests: XCTestCase {
         XCTAssertEqual(code(bad), "window_resized")
     }
 }
+
+final class PageFrameTests: XCTestCase {
+    private let area = Rect(x: 100, y: 130, width: 1000, height: 720)
+    private let scroll = Rect(x: 100, y: 130, width: 990, height: 700)
+
+    func testANonEmptyWebAreaFrameIsUsedAsIs() {
+        XCTAssertEqual(PageFrame.resolve(webArea: area, parentRole: "AXScrollArea", parent: scroll), area)
+        XCTAssertEqual(PageFrame.resolve(webArea: area, parentRole: nil, parent: nil), area)
+    }
+
+    func testAnEmptyWebAreaFallsBackToItsScrollAreaParent() {
+        let zero = Rect(x: 0, y: 0, width: 0, height: 0)
+        XCTAssertEqual(PageFrame.resolve(webArea: zero, parentRole: "AXScrollArea", parent: scroll), scroll)
+        XCTAssertEqual(PageFrame.resolve(webArea: nil, parentRole: "AXScrollArea", parent: scroll), scroll)
+        XCTAssertEqual(PageFrame.resolve(webArea: Rect(x: 5, y: 5, width: 0, height: 9), parentRole: "AXScrollArea",
+                                         parent: scroll), scroll)
+    }
+
+    func testTheFallbackNeedsAScrollAreaWithARealFrame() {
+        let zero = Rect(x: 0, y: 0, width: 0, height: 0)
+        XCTAssertNil(PageFrame.resolve(webArea: zero, parentRole: "AXGroup", parent: scroll))
+        XCTAssertNil(PageFrame.resolve(webArea: zero, parentRole: nil, parent: scroll))
+        XCTAssertNil(PageFrame.resolve(webArea: zero, parentRole: "AXScrollArea", parent: zero))
+        XCTAssertNil(PageFrame.resolve(webArea: zero, parentRole: "AXScrollArea", parent: nil))
+        XCTAssertNil(PageFrame.resolve(webArea: nil, parentRole: "AXScrollArea",
+                                       parent: Rect(x: 0, y: 0, width: -3, height: 10)))
+        XCTAssertNil(PageFrame.resolve(webArea: nil, parentRole: nil, parent: nil))
+    }
+}

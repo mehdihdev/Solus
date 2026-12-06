@@ -61,3 +61,15 @@ public enum SiteBoundApps {
         hosts.first { Array($0.key.utf8) == Array(bundleId.utf8) }?.value
     }
 }
+
+/// Firefox exposes its `AXWebArea` with a zero frame on some builds; the page's real rectangle
+/// is then its direct `AXScrollArea` parent's. Anything else is unreadable (fail closed).
+public enum PageFrame {
+    public static func resolve(webArea: Rect?, parentRole: String?, parent: Rect?) -> Rect? {
+        if let webArea, isUsable(webArea) { return webArea }
+        guard parentRole == "AXScrollArea", let parent, isUsable(parent) else { return nil }
+        return parent
+    }
+
+    static func isUsable(_ rect: Rect) -> Bool { rect.width > 0 && rect.height > 0 }
+}
