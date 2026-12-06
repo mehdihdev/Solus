@@ -847,8 +847,9 @@ def test_the_rpc_listener_works_end_to_end_inside_freecad(
 
     result = ok(probe)
     assert result["no_token"] == 401
+    assert result["proved"] is True and result["signed"] is True
     hello = result["envelope"]["result"]
-    assert hello["protocol_version"] == 1
+    assert hello["protocol_version"] == 2
     assert "solus.build" in hello["methods"]
 
 

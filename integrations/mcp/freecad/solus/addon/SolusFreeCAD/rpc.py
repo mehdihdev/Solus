@@ -4,7 +4,9 @@ Standard library only (no FreeCAD, no Qt), so it is unit-tested under plain Pyth
 
 - binds `127.0.0.1` and nothing else, on the first free port of 9886..9895;
 - refuses requests a web page could have sent (Origin header, non-loopback Host, non-XML type);
-- requires `Authorization: Bearer <token>` compared in constant time BEFORE reading the body;
+- authenticates both ways without the token ever crossing the socket (`ops/rpc_auth.py`): a
+  challenge proves this listener holds the token and is bound to this port, then each call is
+  signed with that challenge's one-time nonce and the reply is signed back;
 - dispatches through a fixed table of typed methods. It does not use `SimpleXMLRPCServer`, so there
   is no `system.*` introspection, no dotted-name lookup and no attribute access: a method that is
   not in the table does not exist;
@@ -15,7 +17,6 @@ Each method takes ONE string parameter (a JSON object) and returns one string (a
 
 from __future__ import annotations
 
-import hmac
 import http.server
 import ipaddress
 import json
@@ -24,6 +25,7 @@ import queue
 import re
 import stat
 import threading
+import time
 import xmlrpc.client
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -31,6 +33,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from . import protocol
+from ._ops import rpc_auth
 
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_PORTS = tuple(range(9886, 9896))
@@ -43,6 +46,9 @@ SOCKET_TIMEOUT_S = 30.0
 DEFAULT_GRACE_S = 2.0
 DEFAULT_MAX_PENDING = 16
 STATE_DIR = Path.home() / ".solus" / "freecad"
+#: A challenge's nonce must be used within this long, once; at most this many are outstanding.
+CHALLENGE_TTL_S = 30.0
+MAX_OUTSTANDING_CHALLENGES = 64
 
 _XML_TYPES = frozenset({"text/xml", "application/xml"})
 _METHOD_NAME = re.compile(r"^solus\.[a-z][a-z_]{0,40}$")
@@ -65,9 +71,33 @@ class TokenError(Exception):
     """The token file is missing, too short, a symlink, or readable by other users."""
 
 
-def token_matches(supplied: str, expected: str) -> bool:
-    """Constant-time equality of two tokens."""
-    return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+class Challenges:
+    """Outstanding one-time server nonces. Oldest is dropped past the cap; expired ones never
+    validate. Thread safe (one per server)."""
+
+    def __init__(
+        self,
+        *,
+        ttl_s: float = CHALLENGE_TTL_S,
+        cap: int = MAX_OUTSTANDING_CHALLENGES,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl_s, self._cap, self._clock = ttl_s, cap, clock
+        self._issued: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def issue(self) -> str:
+        nonce = rpc_auth.new_nonce()
+        with self._lock:
+            while len(self._issued) >= self._cap:
+                del self._issued[next(iter(self._issued))]
+            self._issued[nonce] = self._clock() + self._ttl_s
+        return nonce
+
+    def consume(self, nonce: str) -> bool:
+        with self._lock:
+            expiry = self._issued.pop(nonce, None)
+        return expiry is not None and self._clock() <= expiry
 
 
 MAX_TOKEN_FILE_BYTES = 4096
@@ -263,13 +293,6 @@ def is_loopback_name(name: str) -> bool:
         return False
 
 
-def _bearer(header: str | None) -> str | None:
-    if header is None:
-        return None
-    scheme, _, value = header.partition(" ")
-    return value.strip() if scheme.lower() == "bearer" else None
-
-
 class _Handler(http.server.BaseHTTPRequestHandler):
     server_version = "SolusFreeCAD"
     sys_version = ""
@@ -288,10 +311,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
 
-    def _gate(self) -> int | None:
-        """The HTTP status to refuse with, or None to accept. The token is checked before any body
-        is read and before the content type, so an unauthenticated caller learns nothing."""
-        if self.path != RPC_PATH:
+    def _web_gate(self) -> int | None:
+        """Refusals for anything a web page or another host could have sent."""
+        if self.path not in (RPC_PATH, rpc_auth.CHALLENGE_PATH):
             return 404
         if not ipaddress.ip_address(self.client_address[0]).is_loopback:
             return 403
@@ -299,11 +321,32 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return 403
         if not is_loopback_name(_host_name(self.headers.get("Host", ""))):
             return 403
-        supplied = _bearer(self.headers.get("Authorization"))
-        if supplied is None or not token_matches(supplied, self.owner.token):
-            return 401
+        return None
+
+    def _call_gate(self) -> tuple[int | None, str]:
+        """The status to refuse a call with (or None) and its server nonce. The nonce is checked
+        and spent before any body is read, so an unauthenticated caller learns nothing."""
+        nonce = self.headers.get(rpc_auth.HEADER_SERVER_NONCE)
+        if not rpc_auth.is_nonce(nonce) or not self.owner.challenges.consume(str(nonce)):
+            return 401, ""
         media = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-        return None if media in _XML_TYPES else 415
+        return (None if media in _XML_TYPES else 415), str(nonce)
+
+    def _challenge(self) -> None:
+        client_nonce = self.headers.get(rpc_auth.HEADER_CLIENT_NONCE)
+        if not rpc_auth.is_nonce(client_nonce):
+            return self._refuse(400)
+        server_nonce = self.owner.challenges.issue()
+        proof = rpc_auth.server_proof(
+            self.owner.token, self.owner.port, str(client_nonce), server_nonce
+        )
+        self.send_response(200)
+        self.send_header(rpc_auth.HEADER_SERVER_NONCE, server_nonce)
+        self.send_header(rpc_auth.HEADER_PROOF, proof)
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        return None
 
     def _body(self) -> bytes | int:
         raw = self.headers.get("Content-Length")
@@ -315,14 +358,26 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return self.rfile.read(length)
 
     def do_POST(self) -> None:  # noqa: N802
-        refusal = self._gate()
+        refusal = self._web_gate()
+        if refusal is not None:
+            return self._refuse(refusal)
+        if self.path == rpc_auth.CHALLENGE_PATH:
+            return self._challenge()
+        refusal, nonce = self._call_gate()
         if refusal is not None:
             return self._refuse(refusal)
         body = self._body()
         if isinstance(body, int):
             return self._refuse(body)
-        payload = self.owner.handle_xml(body)
+        owner = self.owner
+        expected = rpc_auth.request_mac(owner.token, owner.port, nonce, body)
+        if not rpc_auth.matches(self.headers.get(rpc_auth.HEADER_REQUEST_MAC), expected):
+            return self._refuse(401)
+        payload = owner.handle_xml(body)
         self.send_response(200)
+        self.send_header(
+            rpc_auth.HEADER_REPLY_MAC, rpc_auth.reply_mac(owner.token, owner.port, nonce, payload)
+        )
         self.send_header("Content-Type", "text/xml")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Connection", "close")
@@ -364,6 +419,7 @@ class RpcServer:
             if not _METHOD_NAME.match(name) or any(p in name for p in _FORBIDDEN_NAME_PARTS):
                 raise ValueError(f"method name not allowed: {name!r}")
         self.token = token
+        self.challenges = Challenges()
         self.log: Logger = log or (lambda _message: None)
         self._methods = dict(methods)
         self._dispatcher = dispatcher

@@ -69,7 +69,7 @@ Output:
   "addon": {
     "reachable": true,
     "reason": null,
-    "protocol_version": 1,
+    "protocol_version": 2,
     "addon_version": "0.1.0",
     "freecad_version": "26.3",
     "gui": true
@@ -648,13 +648,27 @@ generic attribute access, no calls into other add-ons.
 - **Transport:** XML-RPC over HTTP POST to `http://127.0.0.1:<port>/RPC2`, loopback only (it
   binds `127.0.0.1`, never `0.0.0.0`). Default port 9886; the add-on tries 9886..9895 and
   records the one it bound in `~/.solus/freecad/rpc-port`.
-- **Auth:** every request carries `Authorization: Bearer <token>`, compared in constant time.
-  A missing or wrong token gets HTTP 401 with no detail and the call never reaches a method.
-  The token is a per-install random value (at least 32 bytes, base64url) in
-  `~/.solus/freecad/rpc-token`, mode 0600, written by the companion's add-on install. The fork
-  receives it as the environment value `SOLUS_FREECAD_RPC_TOKEN` and the port as
+- **Auth (protocol 2, mutual; the token never crosses the socket):** the token is a per-install
+  random value (at least 32 bytes, base64url) in `~/.solus/freecad/rpc-token`, mode 0600, written
+  by the companion's add-on install and read by the add-on through one `O_NOFOLLOW` descriptor.
+  The fork receives it as the environment value `SOLUS_FREECAD_RPC_TOKEN` and the port as
   `SOLUS_FREECAD_RPC_PORT`, delivered by the companion (never by the cloud, never in model
-  context).
+  context). Every call is two requests (`solus/ops/rpc_auth.py`, shared by both sides; HMAC-SHA256
+  over a domain tag, a role, the port and the parts below):
+  1. `POST /RPC2/challenge` with `X-Solus-Client-Nonce` (32 hex). The add-on answers 200 with a
+     one-time `X-Solus-Server-Nonce` and `X-Solus-Proof` = MAC("proof", its bound port, client
+     nonce, server nonce). The fork checks the proof against the port it dialled before sending
+     anything else: a listener without the token (another user squatting the port) cannot prove,
+     and one relaying to the real add-on on another port proves the wrong port. Either is
+     `addon_unavailable` `unauthorized`, and the listener never sees a request body.
+  2. `POST /RPC2` with `X-Solus-Server-Nonce` and `X-Solus-Request-Mac` = MAC("request", port,
+     nonce, SHA-256 of the body). The nonce is spent before the body is read (unknown, reused or
+     older than 30 s: HTTP 401 with no detail; at most 64 outstanding, oldest dropped); a wrong
+     MAC is 401 and never reaches a method. The reply carries `X-Solus-Reply-Mac` = MAC("reply",
+     port, nonce, SHA-256 of the reply body); the fork discards an unsigned or mis-signed reply
+     as `unauthorized`.
+  The fork proves the listener on every call, so an add-on restart that lets another process
+  take the port is caught on the next call. Phase 4 security finding H-1 (SOLUSDEV-331).
 - **Web-page guards** (same as upstream's, re-implemented): requests with an `Origin` header
   are 403; `Content-Type` must be `text/xml`; `Host` must be a loopback name.
 - **Payload:** every method takes exactly one string parameter (a JSON object as text, at most
@@ -679,7 +693,7 @@ generic attribute access, no calls into other add-ons.
 
 | Method                   | Request (JSON)                                                           | `result`                                                                                                                                               |
 | ------------------------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| `solus.hello`            | `{}`                                                                     | `{protocol_version:1, addon_version, freecad_version, gui:boolean, instance_id, methods:[string]}`                                                     |
+| `solus.hello`            | `{}`                                                                     | `{protocol_version:2, addon_version, freecad_version, gui:boolean, instance_id, methods:[string]}`                                                     |
 | `solus.status`           | `{}`                                                                     | `{active_document:string                                                                                                                               | null, document_count:integer, busy:boolean}` |
 | `solus.list_documents`   | `{workspace:string}`                                                     | as `list_documents`                                                                                                                                    |
 | `solus.fingerprint`      | `{document:DocName}`                                                     | `{document, fingerprint:Fingerprint}` (or `document_not_found`)                                                                                        |

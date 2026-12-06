@@ -13,9 +13,10 @@ try:
         fingerprint,
         models,
         rows,
+        rpc_auth,
         validate,
     )
 except ImportError:
-    from ...ops import fingerprint, models, rows, validate
+    from ...ops import fingerprint, models, rows, rpc_auth, validate
 
-__all__ = ["fingerprint", "models", "rows", "validate"]
+__all__ = ["fingerprint", "models", "rows", "rpc_auth", "validate"]

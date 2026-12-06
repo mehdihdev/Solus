@@ -83,15 +83,38 @@ def _http_probe(rpc, table, step):
     server = rpc.RpcServer(table, token, rpc.InlineDispatcher(), ports=(0,))
     port = server.start()
     try:
+        auth = rpc.rpc_auth  # the staged add-on's own copy of ops/rpc_auth.py
         body = xmlrpc.client.dumps(("{}",), methodname=step["rpc"]).encode()
+        client_nonce = auth.new_nonce()
+        challenge = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        challenge.request(
+            "POST", auth.CHALLENGE_PATH, body=b"", headers={auth.HEADER_CLIENT_NONCE: client_nonce}
+        )
+        answer = challenge.getresponse()
+        answer.read()
+        nonce = answer.getheader(auth.HEADER_SERVER_NONCE)
+        proved = auth.matches(
+            answer.getheader(auth.HEADER_PROOF), auth.server_proof(token, port, client_nonce, nonce)
+        )
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
-        headers = {"Content-Type": "text/xml", "Authorization": "Bearer " + token}
+        headers = {
+            "Content-Type": "text/xml",
+            auth.HEADER_SERVER_NONCE: nonce,
+            auth.HEADER_REQUEST_MAC: auth.request_mac(token, port, nonce, body),
+        }
         conn.request("POST", "/RPC2", body=body, headers=headers)
-        (value,), _ = xmlrpc.client.loads(conn.getresponse().read())
+        reply = conn.getresponse()
+        data = reply.read()
+        signed = auth.matches(
+            reply.getheader(auth.HEADER_REPLY_MAC), auth.reply_mac(token, port, nonce, data)
+        )
+        (value,), _ = xmlrpc.client.loads(data)
         denied = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
         denied.request("POST", "/RPC2", body=body, headers={"Content-Type": "text/xml"})
         status = denied.getresponse().status
-        return {"ok": True, "result": {"envelope": json.loads(value), "no_token": status}}
+        envelope = json.loads(value)
+        result = {"envelope": envelope, "no_token": status, "proved": proved, "signed": signed}
+        return {"ok": True, "result": result}
     finally:
         server.stop()
 

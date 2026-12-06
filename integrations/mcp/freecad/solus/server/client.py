@@ -1,8 +1,11 @@
 """The loopback XML-RPC client for the Solus FreeCAD add-on (docs/api/freecad-development.md s4).
 
-One JSON string in, one JSON string out, bearer auth, bounded request and response, a deadline
-per method and a one-time `solus.hello` handshake. Every failure is a typed `FreeCADToolError`
-with a fixed explanation; the add-on's own message text and the token are never echoed or logged.
+One JSON string in, one JSON string out, bounded request and response, a deadline per method and
+a one-time `solus.hello` handshake. Auth is mutual and the token never crosses the socket
+(`ops/rpc_auth.py`): every call first asks the listener to prove it holds the token and is bound
+to the port we dialled, and only then sends the signed request; an unsigned or mis-signed reply is
+refused. Every failure is a typed `FreeCADToolError` with a fixed explanation; the add-on's own
+message text and the token are never echoed or logged.
 """
 
 from __future__ import annotations
@@ -13,17 +16,19 @@ import logging
 import re
 import threading
 import xmlrpc.client
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final, NoReturn
 
+from ..ops import rpc_auth
 from .errors import EXPLANATIONS, FreeCADToolError, invalid
 
 LOG: Final = logging.getLogger("solus.freecad.client")
 
 HOST: Final = "127.0.0.1"
 RPC_PATH: Final = "/RPC2"
-PROTOCOL_VERSION: Final = 1
+PROTOCOL_VERSION: Final = 2
 HELLO: Final = "solus.hello"
 MAX_REQUEST_BYTES: Final = 256 * 1024
 MAX_RESPONSE_BYTES: Final = 4 * 1024 * 1024
@@ -133,29 +138,69 @@ class AddonClient:
         raw = self._post(endpoint, method, body)
         return _decode(raw)
 
-    def _post(self, endpoint: AddonEndpoint, method: str, body: bytes) -> bytes:
-        connection = http.client.HTTPConnection(HOST, endpoint.port, timeout=self._deadline(method))
-        headers = {"Content-Type": "text/xml", "Authorization": f"Bearer {endpoint.token}"}
-        try:
-            connection.request("POST", RPC_PATH, body=body, headers=headers)
+    def _challenge(self, endpoint: AddonEndpoint) -> str:
+        """The listener's one-time nonce, once it has proved it holds the token on this port."""
+        client_nonce = rpc_auth.new_nonce()
+        headers = {rpc_auth.HEADER_CLIENT_NONCE: client_nonce}
+        with _connection(endpoint, DEFAULT_DEADLINE_SECONDS) as connection:
+            connection.request("POST", rpc_auth.CHALLENGE_PATH, body=b"", headers=headers)
             response = connection.getresponse()
-            if response.status == _HTTP_UNAUTHORIZED:
-                raise unavailable("unauthorized")
             if response.status != _HTTP_OK:
                 raise _protocol_mismatch()
-            data = response.read(MAX_RESPONSE_BYTES + 1)
+            server_nonce = response.getheader(rpc_auth.HEADER_SERVER_NONCE)
+            proof = response.getheader(rpc_auth.HEADER_PROOF)
+        if not rpc_auth.is_nonce(server_nonce):
+            raise _protocol_mismatch()
+        expected = rpc_auth.server_proof(
+            endpoint.token, endpoint.port, client_nonce, str(server_nonce)
+        )
+        if not rpc_auth.matches(proof, expected):
+            LOG.warning("the listener on the add-on port did not prove the token; not sending")
+            raise unavailable("unauthorized")
+        return str(server_nonce)
+
+    def _post(self, endpoint: AddonEndpoint, method: str, body: bytes) -> bytes:
+        try:
+            nonce = self._challenge(endpoint)
+            headers = {
+                "Content-Type": "text/xml",
+                rpc_auth.HEADER_SERVER_NONCE: nonce,
+                rpc_auth.HEADER_REQUEST_MAC: rpc_auth.request_mac(
+                    endpoint.token, endpoint.port, nonce, body
+                ),
+            }
+            with _connection(endpoint, self._deadline(method)) as connection:
+                connection.request("POST", RPC_PATH, body=body, headers=headers)
+                response = connection.getresponse()
+                if response.status == _HTTP_UNAUTHORIZED:
+                    raise unavailable("unauthorized")
+                if response.status != _HTTP_OK:
+                    raise _protocol_mismatch()
+                data = response.read(MAX_RESPONSE_BYTES + 1)
+                reply_mac = response.getheader(rpc_auth.HEADER_REPLY_MAC)
         except TimeoutError:
             raise unavailable("timeout") from None
         except http.client.HTTPException:
             raise _protocol_mismatch() from None
         except OSError:
             raise unavailable("not_running") from None
-        finally:
-            connection.close()
         if len(data) > MAX_RESPONSE_BYTES:
             raise FreeCADToolError("op_failed", {"reason": "response_too_large"})
+        expected = rpc_auth.reply_mac(endpoint.token, endpoint.port, nonce, data)
+        if not rpc_auth.matches(reply_mac, expected):
+            LOG.warning("add-on reply to %s was not signed with the token; discarded", method)
+            raise unavailable("unauthorized")
         LOG.debug("add-on call %s ok", method)
         return data
+
+
+@contextmanager
+def _connection(endpoint: AddonEndpoint, timeout: float) -> Iterator[http.client.HTTPConnection]:
+    connection = http.client.HTTPConnection(HOST, endpoint.port, timeout=timeout)
+    try:
+        yield connection
+    finally:
+        connection.close()
 
 
 def _decode(raw: bytes) -> dict[str, Any]:

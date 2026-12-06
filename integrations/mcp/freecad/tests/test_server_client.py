@@ -25,18 +25,67 @@ def _failure(client: Any, method: str = "solus.status") -> Any:
     return caught.value
 
 
-def test_a_call_carries_the_bearer_token_and_loopback_host() -> None:
+def test_a_call_never_carries_the_token_and_stays_on_loopback() -> None:
+    """Phase 4 security H-1: the token never crosses the socket, in any header or body."""
     with fake_addon() as addon:
         addon.handlers["solus.status"] = lambda _p: {"active_document": None}
 
         result = _client(addon).call("solus.status", {})
 
         assert result == {"active_document": None}
-        header = addon.headers[-1]
-        assert header["authorization"] == f"Bearer {TOKEN}"
-        assert header["host"].startswith("127.0.0.1:")
-        assert header["content-type"].startswith("text/xml")
-        assert "origin" not in header
+        for header, body in zip(addon.headers, addon.bodies, strict=True):
+            assert "authorization" not in header
+            assert all(TOKEN not in value for value in header.values())
+            assert TOKEN.encode() not in body
+            assert header["host"].startswith("127.0.0.1:")
+            assert "origin" not in header
+        assert addon.headers[-1]["content-type"].startswith("text/xml")
+
+
+def test_a_squatter_without_the_token_never_receives_a_request() -> None:
+    """Another user binds the add-on port first: the client stops after the challenge."""
+    with fake_addon() as addon:
+        addon.token = "squatter" * 6
+
+        error = _failure(_client(addon))
+
+        assert error.details == {"reason": "unauthorized"}
+        assert addon.paths == ["/RPC2/challenge"]
+        assert addon.calls == []
+
+
+def test_a_relay_to_the_real_add_on_on_another_port_is_refused() -> None:
+    """The proof binds the port the add-on is bound to, so relaying it from elsewhere fails."""
+    with fake_addon() as addon:
+        addon.proof_port = addon.port + 1
+
+        error = _failure(_client(addon))
+
+        assert error.details == {"reason": "unauthorized"}
+        assert addon.paths == ["/RPC2/challenge"]
+
+
+def test_an_unsigned_reply_is_discarded() -> None:
+    with fake_addon() as addon:
+        addon.sign_replies = False
+
+        error = _failure(_client(addon))
+
+        assert error.details == {"reason": "unauthorized"}
+
+
+def test_every_call_proves_the_listener_again() -> None:
+    """A restart between calls (FreeCAD quit, a squatter took the port) is caught per call."""
+    with fake_addon() as addon:
+        addon.handlers["solus.status"] = lambda _p: {}
+        client = _client(addon)
+        client.call("solus.status", {})
+        addon.token = "squatter" * 6
+
+        error = _failure(client)
+
+        assert error.details == {"reason": "unauthorized"}
+        assert addon.paths[-1] == "/RPC2/challenge"
 
 
 def test_the_handshake_runs_once_before_the_first_call() -> None:
@@ -90,7 +139,7 @@ def test_a_slow_add_on_times_out_without_replaying() -> None:
 
 def test_a_protocol_version_mismatch_is_refused() -> None:
     with fake_addon() as addon:
-        addon.handlers["solus.hello"] = lambda _p: hello_result(protocol_version=2)
+        addon.handlers["solus.hello"] = lambda _p: hello_result(protocol_version=1)
 
         error = _failure(_client(addon))
 

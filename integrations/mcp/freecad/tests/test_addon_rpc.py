@@ -4,7 +4,6 @@ Runs under plain Python (no FreeCAD): the RPC layer is stdlib only and the metho
 against a fake FreeCAD shim. A real server is started on an ephemeral loopback port.
 """
 
-import hmac
 import http.client
 import json
 import os
@@ -21,6 +20,7 @@ from typing import Any
 import pytest
 
 from ..solus.addon.SolusFreeCAD import protocol, rpc
+from ..solus.ops import rpc_auth
 
 TOKEN = "t" * 43
 PACKAGE = "integrations.mcp.freecad.solus.addon.SolusFreeCAD"
@@ -53,25 +53,58 @@ def server() -> Iterator[rpc.RpcServer]:
     instance.stop()
 
 
-def _addon_post(
+def _challenge(server: rpc.RpcServer, client_nonce: str | None = None) -> tuple[int, Any]:
+    """(status, response) of a challenge; the response's headers carry the nonce and proof."""
+    headers = (
+        {}
+        if client_nonce == ""
+        else {rpc_auth.HEADER_CLIENT_NONCE: client_nonce or rpc_auth.new_nonce()}
+    )
+    connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+    try:
+        connection.request("POST", rpc_auth.CHALLENGE_PATH, body=b"", headers=headers)
+        response = connection.getresponse()
+        response.read()
+        return response.status, response
+    finally:
+        connection.close()
+
+
+def _nonce(server: rpc.RpcServer) -> str:
+    status, response = _challenge(server)
+    assert status == 200
+    return str(response.getheader(rpc_auth.HEADER_SERVER_NONCE))
+
+
+def _addon_exchange(
     server: rpc.RpcServer,
     body: bytes,
     *,
     token: str | None = TOKEN,
+    nonce: str | None = None,
     headers: dict[str, str] | None = None,
     path: str = "/RPC2",
-) -> tuple[int, bytes]:
+) -> tuple[int, bytes, str, str | None]:
+    """(status, body, server nonce, reply MAC). `token=None` sends no auth headers at all."""
     merged = {"Content-Type": "text/xml"}
+    nonce = nonce or _nonce(server)
     if token is not None:
-        merged["Authorization"] = f"Bearer {token}"
+        merged[rpc_auth.HEADER_SERVER_NONCE] = nonce
+        merged[rpc_auth.HEADER_REQUEST_MAC] = rpc_auth.request_mac(token, server.port, nonce, body)
     merged.update(headers or {})
     connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
     try:
         connection.request("POST", path, body=body, headers=merged)
         response = connection.getresponse()
-        return response.status, response.read()
+        data = response.read()
+        return response.status, data, nonce, response.getheader(rpc_auth.HEADER_REPLY_MAC)
     finally:
         connection.close()
+
+
+def _addon_post(server: rpc.RpcServer, body: bytes, **options: Any) -> tuple[int, bytes]:
+    status, data, _nonce_used, _mac = _addon_exchange(server, body, **options)
+    return status, data
 
 
 def _xml(method: str, *params: Any) -> bytes:
@@ -100,7 +133,9 @@ def _fault_code(data: bytes) -> int:
 # --- token ---------------------------------------------------------------------------------
 
 
-def test_a_missing_token_is_401_and_never_reaches_a_method(server: rpc.RpcServer) -> None:
+def test_a_call_without_a_challenge_nonce_is_401_and_never_reaches_a_method(
+    server: rpc.RpcServer,
+) -> None:
     status, data = _addon_post(server, _xml("solus.echo", "{}"), token=None)
 
     assert status == 401
@@ -108,43 +143,89 @@ def test_a_missing_token_is_401_and_never_reaches_a_method(server: rpc.RpcServer
 
 
 @pytest.mark.parametrize("token", ["wrong", "", "t" * 42, "t" * 44, "é" * 43])
-def test_a_wrong_token_is_401(server: rpc.RpcServer, token: str) -> None:
+def test_a_call_signed_with_the_wrong_token_is_401(server: rpc.RpcServer, token: str) -> None:
     status, _ = _addon_post(server, _xml("solus.echo", "{}"), token=token)
 
     assert status == 401
 
 
-def test_a_non_bearer_scheme_is_401(server: rpc.RpcServer) -> None:
+def test_a_bearer_token_alone_is_401(server: rpc.RpcServer) -> None:
+    """Protocol 1's bearer header is no longer accepted: the token must never be sent."""
     status, _ = _addon_post(
-        server,
-        _xml("solus.echo", "{}"),
-        token=None,
-        headers={"Authorization": f"Basic {TOKEN}"},
+        server, _xml("solus.echo", "{}"), token=None, headers={"Authorization": f"Bearer {TOKEN}"}
     )
 
     assert status == 401
 
 
-def test_the_right_token_reaches_the_method(server: rpc.RpcServer) -> None:
-    result = _addon_envelope(server, "solus.echo", {"a": 1})
+def test_a_signed_call_reaches_the_method_and_the_reply_is_signed(server: rpc.RpcServer) -> None:
+    status, data, nonce, mac = _addon_exchange(server, _xml("solus.echo", json.dumps({"a": 1})))
 
-    assert result == {"ok": True, "result": {"echo": {"a": 1}}}
+    assert status == 200
+    assert rpc_auth.matches(mac, rpc_auth.reply_mac(TOKEN, server.port, nonce, data))
+    (value,), _ = xmlrpc.client.loads(data)
+    assert json.loads(value) == {"ok": True, "result": {"echo": {"a": 1}}}
 
 
-def test_token_comparison_is_exact_and_constant_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[tuple[bytes, bytes]] = []
-    real = hmac.compare_digest
+def test_a_nonce_works_once(server: rpc.RpcServer) -> None:
+    nonce = _nonce(server)
+    body = _xml("solus.echo", "{}")
 
-    def spy(a: bytes, b: bytes) -> bool:
-        seen.append((a, b))
-        return bool(real(a, b))
+    assert _addon_post(server, body, nonce=nonce)[0] == 200
+    assert _addon_post(server, body, nonce=nonce)[0] == 401
 
-    monkeypatch.setattr(hmac, "compare_digest", spy)
 
-    assert rpc.token_matches("abc", "abc")
-    assert not rpc.token_matches("abd", "abc")
-    assert not rpc.token_matches("", "abc")
-    assert len(seen) == 3
+def test_a_nonce_the_server_never_issued_is_401(server: rpc.RpcServer) -> None:
+    assert _addon_post(server, _xml("solus.echo", "{}"), nonce=rpc_auth.new_nonce())[0] == 401
+
+
+def test_a_signed_body_cannot_be_swapped(server: rpc.RpcServer) -> None:
+    nonce = _nonce(server)
+    mac = rpc_auth.request_mac(TOKEN, server.port, nonce, _xml("solus.echo", "{}"))
+    headers = {rpc_auth.HEADER_SERVER_NONCE: nonce, rpc_auth.HEADER_REQUEST_MAC: mac}
+
+    status, _ = _addon_post(server, _xml("solus.boom", "{}"), token=None, headers=headers)
+
+    assert status == 401
+
+
+def test_the_challenge_proves_the_token_and_the_bound_port(server: rpc.RpcServer) -> None:
+    client_nonce = rpc_auth.new_nonce()
+
+    status, response = _challenge(server, client_nonce)
+
+    server_nonce = response.getheader(rpc_auth.HEADER_SERVER_NONCE)
+    proof = response.getheader(rpc_auth.HEADER_PROOF)
+    assert status == 200 and rpc_auth.is_nonce(server_nonce)
+    assert rpc_auth.matches(
+        proof, rpc_auth.server_proof(TOKEN, server.port, client_nonce, server_nonce)
+    )
+    assert not rpc_auth.matches(
+        proof, rpc_auth.server_proof(TOKEN, server.port + 1, client_nonce, server_nonce)
+    )
+    assert TOKEN not in str(response.getheaders())
+
+
+@pytest.mark.parametrize("client_nonce", ["", "short", "Z" * 32])
+def test_a_challenge_without_a_well_formed_client_nonce_is_400(
+    server: rpc.RpcServer, client_nonce: str
+) -> None:
+    status, response = _challenge(server, client_nonce)
+
+    assert status == 400
+    assert response.getheader(rpc_auth.HEADER_PROOF) is None
+
+
+def test_challenges_expire_and_are_capped() -> None:
+    now = [0.0]
+    challenges = rpc.Challenges(ttl_s=10, cap=2, clock=lambda: now[0])
+    oldest, _middle, newest = challenges.issue(), challenges.issue(), challenges.issue()
+
+    assert not challenges.consume(oldest)  # dropped past the cap
+    assert challenges.consume(newest)
+    stale = challenges.issue()
+    now[0] = 10.5
+    assert not challenges.consume(stale)  # past its time to live
 
 
 # --- loopback only -------------------------------------------------------------------------
@@ -194,7 +275,7 @@ def test_a_non_xml_content_type_is_415(server: rpc.RpcServer) -> None:
 def test_other_paths_and_verbs_are_refused(server: rpc.RpcServer) -> None:
     assert _addon_post(server, _xml("solus.echo", "{}"), path="/other")[0] == 404
     connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
-    connection.request("GET", "/RPC2", headers={"Authorization": f"Bearer {TOKEN}"})
+    connection.request("GET", "/RPC2")
     assert connection.getresponse().status in (404, 405, 501)
     connection.close()
 
@@ -291,7 +372,7 @@ def test_hello_reports_protocol_and_methods(addon_modules: types.ModuleType) -> 
 
     result = table["solus.hello"].handler({}, protocol.Deadline.after(5))
 
-    assert result["protocol_version"] == 1
+    assert result["protocol_version"] == 2
     assert result["gui"] is False
     assert result["freecad_version"] == "26.3"
     assert sorted(result["methods"]) == sorted(table)
@@ -342,7 +423,7 @@ def test_a_request_body_over_the_cap_is_413(server: rpc.RpcServer) -> None:
     sock = socket.create_connection(("127.0.0.1", server.port), timeout=5)
     sock.sendall(
         b"POST /RPC2 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/xml\r\n"
-        + f"Authorization: Bearer {TOKEN}\r\n".encode()
+        + f"{rpc_auth.HEADER_SERVER_NONCE}: {_nonce(server)}\r\n".encode()
         + f"Content-Length: {protocol.MAX_REQUEST_BODY_BYTES + 1}\r\n\r\n".encode()
     )
     reply = sock.recv(64)
@@ -355,7 +436,8 @@ def test_a_missing_content_length_is_411(server: rpc.RpcServer) -> None:
     sock = socket.create_connection(("127.0.0.1", server.port), timeout=5)
     sock.sendall(
         b"POST /RPC2 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/xml\r\n"
-        + f"Authorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n".encode()
+        + f"{rpc_auth.HEADER_SERVER_NONCE}: {_nonce(server)}\r\n".encode()
+        + b"Connection: close\r\n\r\n"
     )
     reply = sock.recv(64)
     sock.close()

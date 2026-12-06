@@ -1,8 +1,10 @@
 """Shared fixtures for the test_server_* modules: a fake add-on on loopback and server builders.
 
-The fake speaks the add-on's real wire format (XML-RPC over HTTP POST to /RPC2, bearer token,
-one JSON string in, one JSON string out; docs/api/freecad-development.md section 4), so the
-tests exercise the real client end to end. It never imports FreeCAD.
+The fake speaks the add-on's real wire format (a challenge, then XML-RPC over HTTP POST to /RPC2
+signed with the challenge's nonce, one JSON string in, one JSON string out;
+docs/api/freecad-development.md section 4), so the tests exercise the real client end to end. It
+never imports FreeCAD. Switches make it a squatter (wrong token), a relay (proves another port) or
+an add-on whose replies are not signed.
 """
 
 from __future__ import annotations
@@ -57,7 +59,7 @@ METRICS: dict[str, Any] = {
 
 def hello_result(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "protocol_version": 1,
+        "protocol_version": 2,
         "addon_version": "0.1.0",
         "freecad_version": "26.3",
         "gui": True,
@@ -78,13 +80,40 @@ class FakeAddon:
         self.raw_reply: bytes | None = None
         self.status_override: int | None = None
         self.fault: tuple[int, str] | None = None
+        self.paths: list[str] = []
+        self.bodies: list[bytes] = []
+        self.token = TOKEN  # a squatter does not know the real one
+        self.proof_port: int | None = None  # a relay proves the port it really listens on
+        self.sign_replies = True
+        self._nonces: set[str] = set()
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _request_handler(self))
         self.port: int = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
 
-    def reply(self, auth: str | None, body: bytes) -> tuple[int, bytes]:
-        """(HTTP status, body) for one request."""
-        if auth != f"Bearer {TOKEN}":
+    def challenge(self, client_nonce: str | None) -> dict[str, str]:
+        auth = rpc_auth()
+        nonce = auth.new_nonce()
+        self._nonces.add(nonce)
+        port = self.port if self.proof_port is None else self.proof_port
+        proof = auth.server_proof(self.token, port, str(client_nonce), nonce)
+        return {auth.HEADER_SERVER_NONCE: nonce, auth.HEADER_PROOF: proof}
+
+    def authorised(self, nonce: str | None, mac: str | None, body: bytes) -> bool:
+        if nonce is None or nonce not in self._nonces:
+            return False
+        self._nonces.discard(nonce)
+        auth = rpc_auth()
+        return auth.matches(mac, auth.request_mac(self.token, self.port, nonce, body))
+
+    def reply_headers(self, nonce: str, data: bytes) -> dict[str, str]:
+        if not self.sign_replies:
+            return {}
+        auth = rpc_auth()
+        return {auth.HEADER_REPLY_MAC: auth.reply_mac(self.token, self.port, nonce, data)}
+
+    def reply(self, authorised: bool, body: bytes) -> tuple[int, bytes]:
+        """(HTTP status, body) for one call."""
+        if not authorised:
             return 401, b""
         if self.status_override is not None:
             return self.status_override, b""
@@ -129,9 +158,26 @@ def _request_handler(owner: FakeAddon) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            owner.paths.append(self.path)
+            owner.bodies.append(body)
             owner.headers.append({k.lower(): v for k, v in self.headers.items()})
-            status, data = owner.reply(self.headers.get("Authorization"), body)
+            auth = rpc_auth()
+            if self.path == auth.CHALLENGE_PATH:
+                self.send_response(200)
+                for name, value in owner.challenge(
+                    self.headers.get(auth.HEADER_CLIENT_NONCE)
+                ).items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            nonce = self.headers.get(auth.HEADER_SERVER_NONCE)
+            authorised = owner.authorised(nonce, self.headers.get(auth.HEADER_REQUEST_MAC), body)
+            status, data = owner.reply(authorised, body)
             self.send_response(status)
+            if status == 200:
+                for name, value in owner.reply_headers(str(nonce), data).items():
+                    self.send_header(name, value)
             self.send_header("Content-Type", "text/xml")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -175,6 +221,10 @@ def env_for(addon: FakeAddon | None, workspace: Path | None) -> dict[str, str]:
     if workspace is not None:
         env["SOLUS_MCP_WORKSPACE"] = str(workspace)
     return env
+
+
+def rpc_auth() -> Any:
+    return overlay_module("ops.rpc_auth")
 
 
 def server_module() -> Any:

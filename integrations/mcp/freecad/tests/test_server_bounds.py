@@ -304,7 +304,7 @@ def test_get_status_reports_a_reachable_add_on(tmp_path: Path) -> None:
         result = _invoke(addon, tmp_path, "get_status", {})
 
         assert result.structuredContent == {
-            "addon": {"reachable": True, "reason": None, "protocol_version": 1,
+            "addon": {"reachable": True, "reason": None, "protocol_version": 2,
                       "addon_version": "0.1.0", "freecad_version": "26.3", "gui": True},
             "workspace_configured": True,
             "active_document": "Mount",

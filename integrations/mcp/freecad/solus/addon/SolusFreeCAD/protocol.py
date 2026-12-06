@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2  # 2: challenge-response auth, no bearer token
 ADDON_VERSION = "0.1.0"
 
 MAX_PARAM_BYTES = 256 * 1024
