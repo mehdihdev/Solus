@@ -155,24 +155,24 @@ fields (`document_id`, `workspace_id`, `element_id`, `assembly_id`) pass through
 
 ## 3. The plan in Onshape
 
-The plan is `solus_contracts.design` (ADR-047.7; moved verbatim from the FreeCAD fork, which keeps
-a checked copy). Each CAD tool declares the ops it supports; an unsupported op is `invalid_plan`
+The plan is `solus_contracts.design` (ADR-047.7; moved verbatim from the FreeCAD fork, which now
+imports it: the fork launcher adds the contract to its path and the add-on build copies it in). Each CAD tool declares the ops it supports; an unsupported op is `invalid_plan`
 with issue `unsupported_op` at `ops[i].op`, before anything else runs.
 
-| Op            | FreeCAD | Onshape | Onshape compilation (section 5)                                                                                                 |
-| ------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `body`        | yes     | yes     | new: no feature (the first pad creates the part, then it is renamed); `existing:true` names exactly one part in the Part Studio |
-| `import_step` | yes     | no      | —                                                                                                                               |
-| `sketch`      | yes     | yes     | `BTMSketch-151` on a default plane (offset: a construction plane feature) or a face query                                       |
-| `pad`         | yes     | yes     | `extrude` NEW (first solid of a new body) or ADD scoped to the body's part                                                      |
-| `pocket`      | yes     | yes     | `extrude` REMOVE scoped to the body's part, BLIND or THROUGH_ALL                                                                |
-| `hole`        | yes     | yes     | a point sketch on the face, then `hole` (simple or counterbore, blind or through)                                               |
-| `fillet`      | yes     | yes     | `fillet` over edge queries                                                                                                      |
-| `chamfer`     | yes     | yes     | `chamfer` (equal distance) over edge queries                                                                                    |
-| `place`       | yes     | no      | — (sketch on a face places geometry; assemblies use `mate`)                                                                     |
-| `save`        | yes     | no      | — (Onshape saves every change)                                                                                                  |
-| `insert`      | no      | yes     | assembly instance of a plan body's part (or an existing part)                                                                   |
-| `mate`        | no      | yes     | move the moving instance, then a mate between two implicit mate connectors                                                      |
+| Op            | FreeCAD | Onshape | Onshape compilation (section 5)                                                                                                       |
+| ------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `body`        | yes     | yes     | new: no feature (the first pad creates the part, then it is renamed); `existing:true` names exactly one part in the Part Studio       |
+| `import_step` | yes     | no      | —                                                                                                                                     |
+| `sketch`      | yes     | yes     | `BTMSketch-151` on a default plane (offset: a construction plane feature) or a face query                                             |
+| `pad`         | yes     | yes     | `extrude` NEW (first solid of a new body) or ADD scoped to the body's part                                                            |
+| `pocket`      | yes     | yes     | `extrude` REMOVE scoped to the body's part, BLIND or THROUGH_ALL                                                                      |
+| `hole`        | yes     | yes     | a circle sketch on the hole's frame plane, then extrude REMOVE (blind or through all); a counterbore adds a concentric extrude REMOVE |
+| `fillet`      | yes     | yes     | `fillet` over edge queries                                                                                                            |
+| `chamfer`     | yes     | yes     | `chamfer` (equal distance) over edge queries                                                                                          |
+| `place`       | yes     | no      | — (sketch on a face places geometry; assemblies use `mate`)                                                                           |
+| `save`        | yes     | no      | — (Onshape saves every change)                                                                                                        |
+| `insert`      | no      | yes     | assembly instance of a plan body's part (or an existing part)                                                                         |
+| `mate`        | no      | yes     | move the moving instance, then a mate between two implicit mate connectors                                                            |
 
 ### 3.1 New assembly ops (ADR-047.8)
 
@@ -187,15 +187,15 @@ with issue `unsupported_op` at `ops[i].op`, before anything else runs.
 
 `mate`:
 
-| Field       | Type     | Rule                                                                                             |
-| ----------- | -------- | ------------------------------------------------------------------------------------------------ |
-| `id`        | Id       | unique                                                                                           |
-| `op`        | const    | `"mate"`                                                                                         |
-| `kind`      | enum     | `fastened`, `revolute`, `slider`, `cylindrical`, `planar`                                        |
-| `moving`    | MateSide | `{instance: Ref to an earlier insert, face: FaceSelector}`; this instance is moved               |
-| `fixed`     | MateSide     | `{instance: Ref to an earlier insert}` or `{part: name of an existing assembly part}` (exactly one), plus `face` |
-| `offset_mm` | number   | optional, −2000..2000, default 0: gap along the fixed face's normal                              |
-| `label`     | string   | optional                                                                                         |
+| Field       | Type     | Rule                                                                                                             |
+| ----------- | -------- | ---------------------------------------------------------------------------------------------------------------- |
+| `id`        | Id       | unique                                                                                                           |
+| `op`        | const    | `"mate"`                                                                                                         |
+| `kind`      | enum     | `fastened`, `revolute`, `slider`, `cylindrical`, `planar`                                                        |
+| `moving`    | MateSide | `{instance: Ref to an earlier insert, face: FaceSelector}`; this instance is moved                               |
+| `fixed`     | MateSide | `{instance: Ref to an earlier insert}` or `{part: name of an existing assembly part}` (exactly one), plus `face` |
+| `offset_mm` | number   | optional, −2000..2000, default 0: gap along the fixed face's normal                                              |
+| `label`     | string   | optional                                                                                                         |
 
 A side naming both or neither of `instance` and `part` is `conflicting_fields` / `missing_field`;
 a mate of an instance to itself is `bad_value`. Mate selectors take no `of` (`unknown_field`).
@@ -281,11 +281,12 @@ encoders as `onshape_sketch.py`, `onshape_cut.py` and `onshape_add_feature.py`).
 ## 6. Call accounting (ADR-047.9)
 
 `calls = 1 (microversion) + construction planes + features + renames + 2 (feature states, parts)
-+ mate moves`.
+
+- mate moves`.
 The dry run states it; the real run admits it on the `CallMeter` before the first post
 (`agent_write`), and returns `calls_used` (actual, including any rollback deletes). Rollback
-deletes are admitted without the degrade check, so a rollback is never refused halfway.
-A dry run costs exactly 1 call when the export is current.
+  deletes are admitted without the degrade check, so a rollback is never refused halfway.
+  A dry run costs exactly 1 call when the export is current.
 
 ## 7. Fingerprints
 
