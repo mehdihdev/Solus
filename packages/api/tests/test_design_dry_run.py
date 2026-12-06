@@ -284,3 +284,32 @@ async def test_a_cad_that_is_not_live_is_refused() -> None:
 
     assert raised.value.code is ToolErrorCode.INVALID_ARGS
     assert build.calls == []
+
+
+# --- ADR-041 amendment (2026-12-06): a checked plan may be driven in Onshape's UI -------------
+
+
+async def test_a_dry_run_reports_the_plan_it_checked_with_its_warnings() -> None:
+    from onshape_design_twin import mount_plan
+
+    plan, _ = mount_plan()
+    checked: list[tuple[Any, list[str]]] = []
+    tool = build_design_dry_run_tool(FakeBuild(DRY), on_checked=lambda p, w: checked.append((p, w)))
+
+    await tool.invoke({"plan": plan.to_dict()})
+
+    assert checked == [(plan, ["interference"])]
+
+
+async def test_a_failed_dry_run_reports_nothing() -> None:
+    from onshape_design_twin import mount_plan
+
+    plan, _ = mount_plan()
+    checked: list[Any] = []
+    refused = ToolException("bad plan", code=ToolErrorCode.INVALID_ARGS)
+    tool = build_design_dry_run_tool(FakeBuild(refused), on_checked=lambda p, w: checked.append(p))
+
+    with pytest.raises(ToolException):
+        await tool.invoke({"plan": plan.to_dict()})
+
+    assert checked == []

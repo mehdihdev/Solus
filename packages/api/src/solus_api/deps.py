@@ -493,6 +493,9 @@ def _drive_budget(settings: Settings) -> "Budget":
         max_actions=settings.drive_max_actions,
         max_seconds=settings.drive_max_seconds,
         max_input_tokens=settings.drive_max_input_tokens,
+        plan_max_actions=settings.drive_plan_max_actions,
+        plan_max_seconds=settings.drive_plan_max_seconds,
+        plan_max_input_tokens=settings.drive_plan_max_input_tokens,
     )
 
 

@@ -13,8 +13,11 @@ Live finding (SOLUSDEV-331): a parked card showed 1,154 mm^3 of interference tha
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, Final, Protocol
+
+from solus_contracts.design.models import DesignPlan, PlanValidationError
+from solus_contracts.design.validate import parse_plan
 
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import InProcessTool, Tool, ToolException
@@ -90,7 +93,23 @@ def _pick(builds: dict[str, BuildTool], cad: object) -> BuildTool:
     return builds[cad]
 
 
-def build_design_dry_run_tool(*live: BuildTool) -> Tool:
+#: Told of each plan a dry run checked, with its warnings (ADR-041 amendment 2026-12-06: SOL
+#: drives Onshape's UI only for a checked plan).
+OnChecked = Callable[[DesignPlan, list[str]], None]
+
+
+def _report(on_checked: OnChecked | None, plan: object, warnings: object) -> None:
+    if on_checked is None:
+        return
+    try:
+        parsed = parse_plan(plan)
+    except PlanValidationError:
+        return  # the build accepted it, so this only guards a tool that answered loosely
+    found = [w for w in warnings if isinstance(w, str)] if isinstance(warnings, list) else []
+    on_checked(parsed, found)
+
+
+def build_design_dry_run_tool(*live: BuildTool, on_checked: OnChecked | None = None) -> Tool:
     """The read tool over the live build tools, bound by Solus code. `cad` picks one; the call
     carries only that tool's own fields, with `dry_run` forced true."""
     builds = {_cad_of(build): build for build in live}
@@ -114,6 +133,7 @@ def build_design_dry_run_tool(*live: BuildTool) -> Tool:
                 "The design tool did not answer with a dry run. Nothing is shown.",
                 code=ToolErrorCode.TOOL_ERROR,
             )
+        _report(on_checked, args.get("plan"), reply.get("warnings"))
         return {
             **{key: reply.get(key) for key in _KEPT},
             "next": f"If the checks pass, call {build.descriptor.name} once with the same "
@@ -123,8 +143,10 @@ def build_design_dry_run_tool(*live: BuildTool) -> Tool:
     return InProcessTool(descriptor, handler)
 
 
-def design_dry_run_for(tools: Iterable[BuildTool]) -> Tool | None:
+def design_dry_run_for(
+    tools: Iterable[BuildTool], on_checked: OnChecked | None = None
+) -> Tool | None:
     """The dry-run tool over every live design build tool, or None when none is live."""
     by_name = {tool.descriptor.name: tool for tool in tools}
     live = [by_name[name] for name in DESIGN_BUILD_TOOLS.values() if name in by_name]
-    return build_design_dry_run_tool(*live) if live else None
+    return build_design_dry_run_tool(*live, on_checked=on_checked) if live else None

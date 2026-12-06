@@ -18,6 +18,7 @@ from solus_api.agent.drive.port import BridgeDrivePort
 from solus_api.agent.drive.tool import DriveStepTool
 from solus_api.agent.tools.shapes import ToolErrorCode
 from solus_api.agent.tools.tool import ToolException
+from solus_api.design.checked_plans import CHECKED
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -109,10 +110,16 @@ def build_drive_step(
             )
 
     async def run_step(
-        intent: str, target: Target, on_progress: "Callable[[Progress], None]"
+        intent: str,
+        target: Target,
+        on_progress: "Callable[[Progress], None]",
+        *,
+        steps: "Sequence[str]" = (),
+        budget: Budget = budget,
     ) -> StepOutcome:
+        """`steps` and `budget` come with an approved Onshape plan (sized by the tool)."""
         executor = DriveExecutor(port, model, budget=budget, on_progress=on_progress)
-        return await executor.run(intent, target)
+        return await executor.run(intent, target, steps=steps)
 
     async def record(event_type: str, payload: dict[str, Any]) -> None:
         from solus_api.models import User
@@ -138,6 +145,8 @@ def build_drive_step(
         budget=budget,
         lease=lambda: drive_lease(user_id),
         front=front_app,
+        # Only this user's own dry runs (ADR-041 amendment 2026-12-06).
+        checked=lambda plan: CHECKED.lookup(user_id, plan),
     )
 
 

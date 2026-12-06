@@ -18,6 +18,7 @@ from solus_api.agent.drive.wiring import DRIVE_TOOLS, bridge_drive_port, build_d
 from solus_api.agent.runtime import build_sol_registry
 from solus_api.agent.tools.registry import ToolRegistry
 from solus_api.agent.tools.shapes import ToolCall, ToolErrorCode
+from solus_api.agent.tools.tool import ToolException
 from solus_api.bridge.allowlist import load_allowlist, validate_inventory
 from solus_api.bridge.frames import HelloData
 from solus_api.bridge.registry import BridgeSession, InMemoryBridgeSessionRegistry
@@ -289,3 +290,56 @@ async def test_the_stored_window_runs_even_when_another_binding_decides() -> Non
     await deciding.invoke(stored)
     assert seen == [WindowBinding(**stored["window"])]
     assert seen[0].pid == 4321 and seen[0].window_id == 88
+
+
+# --- ADR-041 amendment 2026-12-06: Onshape in Firefox, a checked plan only ----------------
+
+ONSHAPE_FRONT = FrontAppBinding(
+    bundle_id="org.mozilla.firefox",
+    name="Firefox",
+    title="SO-101 | Onshape",
+    pid=555,
+    window_id=31,
+    drivable=True,
+    binding="site",
+    site="cad.onshape.com",
+)
+
+
+async def test_only_my_own_dry_run_lets_me_drive_a_plan_and_the_run_gets_its_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from onshape_design_twin import mount_plan
+    from solus_api.agent.drive import wiring
+    from solus_api.design.checked_plans import CHECKED
+
+    me: Scope = (uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
+    teammate: Scope = (uuid.uuid4(), me[1], me[2])
+    sessions = InMemoryBridgeSessionRegistry()
+    sessions.bind(_drive_session(me, []))
+    sessions.bind(_drive_session(teammate, []))
+    plan, _ = mount_plan()
+    args = {"app": "onshape", "intent": "Build the wrist mount", "plan": plan.to_dict()}
+    CHECKED.record(teammate[0], plan, [])
+
+    with pytest.raises(ToolException):
+        _build(sessions, me, ONSHAPE_FRONT).stored_args(args)
+
+    CHECKED.record(me[0], plan, [])
+    tool = _build(sessions, me, ONSHAPE_FRONT)
+    stored = tool.stored_args(args)
+    seen: dict[str, Any] = {}
+
+    class Fake:
+        def __init__(self, _port: Any, _model: Any, *, budget: Budget, **_kw: Any) -> None:
+            seen["budget"] = budget
+
+        async def run(self, intent: str, target: Any, *, steps: Any = ()) -> StepOutcome:
+            seen["steps"], seen["target"] = list(steps), target
+            return StepOutcome(outcome="done", code=None, actions=0, seconds=0.0, summary="")
+
+    monkeypatch.setattr(wiring, "DriveExecutor", Fake)
+    await tool.invoke(stored)
+    assert len(seen["steps"]) == len(plan.ops)
+    assert seen["budget"].max_actions > Budget().max_actions
+    assert seen["target"].site == "cad.onshape.com"

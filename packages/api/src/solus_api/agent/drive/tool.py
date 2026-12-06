@@ -19,16 +19,22 @@ An unfinished step (the user took over, budget used, a refusal) raises a
 """
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import replace
 from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from solus_contracts.design.capabilities import check_supported
+from solus_contracts.design.models import DesignPlan, PlanValidationError
+from solus_contracts.design.rows import render_plan_rows
+from solus_contracts.design.validate import parse_plan
 
 from solus_api.agent.command_output import current_output
-from solus_api.agent.drive.binding import FrontAppBinding, WindowBinding
+from solus_api.agent.drive.binding import SITE_HOST, FrontAppBinding, WindowBinding
 from solus_api.agent.drive.executor import (
     Budget,
     Progress,
@@ -40,6 +46,7 @@ from solus_api.agent.drive.executor import (
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import ToolException
 from solus_api.agent.tools.untrusted import redact_text
+from solus_api.design.checked_plans import CheckedPlan
 
 logger = logging.getLogger("solus.drive")
 
@@ -54,9 +61,20 @@ INTENT_MAX: Final = 300
 #: the loop's prompt (executor._intro), so it must not be able to close the fence.
 _ONE_LINE: Final = re.compile("^[^\\x00-\\x1f\\x7f\\u2028\\u2029<>]+$")
 
-RunStep = Callable[[str, Target, Callable[[Progress], None]], Awaitable[StepOutcome]]
+RunStep = Callable[..., Awaitable[StepOutcome]]
 Record = Callable[[str, dict[str, Any]], Awaitable[None]]
+Checked = Callable[[DesignPlan], CheckedPlan | None]
 FRONT: Final = "front"
+#: ADR-041 amendment 2026-12-06: Onshape's UI in Firefox, bound to cad.onshape.com.
+ONSHAPE: Final = "onshape"
+_WINDOWED: Final = (FRONT, ONSHAPE)
+_ONSHAPE_LABEL: Final = f"Onshape ({SITE_HOST}) in Firefox"
+#: One plan step's text for the loop: the op's card text and its exact values.
+_STEP_MAX: Final = 900
+PLAN_NOT_CHECKED: Final = (
+    "drive.step builds a plan in Onshape only after design.dry_run checked it (cad freecad, "
+    "against the local STEP files); dry-run this exact plan first"
+)
 INTENT_REFUSED: Final = (
     "drive.step can't upload, flash or deploy; use the integration's own tools for that"
 )
@@ -67,23 +85,50 @@ class DriveStepArgs(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    app: Literal["kicad", "front"]
+    app: Literal["kicad", "front", "onshape"]
     intent: str = Field(min_length=1, max_length=INTENT_MAX, pattern=_ONE_LINE.pattern)
+    #: A DesignPlan for Onshape to build, checked by `design.dry_run` first.
+    plan: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _plan_for_onshape(self) -> "DriveStepArgs":
+        if self.plan is not None and self.app != ONSHAPE:
+            raise ValueError("a plan belongs to an onshape step only")
+        return self
 
 
 class DriveStepStoredArgs(DriveStepArgs):
-    """A parked call's stored arguments: `window` is Solus-stamped, `front` only."""
+    """A parked call's stored arguments: `window` (front and onshape) and `checks` (a plan's
+    dry-run warnings) are Solus-stamped."""
 
     window: WindowBinding | None = None
+    checks: list[str] | None = None
 
     @model_validator(mode="after")
-    def _window_iff_front(self) -> "DriveStepStoredArgs":
-        if (self.app == FRONT) != (self.window is not None):
-            raise ValueError("a stored window belongs to a front step, and only there")
+    def _window_iff_windowed(self) -> "DriveStepStoredArgs":
+        if (self.app in _WINDOWED) != (self.window is not None):
+            raise ValueError("a stored window belongs to a front or onshape step, and only there")
+        if self.window is not None and (self.app == ONSHAPE) != (self.window.site is not None):
+            raise ValueError("an onshape step binds a site-bound window, a front step never")
+        if (self.plan is None) != (self.checks is None):
+            raise ValueError("a plan's dry-run checks are stamped with it, and only then")
         return self
 
 
 def _params(apps: list[str]) -> dict[str, Any]:
+    params = _base_params(apps)
+    if ONSHAPE in apps:
+        params["properties"]["plan"] = {
+            "type": "object",
+            "description": (
+                "onshape only: the DesignPlan to build in the open Onshape Part Studio, exactly "
+                "as design.dry_run checked it (cad freecad, against the local STEP files)."
+            ),
+        }
+    return params
+
+
+def _base_params(apps: list[str]) -> dict[str, Any]:
     return {
         "type": "object",
         "additionalProperties": False,
@@ -94,7 +139,8 @@ def _params(apps: list[str]) -> dict[str, Any]:
                 "enum": apps,
                 "description": (
                     "kicad: the user's KiCad window. front: the window the user "
-                    "summoned SOL over (offered only when SOL can drive it)."
+                    "summoned SOL over (offered only when SOL can drive it). onshape: "
+                    "Onshape in the Firefox window the user summoned SOL over."
                 ),
             },
             "intent": {
@@ -152,6 +198,12 @@ _BY_CODE: Final = {
     "window_mismatch": "stopped — a different window is in front",
     "app_denied": "stopped — SOL can't use the mouse and keyboard in that app",
     "intent_refused": INTENT_REFUSED,
+    "wrong_site": f"stopped — the window in front is not on {SITE_HOST}; open Onshape there",
+    "outside_page": "stopped — SOL may only point inside the Onshape page",
+    "sensitive_page": (
+        "stopped — SOL does not type on sign-in, account or billing pages; open the document"
+    ),
+    "focus_outside_page": "stopped — the keyboard was outside the Onshape page",
 }
 #: A window-bound step's save watch cannot tell SOL's save from autosave.
 _WINDOW_SAVED: Final = "stopped — a file in this project changed"
@@ -197,6 +249,7 @@ class DriveStepTool:
         budget: Budget,
         lease: "Callable[[], AbstractAsyncContextManager[None]] | None" = None,
         front: FrontAppBinding | None = None,
+        checked: Checked | None = None,
     ) -> None:
         self._run_step = run_step
         self._record = record
@@ -204,7 +257,9 @@ class DriveStepTool:
         self._lease = lease or _no_lease
         #: The turn's window, when `front` is offered; only `stored_args` reads it.
         self._window = front.window() if front is not None else None
-        apps = sorted([*DRIVABLE_APPS, *([FRONT] if self._window is not None else [])])
+        self._checked = checked
+        offered = [] if self._window is None else [ONSHAPE if self._window.site else FRONT]
+        apps = sorted([*DRIVABLE_APPS, *offered])
         self._descriptor = ToolDescriptor(
             name="drive.step",
             description=_description(budget),
@@ -225,15 +280,28 @@ class DriveStepTool:
         — for `front` — the turn's window, copied by Solus code. A model-supplied
         `window` is invalid_args (the model schema has no such field)."""
         parsed = self._check(DriveStepArgs, args)
-        if parsed.app != FRONT:
-            return parsed.model_dump()
-        if self._window is None:
+        stored = parsed.model_dump(exclude_none=True)
+        if parsed.app not in _WINDOWED:
+            return stored
+        window = self._window
+        if window is None or (parsed.app == ONSHAPE) != (window.site is not None):
             raise ToolException(
                 "drive.step can use the front app only when SOL was summoned over a "
-                "window it can drive",
+                "window it can drive (onshape: Onshape in Firefox)",
                 code=ToolErrorCode.INVALID_ARGS,
             )
-        return {**parsed.model_dump(), "window": self._window.model_dump()}
+        # `site` only when set: a window-bound step's stored shape is unchanged.
+        stored["window"] = window.model_dump(exclude={"site"} if window.site is None else None)
+        if parsed.plan is not None:
+            stored["checks"] = list(self._checked_plan(parsed.plan).warnings)
+        return stored
+
+    def _checked_plan(self, data: dict[str, Any]) -> CheckedPlan:
+        plan = _onshape_plan(data)
+        found = self._checked(plan) if self._checked is not None else None
+        if found is None:
+            raise ToolException(PLAN_NOT_CHECKED, code=ToolErrorCode.INVALID_ARGS)
+        return found
 
     @classmethod
     def _parse(cls, args: dict[str, Any]) -> DriveStepStoredArgs:
@@ -246,8 +314,8 @@ class DriveStepTool:
             parsed = model.model_validate(args)
         except ValidationError:
             raise ToolException(
-                f"drive.step needs an allowlisted app and a one-line intent of at most "
-                f"{INTENT_MAX} characters, without < or >",
+                f"drive.step needs an allowlisted app, a one-line intent of at most "
+                f"{INTENT_MAX} characters without < or >, and a plan only with onshape",
                 code=ToolErrorCode.INVALID_ARGS,
             ) from None
         # Displayed must be executed: the card strips non-printable characters
@@ -277,7 +345,9 @@ class DriveStepTool:
             "SOL will move your mouse and type in this window. "
             "Move the mouse or press Esc to stop it.",
         )
-        budget = _row("Budget", _budget_label(self._budget))
+        budget = _row("Budget", _budget_label(self._budget_for(parsed)))
+        if parsed.app == ONSHAPE:
+            return self._onshape_rows(parsed, budget, heads_up)
         if parsed.window is None:
             return [_row("App", _APP_NAMES[parsed.app]), _row("What SOL will do", parsed.intent),
                     budget, heads_up]  # fmt: skip
@@ -291,12 +361,46 @@ class DriveStepTool:
             heads_up,
         ]
 
+    def _budget_for(self, parsed: DriveStepStoredArgs) -> Budget:
+        if parsed.plan is None:
+            return self._budget
+        return self._budget.for_plan(len(_plan_steps(_onshape_plan(parsed.plan))))
+
+    def _onshape_rows(
+        self, parsed: DriveStepStoredArgs, budget: dict[str, Any], heads_up: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        assert parsed.window is not None
+        rows = [
+            _row("App", _ONSHAPE_LABEL),
+            _row("Window", parsed.window.title or "Untitled window"),
+            _row("What SOL will do", parsed.intent),
+        ]
+        if parsed.plan is not None:
+            plan = _onshape_plan(parsed.plan)
+            rows += [
+                _row(f"Plan {row.n - 1}", row.text)
+                for row in render_plan_rows(plan)
+                if row.kind != "document"
+            ]
+            warnings = ", ".join(parsed.checks or [])
+            checked = "checked locally" + (f" · warnings: {warnings}" if warnings else "")
+            rows.append(_row("Dry run", checked))
+        return [*rows, _row("Screen", "SOL will see the Onshape page"), budget, heads_up]
+
     async def invoke(self, args: dict[str, Any]) -> dict[str, Any]:
         parsed = self._parse(args)
         window = parsed.window
         target: Target = window if window is not None else DRIVABLE_APPS[parsed.app]
-        binding = "project" if window is None else "window"
-        app_name = _APP_NAMES[parsed.app] if window is None else _WINDOW_LABEL
+        binding = "project" if window is None else ("site" if window.site else "window")
+        app_name = (
+            _APP_NAMES[parsed.app]
+            if window is None
+            else ("Onshape" if parsed.app == ONSHAPE else _WINDOW_LABEL)
+        )
+        budget = self._budget_for(parsed)
+        extra: dict[str, Any] = {}
+        if parsed.plan is not None:
+            extra = {"steps": _plan_steps(_onshape_plan(parsed.plan)), "budget": budget}
         trail: list[Progress] = []
         sink = current_output.get()
 
@@ -308,10 +412,10 @@ class DriveStepTool:
         async with self._lease():
             await self._safe_record(
                 "drive.session_started",
-                {"app": parsed.app, "binding": binding, "budget": _budget_label(self._budget)},
+                {"app": parsed.app, "binding": binding, "budget": _budget_label(budget)},
             )
             try:
-                result = await self._run_step(parsed.intent, target, on_progress)
+                result = await self._run_step(parsed.intent, target, on_progress, **extra)
             except asyncio.CancelledError:
                 # The registry backstop (or a dropped request) cancelled the
                 # step: the audit trail still ends, then cancellation proceeds.
@@ -365,7 +469,7 @@ class DriveStepTool:
     async def _record_outcome(
         self, app: str, binding: str, result: StepOutcome, trail: list[Progress]
     ) -> None:
-        """ADR-011 events: `app` is kicad|front and `binding` project|window —
+        """ADR-011 events: `app` is kicad|front|onshape and `binding` project|window|site —
         never a bundle id, app name or title (sol-drive.md §2.2)."""
         failed = result.outcome != "done"
         for progress in trail:
@@ -402,3 +506,26 @@ class DriveStepTool:
             await self._record(event_type, payload)
         except Exception:  # noqa: BLE001 — data collection never fails the step
             logger.warning("drive event %s not recorded", event_type, exc_info=True)
+
+
+def _onshape_plan(data: dict[str, Any]) -> DesignPlan:
+    """The plan, validated as the build tools validate it, and buildable in Onshape."""
+    try:
+        plan = parse_plan(data)
+        check_supported(plan, ONSHAPE)
+    except PlanValidationError as error:
+        raise ToolException(
+            f"The plan failed validation. Fix: {error}", code=ToolErrorCode.INVALID_ARGS
+        ) from None
+    return plan
+
+
+def _plan_steps(plan: DesignPlan) -> list[str]:
+    """One loop segment per op: its card text, then its exact values (edges, faces, sizes)."""
+    steps = []
+    for op in plan.ops:
+        alone = replace(plan, ops=(op,))
+        text = " ".join(row.text for row in render_plan_rows(alone) if row.kind != "document")
+        values = json.dumps(alone.to_dict()["ops"][0], separators=(",", ":"))
+        steps.append(f"{text}. Exact values: {values}"[:_STEP_MAX])
+    return steps

@@ -47,11 +47,21 @@ class Runner:
         self.result = result
         self.progress = progress or []
         self.calls: list[tuple[str, frozenset[str] | WindowBinding]] = []
+        self.steps: list[list[str]] = []
+        self.budgets: list[Budget | None] = []
 
     async def __call__(
-        self, intent: str, drivable: frozenset[str] | WindowBinding, on_progress: Any
+        self,
+        intent: str,
+        drivable: frozenset[str] | WindowBinding,
+        on_progress: Any,
+        *,
+        steps: list[str] | None = None,
+        budget: Budget | None = None,
     ) -> StepOutcome:
         self.calls.append((intent, drivable))
+        self.steps.append(steps or [])
+        self.budgets.append(budget)
         for p in self.progress:
             on_progress(p)
         return self.result
@@ -331,7 +341,7 @@ async def test_a_second_step_on_the_same_machine_is_refused_while_one_runs() -> 
     gate = asyncio.Event()
 
     class Slow(Runner):
-        async def __call__(self, *a: Any) -> StepOutcome:
+        async def __call__(self, *a: Any, **kw: Any) -> StepOutcome:
             await gate.wait()
             return self.result
 
@@ -357,7 +367,7 @@ async def test_a_cancelled_step_still_ends_its_audit_trail() -> None:
     import asyncio
 
     class Hang(Runner):
-        async def __call__(self, *a: Any) -> StepOutcome:
+        async def __call__(self, *a: Any, **kw: Any) -> StepOutcome:
             await asyncio.sleep(30)
             raise AssertionError
 

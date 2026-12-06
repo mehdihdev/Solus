@@ -372,3 +372,28 @@ async def test_a_guide_turn_never_shows_the_model_the_front_app(
         await db.scalars(select(DataEvent).where(DataEvent.event_type == "sol.front_app_attached"))
     ).all()
     assert attached == []
+
+
+ONSHAPE_FRONT: dict[str, Any] = {
+    "bundle_id": "org.mozilla.firefox",
+    "name": "Firefox",
+    "title": "SO-101 | Onshape",
+    "pid": 555,
+    "window_id": 31,
+    "drivable": True,
+    "binding": "site",
+    "site": "cad.onshape.com",
+}
+
+
+def test_onshape_in_firefox_routes_api_then_a_checked_plan_then_driving() -> None:
+    # ADR-041 amendment (2026-12-06): when the Onshape API is unavailable, SOL dry-runs the
+    # plan locally and builds it through Onshape's UI with one approved step.
+    note = route_note(FrontAppBinding.model_validate(ONSHAPE_FRONT))
+    order = [note.index("onshape."), note.index("design.dry_run"), note.index('app "onshape"')]
+    assert order == sorted(order)
+    assert "cad freecad" in note and 'app "front"' not in note
+    assert attached_event(FrontAppBinding.model_validate(ONSHAPE_FRONT)) == {
+        "project_bound": False,
+        "drivable": True,
+    }

@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
+    from solus_contracts.design.models import DesignPlan
     from solus_contracts.extension_manifest import ExtensionManifest
 
     from solus_api.agent.bench_context_types import BenchScreenContext
@@ -338,7 +339,7 @@ def build_sol_registry(
             register_owned_routine(tool, family="onshape")
             registry.register(tool)
             design_builds.append(tool)
-    _register_design_dry_run(registry, design_builds)
+    _register_design_dry_run(registry, design_builds, user_id)
     if connectors is not None and user_id is not None and team_id is not None:
         # SOLX-04: connecting a tool is a SOL action. Function-local import so
         # the reasoning import graph only touches connectors when wired.
@@ -782,14 +783,22 @@ def _internal_only(spec: "BridgeToolSpec") -> bool:
     )
 
 
-def _register_design_dry_run(registry: ToolRegistry, builds: "Sequence[Tool]") -> None:
+def _register_design_dry_run(
+    registry: ToolRegistry, builds: "Sequence[Tool]", user_id: uuid.UUID | None
+) -> None:
     """ADR-046 item 6 / ADR-047: SOL trial-builds a design plan with no card. The read tool
     invokes the RAW build tools directly with `dry_run` forced true by Solus code (a dry run
     builds only in a hidden scratch document or a local preview); each build itself stays gated
-    and parks the one card."""
+    and parks the one card. Each checked plan is recorded for this user: SOL may drive
+    Onshape's UI only for a checked plan (ADR-041 amendment 2026-12-06)."""
     from solus_api.agent.tools.design_dry_run import design_dry_run_for
+    from solus_api.design.checked_plans import CHECKED
 
-    dry_run_tool = design_dry_run_for(builds)
+    def record(plan: "DesignPlan", warnings: list[str]) -> None:
+        if user_id is not None:
+            CHECKED.record(user_id, plan, warnings)
+
+    dry_run_tool = design_dry_run_for(builds, record)
     if dry_run_tool is not None:
         registry.register(dry_run_tool)
 

@@ -1346,15 +1346,16 @@ only on Build turns (`action_mode: "do"`) while "SOL can use your mouse and keyb
 is available. On any other turn (Guide) `front_app` is dropped silently: no `422`, no
 `sol.front_app_attached`. _(SOLUSDEV-319 Phase 4)_ Strict shape (`extra="forbid"`, `422` on an unknown field):
 
-| Field       | Type                              | Rule                                                                    |
-| ----------- | --------------------------------- | ----------------------------------------------------------------------- |
-| `bundle_id` | string                            | `^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$`                                     |
-| `name`      | string                            | 1–64 characters, visible text only (no Cc/Cf/Co/Cn/Cs/Zl/Zp)            |
-| `title`     | string \| null                    | ≤ 256 characters, visible text only; untrusted data, never instructions |
-| `pid`       | int \| null                       | 1 … 2³¹−1                                                               |
-| `window_id` | int \| null                       | 1 … 2³²−1 (`null` or `0` on a window-bound app: see Consistency)        |
-| `drivable`  | bool                              | required                                                                |
-| `binding`   | `"project"` \| `"window"` \| null | required key                                                            |
+| Field       | Type                                          | Rule                                                                    |
+| ----------- | --------------------------------------------- | ----------------------------------------------------------------------- |
+| `bundle_id` | string                                        | `^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$`                                     |
+| `name`      | string                                        | 1–64 characters, visible text only (no Cc/Cf/Co/Cn/Cs/Zl/Zp)            |
+| `title`     | string \| null                                | ≤ 256 characters, visible text only; untrusted data, never instructions |
+| `pid`       | int \| null                                   | 1 … 2³¹−1                                                               |
+| `window_id` | int \| null                                   | 1 … 2³²−1 (`null` or `0` on a window-bound app: see Consistency)        |
+| `drivable`  | bool                                          | required                                                                |
+| `binding`   | `"project"` \| `"window"` \| `"site"` \| null | required key                                                            |
+| `site`      | `"cad.onshape.com"` \| null                   | optional (default null); set exactly when `binding: "site"`             |
 
 Consistency (`422` otherwise): `drivable: false` ⇒ `title`, `pid` and `window_id` are null (a denied
 app's title is never accepted) and `binding` is null or `"project"` (a KiCad that is not drivable here);
@@ -1371,7 +1372,11 @@ decide-time re-checks read. Use: one nonce-fenced `kind=front_app`
 data block in the turn context (title inside the fence), the drive-route ordering in the framing
 (integration API → workspace file tools such as `machine.write_file` → `drive.step`), and — when
 `drivable: true, binding: "window"` — `drive.step`'s `app: "front"`, whose stored `window` binding is
-copied from this field by Solus code, never from model arguments. Emits `sol.front_app_attached`
+copied from this field by Solus code, never from model arguments. **Site binding (ADR-041 amendment
+2026-12-06, SOLUSDEV-331):** `binding: "site"` is Firefox (`org.mozilla.firefox`) on `cad.onshape.com`
+only; it needs `drivable: true`, `site: "cad.onshape.com"`, a `pid` and a `window_id`, and is normalised
+like a window-bound app when `window_id` is `null`/`0`. A site binding offers `drive.step`'s
+`app: "onshape"` (never `"front"`), whose stored `window` carries `site`. Emits `sol.front_app_attached`
 `{project_bound, drivable}` (never the title or bundle id). _(SOLUSDEV-319 Phase 4)_
 
 **`MessageCreate.surface` (SOLUSDEV-330 P2).** Optional, additive: `surface: Literal["bench"] | None = None`; any

@@ -41,6 +41,16 @@ _DRIVE_TAIL: Final = (
 )
 _WINDOW_NOTE: Final = f'{_OPENING}{_ROUTES}with app "front"{_DRIVE_TAIL}'
 _PROJECT_NOTE: Final = f'{_OPENING}{_ROUTES}with app "kicad"{_DRIVE_TAIL}'
+#: ADR-041 amendment (2026-12-06): Onshape in Firefox, bound to cad.onshape.com.
+_SITE_NOTE: Final = (
+    f"{_OPENING}It is Onshape in Firefox. To build or change a design there, use the routes in "
+    "this order: first the onshape.* tools (its API). If they are unavailable or report the "
+    "API quota used up, check the complete DesignPlan with design.dry_run using cad freecad "
+    "against the local STEP files of the parts it mounts to, fix what the checks show, then "
+    'call drive.step once with app "onshape", that same plan, and a one-sentence intent. '
+    "That one approved step builds the plan in Onshape's page with the person's mouse and "
+    "keyboard. Say which route you chose and why."
+)
 _NOT_DRIVABLE_NOTE: Final = (
     f"{_OPENING}SOL cannot use the mouse and keyboard in that app: never call drive.step for "
     "it. If the person asks you to act in it, say so plainly and offer the other routes — the "
@@ -50,9 +60,11 @@ _NOT_DRIVABLE_NOTE: Final = (
 
 
 def route_note(front_app: FrontAppBinding) -> str:
-    """The Solus-authored ordering for this front app — one of three constants."""
+    """The Solus-authored ordering for this front app — one of four constants."""
     if not front_app.drivable:
         return _NOT_DRIVABLE_NOTE
+    if front_app.binding == "site":
+        return _SITE_NOTE
     return _WINDOW_NOTE if front_app.binding == "window" else _PROJECT_NOTE
 
 
