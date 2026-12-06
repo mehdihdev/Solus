@@ -945,6 +945,28 @@ class OnshapeConnector(OAuthConnector):
             return []
         return mates_from_definition(payload)
 
+    async def design_export(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        document_id: str,
+        workspace_id: str,
+        element_id: str,
+        collection: str,
+        microversion: str,
+    ) -> str | None:
+        """SOLUSDEV-331 (ADR-047.2): one element's STEP text at `microversion`, for the local
+        design preview. Through the export cache, keyed like a document-keyed sync export, so a
+        hit costs no call; a miss is one translation bracketed by microversion reads (it refuses
+        `revision_changed` if the workspace moved). None for an empty element."""
+        if collection not in EXPORTABLE_COLLECTIONS.values():
+            raise ConnectorError("config_invalid", "unknown Onshape element collection")
+        target = _Target(document_id, workspace_id, element_id, collection)
+        return await self._cached(
+            self._payload_key("export", document_id, microversion, element_id, _DOCUMENT_KEYED),
+            lambda: self._geometry_export(client, target, microversion),
+        )
+
     async def _geometry_export(
         self, client: httpx.AsyncClient, target: _Target, version: str
     ) -> str | None:
