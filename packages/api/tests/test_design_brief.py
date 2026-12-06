@@ -338,3 +338,15 @@ def test_a_camera_mount_still_asks_for_the_module_thickness() -> None:
     payload = to_payload(build_brief("a camera mount for the SO-101 wrist", []))
 
     assert "module_thickness" in {u["name"] for u in payload["unknowns"]}
+
+
+def test_onshape_designs_go_through_one_plan_dry_run_and_build() -> None:
+    """SOLUSDEV-331 (ADR-047): Onshape gets the same plan loop as FreeCAD, not the per-feature
+    authoring tools; the dry run names its CAD because both design tools can be live."""
+    onshape = [_entity("w1", "SO-101 Wrist Roll", connector="onshape")]
+    text = " ".join(to_payload(build_brief(INTENT, onshape))["procedure"])
+
+    assert "onshape.inspect_part_studio" in text
+    assert 'design.dry_run with cad "onshape"' in text
+    assert "Call onshape.build_design once" in text
+    assert "authoring tools" not in text

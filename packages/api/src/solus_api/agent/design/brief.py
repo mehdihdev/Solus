@@ -142,11 +142,13 @@ _TOOLSETS: Final[dict[str, _Toolset]] = {
         dry_run="design.dry_run",
     ),
     "onshape": _Toolset(
-        read_part=("onshape.get_part_bounds", "onshape.get_body_details"),
+        # SOLUSDEV-331 (ADR-047): one plan, one card, as in FreeCAD.
+        read_part=("onshape.inspect_part_studio", "onshape.get_body_details"),
         measure=("onshape.get_part_bounds",),
         clearance="onshape.check_clearance",
         view="onshape.get_view",
-        build="the Onshape authoring tools",
+        build="onshape.build_design",
+        dry_run="design.dry_run",
     ),
 }
 
@@ -367,8 +369,9 @@ def _procedure(cad_tool: CadTool, toolset: _Toolset) -> tuple[str, ...]:
         "3. Write one DesignPlan using only provenance-tagged numbers.",
         *(
             (
-                f"3b. Check it with {toolset.dry_run} (no card, nothing written): fix any "
-                "interference with the part it mounts to and any loose sketch, then check again.",
+                f'3b. Check it with {toolset.dry_run} with cad "{cad_tool}" (no card, nothing '
+                "written): fix any interference with the part it mounts to and any loose sketch, "
+                "then check again.",
             )
             if toolset.dry_run
             else ()

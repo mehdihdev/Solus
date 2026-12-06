@@ -130,8 +130,7 @@ def _registry_names(tools: list[str]) -> dict[str, bool]:
                 {
                     "server": "freecad",
                     "tools": [
-                        {"name": n, "description": "d", "input_schema": BUILD_PARAMS}
-                        for n in tools
+                        {"name": n, "description": "d", "input_schema": BUILD_PARAMS} for n in tools
                     ],
                 }
             ],
@@ -177,3 +176,111 @@ def test_the_sol_registry_offers_the_dry_run_beside_the_still_gated_build() -> N
 
 def test_no_dry_run_tool_without_the_build_tool() -> None:
     assert "design.dry_run" not in _registry_names(["get_status"])
+
+
+# SOLUSDEV-331 (docs/api/onshape-design.md section 2): `cad` picks between live design tools.
+
+ONSHAPE_PARAMS = {
+    "type": "object",
+    "properties": {
+        "document_id": {"type": "string"},
+        "workspace_id": {"type": "string"},
+        "element_id": {"type": "string"},
+        "plan": {"type": "object"},
+        "expected_microversion": {"type": "string"},
+        "dry_run": {"type": "boolean"},
+    },
+    "required": ["document_id", "workspace_id", "element_id", "plan"],
+    "additionalProperties": False,
+}
+
+
+def _onshape(reply: dict[str, Any] | Exception = DRY) -> FakeBuild:
+    build = FakeBuild(reply, name="onshape.build_design")
+    build.descriptor = ToolDescriptor(
+        name="onshape.build_design",
+        description="d",
+        params=ONSHAPE_PARAMS,
+        returns={"type": "object"},
+        requires_confirmation=True,
+    )
+    return build
+
+
+def test_one_live_tool_advertises_cad_as_just_that_tool() -> None:
+    tool = design_dry_run_for([_onshape()])
+
+    assert tool is not None
+    props = tool.descriptor.params["properties"]
+    assert props["cad"]["enum"] == ["onshape"]
+    assert "dry_run" not in props and "document_id" in props
+    assert tool.descriptor.params["required"] == [
+        "document_id",
+        "workspace_id",
+        "element_id",
+        "plan",
+    ]
+
+
+async def test_with_one_live_tool_cad_may_be_omitted() -> None:
+    build = _onshape()
+    tool = design_dry_run_for([build])
+    assert tool is not None
+
+    out = await tool.invoke(
+        {"document_id": "d", "workspace_id": "w", "element_id": "e", "plan": {}, "dry_run": False}
+    )
+
+    assert build.calls == [
+        {"document_id": "d", "workspace_id": "w", "element_id": "e", "plan": {}, "dry_run": True}
+    ]
+    assert "onshape.build_design" in out["next"]
+
+
+def test_two_live_tools_merge_their_fields_and_require_only_the_shared_ones() -> None:
+    tool = design_dry_run_for([FakeBuild(DRY), _onshape()])
+    assert tool is not None
+
+    params = tool.descriptor.params
+    assert params["properties"]["cad"]["enum"] == ["freecad", "onshape"]
+    assert {"expected_absent", "document_id", "plan"} <= set(params["properties"])
+    assert params["required"] == ["plan"]
+    assert params["additionalProperties"] is False
+
+
+async def test_two_live_tools_and_no_cad_is_cad_required() -> None:
+    freecad, onshape = FakeBuild(DRY), _onshape()
+    tool = design_dry_run_for([freecad, onshape])
+    assert tool is not None
+
+    with pytest.raises(ToolException) as raised:
+        await tool.invoke({"plan": {}})
+
+    assert raised.value.code is ToolErrorCode.INVALID_ARGS
+    assert "cad_required" in raised.value.message
+    assert freecad.calls == [] and onshape.calls == []
+
+
+async def test_cad_routes_to_that_tool_with_only_its_own_fields() -> None:
+    freecad, onshape = FakeBuild(DRY), _onshape()
+    tool = design_dry_run_for([freecad, onshape])
+    assert tool is not None
+
+    await tool.invoke(
+        {"cad": "freecad", "plan": {}, "expected_absent": True, "document_id": "stray"}
+    )
+
+    assert onshape.calls == []
+    assert freecad.calls == [{"plan": {}, "expected_absent": True, "dry_run": True}]
+
+
+async def test_a_cad_that_is_not_live_is_refused() -> None:
+    build = FakeBuild(DRY)
+    tool = design_dry_run_for([build])
+    assert tool is not None
+
+    with pytest.raises(ToolException) as raised:
+        await tool.invoke({"cad": "onshape", "plan": {}})
+
+    assert raised.value.code is ToolErrorCode.INVALID_ARGS
+    assert build.calls == []
