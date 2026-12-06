@@ -122,6 +122,24 @@ async def test_part_names_are_validated_before_any_call(bad: Any) -> None:
     connector._current_microversion.assert_not_awaited()  # type: ignore[attr-defined]
 
 
+async def test_a_stopped_preview_worker_is_unavailable_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from solus_api.design import occ_process
+
+    async def stopped(step_text: str) -> Any:
+        raise occ_process.OccWorkerError("timeout")
+
+    monkeypatch.setattr(occ_process, "describe_in_process", stopped)
+    connector = _connector(step_of({"Wrist_Roll": box((0, 0, 0), (1, 1, 1))}))
+
+    with pytest.raises(ConnectorError) as raised:
+        await INSPECT_PART_STUDIO.run(connector, AsyncMock(), dict(ARGS))
+
+    assert raised.value.code == "unavailable"
+    assert "timeout" in str(raised.value) and "nothing was built" in str(raised.value)
+
+
 async def test_an_unreadable_export_is_export_unavailable() -> None:
     connector = _connector("ISO-10303-21; garbage")
 

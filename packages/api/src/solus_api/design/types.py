@@ -90,6 +90,10 @@ class DesignOpFailedError(Exception):
         self.reason = reason
         self.path = path
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Survive the local preview's worker-process boundary (design/occ_process.py)."""
+        return (type(self), (self.op_id, self.op, self.reason, self.path))
+
     def to_details(self) -> dict[str, Any]:
         details: dict[str, Any] = {"op_id": self.op_id, "op": self.op, "reason": self.reason}
         if self.path is not None:

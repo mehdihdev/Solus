@@ -17,10 +17,10 @@ control and format characters dropped, bounded. Nothing here is logged but fixed
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import unicodedata
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -100,19 +100,37 @@ async def element_step(
     return text or ""
 
 
-def _describe(step_text: str) -> list[dict[str, Any]]:
-    from solus_api.design.occ_inspect import inspect_parts
+_PREVIEW_STOPPED: Final = (
+    "The local preview did not finish ({code}); nothing was built. Try again, or narrow the "
+    "plan to fewer parts."
+)
+
+
+async def _occ[T](work: Awaitable[T]) -> T:
+    """Local OpenCascade work, in its worker process (design/occ_process.py), with the shared
+    refusal mapping: unreadable export, a failed op, or a worker that stopped."""
+    from solus_api.design.occ_process import OccWorkerError
     from solus_api.design.occ_step import StepError
 
-    if not step_text:
-        return []
     try:
-        parts = inspect_parts(step_text)
+        return await work
     except StepError as exc:
         logger.info("design export unreadable: %s", exc)
         raise ConnectorError(
             "export_unavailable", "The Part Studio export could not be read."
         ) from exc
+    except DesignOpFailedError as error:
+        raise _op_refusal(error) from None
+    except OccWorkerError as error:
+        raise ConnectorError("unavailable", _PREVIEW_STOPPED.format(code=error.code)) from None
+
+
+async def _describe(step_text: str) -> list[dict[str, Any]]:
+    from solus_api.design.occ_process import describe_in_process
+
+    if not step_text:
+        return []
+    parts = await _occ(describe_in_process(step_text))
     return [{**part, "name": clean_name(part.get("name"))} for part in parts]
 
 
@@ -185,7 +203,7 @@ async def _inspect(
     step_text = await element_step(
         connector, client, ids, collection=PART_STUDIOS, microversion=microversion
     )
-    parts = await asyncio.to_thread(_describe, step_text)
+    parts = await _describe(step_text)
     return _bounded(microversion, parts, filters)
 
 
@@ -294,7 +312,9 @@ async def _prepare(
             element_id=target.element_id,
             microversion=microversion,
         )
-    local = await asyncio.to_thread(_build_local, plan, studio, assembly)
+    from solus_api.design.occ_process import build_local_in_process
+
+    local = await _occ(build_local_in_process(plan, studio, assembly))
     try:
         compiled = compile_plan(plan, local, target, parts)
     except PlanValidationError as error:
@@ -302,21 +322,6 @@ async def _prepare(
     warnings = _warnings(local)
     rows = card_rows(plan, local.metrics, warnings, compiled.call_estimate)
     return _Prepared(microversion, local, compiled, rows)
-
-
-def _build_local(plan: DesignPlan, studio: str, assembly: str | None) -> LocalBuild:
-    from solus_api.design.occ_build import build_local
-    from solus_api.design.occ_step import StepError
-
-    try:
-        return build_local(plan, studio, assembly)
-    except StepError as exc:
-        logger.info("design export unreadable: %s", exc)
-        raise ConnectorError(
-            "export_unavailable", "The Part Studio export could not be read."
-        ) from exc
-    except DesignOpFailedError as error:
-        raise _op_refusal(error) from None
 
 
 def _warnings(local: LocalBuild) -> list[str]:

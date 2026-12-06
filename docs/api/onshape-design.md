@@ -223,6 +223,13 @@ Rows: `Insert "Mount" into the assembly`, `Fasten "Mount" face (normal 0 0 -1 ne
 `solus_api.design.occ` builds a plan on OCP shapes. Pure functions: plan + reference shapes in,
 shapes + metrics out. No Onshape call, no network, no file write.
 
+Both the inspection and the preview build run in a spawn-started worker process
+(`design/occ_process.py`, at most 2 per API process, 120 s per call), never on the request's
+thread: OCC holds the GIL, and on the 103-part SO-101 gripper studio a thread froze the API's
+event loop long enough to fail its health check. A call that times out or whose worker crashes
+resets the pool and is refused as `unavailable` ("the local preview did not finish"); nothing
+is built.
+
 1. **Reference shapes.** Each part of the stored Part Studio export is a solid keyed by its part
    name (`body.existing:true` must match exactly one; `object_not_found` / `selector_ambiguous`
    otherwise). For an assembly, every instance of the Assembly export under its transform.
