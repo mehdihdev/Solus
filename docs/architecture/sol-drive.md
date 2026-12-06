@@ -123,7 +123,8 @@ chord policy (check 6) already means SOL never posts a `ctrl` key.
 Refusal codes: `usage`, `app_not_allowed`, `not_trusted`, `screen_recording_denied`, `not_frontmost`,
 `window_mismatch`, `window_not_found`, `window_resized`, `window_chrome`, `out_of_bounds`, `occluded`,
 `bad_chord`, `chord_denied`, `bad_text`, `secure_field`, `user_active`, `focus_lost`, `stopped`,
-`capture_failed`, `outside_workspace`, `caller_untrusted`.
+`capture_failed`, `outside_workspace`, `caller_untrusted`; site-bound only (§2.2): `wrong_site`,
+`outside_page`, `sensitive_page`.
 
 Known limits (documented, not hidden): letter keys map to ANSI virtual keycodes (non-US layouts may
 differ); effects outside the app are blocked structurally — plot, export, print and close-confirm all
@@ -193,13 +194,14 @@ disagree, this section wins**; the earlier sections describe slices 1–3b. Unch
 only, §4 budget, §5 vocabulary and checks (secure-field refusal included), §7 kill switch, §9, the team
 policy flag, the XPC transport (§2.1) and main as the agent's only client.
 
-**Three classes of app**, decided by the helper from the window owner's bundle id (never the title):
+**Four classes of app**, decided by the helper from the window owner's bundle id (never the title):
 
-| Class             | Members                                        | Binding                                                                                | Workspace                                                    |
-| ----------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| **Denied**        | the denylist below, Solus itself, no bundle id | none — never captured, never driven                                                    | —                                                            |
-| **Project-bound** | `org.kicad.kicad`, `org.kicad.eeschema`        | M2: the window's process works at or below `--within` (unchanged §2 check 0)           | **required** (no linked folder ⇒ KiCad is not drivable)      |
-| **Window-bound**  | every other app with a bundle id               | the summon snapshot `{bundleId, pid, windowId}`, re-verified before every `drive.step` | **not required**; when present it only scopes the save watch |
+| Class             | Members                                               | Binding                                                                                    | Workspace                                                    |
+| ----------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| **Denied**        | the denylist below, Solus itself, no bundle id        | none — never captured, never driven                                                        | —                                                            |
+| **Project-bound** | `org.kicad.kicad`, `org.kicad.eeschema`               | M2: the window's process works at or below `--within` (unchanged §2 check 0)               | **required** (no linked folder ⇒ KiCad is not drivable)      |
+| **Site-bound**    | `org.mozilla.firefox` (exact), host `cad.onshape.com` | the summon snapshot plus the address host, re-read before every capture and action (below) | **not required**; same as window-bound                       |
+| **Window-bound**  | every other app with a bundle id                      | the summon snapshot `{bundleId, pid, windowId}`, re-verified before every `drive.step`     | **not required**; when present it only scopes the save watch |
 
 **The denylist** (compiled into `solus-input` as `DeniedApps`; widening or narrowing it is an ADR-041
 amendment; the API and main never decide denial themselves). Matching: the window owner's
@@ -248,7 +250,8 @@ family matches `com.google.Chrome.canary`, `com.google.Chrome.beta` and Chrome's
   `com.apple.FaceTime`, `com.tinyspeck.slackmacgap`, `com.hnc.Discord`, `com.microsoft.teams2`,
   `com.microsoft.teams`, `net.whatsapp.WhatsApp`, `ru.keepcoder.Telegram`, `org.telegram.desktop`,
   `org.whispersystems.signal-desktop`, `us.zoom.xos`.
-- **Web browsers** (browser-hosted tools such as Onshape come later, each by amendment): `com.apple.Safari`,
+- **Web browsers** (the one carve-out is Firefox, site-bound to Onshape below; every other browser, and Firefox
+  Developer Edition and Nightly, stay denied; further browser-hosted tools come by amendment): `com.apple.Safari`,
   `com.apple.SafariTechnologyPreview`, `com.google.Chrome` _(family)_, `org.chromium.Chromium`,
   `org.mozilla.firefox`, `org.mozilla.firefoxdeveloperedition`, `org.mozilla.nightly`,
   `company.thebrowser.Browser` (Arc), `company.thebrowser.dia`, `com.microsoft.edgemac` _(family: Beta, Dev,
@@ -260,6 +263,36 @@ family matches `com.google.Chrome.canary`, `com.google.Chrome.beta` and Chrome's
   the drive agent `com.solusforge.solus.input`, the companion `com.solusforge.solus.companion`)_ — the app
   id is electron-builder's `appId`; and the dev shell `com.github.Electron` _(family)_, which is what an
   unpackaged Solus runs as (this also denies any other unpackaged Electron app — accepted).
+
+**Site-bound: Firefox on cad.onshape.com** (ADR-041 amendment 2026-12-06, SOLUSDEV-331). `AppPolicy.classify`
+returns `siteBound(host: "cad.onshape.com")` for the exact bundle id `org.mozilla.firefox` and for nothing
+else (it is checked before the denylist; the denylist still lists Firefox, so any other path to it is
+denied). The host is a compiled-in constant (`SiteBoundApps`), never an argument. The helper reads the
+bound window's **address field** from the accessibility tree (the toolbar text field whose DOM id is
+`urlbar-input`; if no field carries it, the window's single toolbar text field; two candidates, an
+unreadable value or a field being edited all read as unreadable). It never uses the window title, the
+localized field description or page content. `SiteAddress.parse` accepts only `[https://]cad.onshape.com[/path]`
+(case-insensitive): any other scheme, userinfo, port, trailing dot, subdomain, lookalike or punycode form,
+whitespace or control character is refused.
+
+- `identify`: `front` is `{"drivable": true, "binding": "site", "site": "cad.onshape.com", bundleId, name,
+pid, windowId, title, bounds, documentDir}` when the host passes; otherwise
+  `{"drivable": false, "binding": "site", "reason": "wrong_site", bundleId, name}` (no pid, window or title).
+- `capture` and `act` need `--pid` (as window-bound). Before **every capture and every action** the address is
+  re-read; a mismatch or unreadable address refuses `wrong_site` with nothing captured or posted. Mid-verb it
+  is re-read before each effective event (move, press, scroll, key down, text; never before a release, drag
+  step or pause, so a held button or key always lands its release), stopping with `wrong_site` and
+  `postedEvents`.
+- Every pointer target (click, move, drag start and end, scroll) must lie inside the window's `AXWebArea`
+  bounds, else `outside_page`; an unreadable page area refuses every pointer target. The address bar, tabs
+  and toolbar are therefore unreachable by pointer.
+- `key` and `type` are refused with `sensitive_page` when the address path (query and fragment ignored,
+  percent-decoded, dot-segments resolved) starts with `/signin`, `/signup`, `/user`, `/account`, `/billing`,
+  `/appstore` or `/oauth`. The secure-field refusal is unchanged.
+- The chord allowlist is unchanged, so ⌘L, ⌘T, ⌘N, ⌘W, ⌘R, ⌘Y, ⌘J, ⌘D, ⌘P, ⌘S, ⌥⌘I and the rest of the
+  browser's chrome shortcuts are `chord_denied`; tests pin each.
+- Accepted residual: a browser extension could falsify the address field; the check shows the visible address
+  and cannot prove the page behind it. Another Onshape document on the same host is reachable by a click.
 
 **Project-bound list** (`ProjectBoundApps`, compiled in; replaces `DrivableApps`): `org.kicad.kicad`,
 `org.kicad.eeschema`. These keep every M2/M3 rule in §2–§4 and still need a linked workspace.

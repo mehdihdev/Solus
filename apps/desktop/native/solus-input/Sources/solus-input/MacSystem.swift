@@ -117,6 +117,76 @@ struct MacSystem: SystemPort {
         }
     }
 
+    // MARK: browser page (ADR-041 amendment 2026-12-06)
+
+    /// Firefox's URL bar: the toolbar text field whose DOM id is `urlbar-input`. Without
+    /// any such id the window's only toolbar text field counts; two candidates, an
+    /// unreadable value or a field being edited (focused) all read as nil. The title,
+    /// the localized description and the page's content are never used.
+    func addressFieldText(window: WindowInfo) -> String? {
+        guard let ax = axWindow(pid: window.ownerPid, bounds: window.bounds) else { return nil }
+        var tagged: [AXUIElement] = [], toolbar: [AXUIElement] = []
+        collect(ax, depth: 0, inToolbar: false, tagged: &tagged, toolbar: &toolbar)
+        let candidates = tagged.isEmpty ? toolbar : tagged
+        guard candidates.count == 1, let field = candidates.first,
+              boolAttribute(field, kAXFocusedAttribute) != true else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(field, kAXValueAttribute as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    func pageBounds(window: WindowInfo) -> Rect? {
+        guard let ax = axWindow(pid: window.ownerPid, bounds: window.bounds) else { return nil }
+        var areas: [AXUIElement] = []
+        collectWebAreas(ax, depth: 0, into: &areas)
+        guard let area = areas.first, areas.count == 1, let rect = frame(area) else { return nil }
+        return Rect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
+    }
+
+    private static let urlbarDomId = "urlbar-input"
+    private static let maxAxDepth = 14
+    private static let maxAxNodes = 4000
+
+    private func stringAttribute(_ element: AXUIElement, _ name: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    private func boolAttribute(_ element: AXUIElement, _ name: String) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value as? Bool
+    }
+
+    private func children(_ element: AXUIElement) -> [AXUIElement] {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
+        return value as? [AXUIElement] ?? []
+    }
+
+    /// Chrome only: the walk never descends into the page (`AXWebArea`).
+    private func collect(_ element: AXUIElement, depth: Int, inToolbar: Bool,
+                         tagged: inout [AXUIElement], toolbar: inout [AXUIElement]) {
+        guard depth <= Self.maxAxDepth, tagged.count + toolbar.count < 8 else { return }
+        let role = stringAttribute(element, kAXRoleAttribute)
+        if role == "AXWebArea" { return }
+        if role == "AXTextField" || role == "AXComboBox" {
+            let id = stringAttribute(element, "AXDOMIdentifier") ?? stringAttribute(element, "AXIdentifier")
+            if id == Self.urlbarDomId { tagged.append(element) } else if inToolbar { toolbar.append(element) }
+        }
+        let nested = inToolbar || role == "AXToolbar"
+        for child in children(element) {
+            collect(child, depth: depth + 1, inToolbar: nested, tagged: &tagged, toolbar: &toolbar)
+        }
+    }
+
+    private func collectWebAreas(_ element: AXUIElement, depth: Int, into areas: inout [AXUIElement]) {
+        guard depth <= Self.maxAxDepth, areas.count < 2 else { return }
+        if stringAttribute(element, kAXRoleAttribute) == "AXWebArea" { areas.append(element); return }
+        for child in children(element) { collectWebAreas(child, depth: depth + 1, into: &areas) }
+    }
+
     /// The matching AX window's `AXDocument` (a file URL string) as a POSIX path.
     func documentPath(window: WindowInfo) -> String? {
         guard let ax = axWindow(pid: window.ownerPid, bounds: window.bounds) else { return nil }

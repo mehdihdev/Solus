@@ -10,10 +10,14 @@ public enum AppClass: Equatable {
     case projectBound
     /// Bound to the summon snapshot `{bundleId, pid, windowId}`.
     case windowBound
+    /// ADR-041 amendment 2026-12-06: a browser drivable on one site only; the host is
+    /// read from the browser's address field before every capture and action.
+    case siteBound(host: String)
 }
 
 public enum AppPolicy {
     public static func classify(_ bundleId: String) -> AppClass {
+        if DeniedApps.isUsable(bundleId), let host = SiteBoundApps.host(for: bundleId) { return .siteBound(host: host) }
         if DeniedApps.denies(bundleId) { return .denied }
         return ProjectBoundApps.contains(bundleId) ? .projectBound : .windowBound
     }

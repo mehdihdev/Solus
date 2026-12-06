@@ -24,8 +24,17 @@ extension Runner {
             guard worksInside(pid: app.pid, root) else { return notDrivable("project", "outside_workspace") }
             binding = "project"
         case .windowBound: binding = "window"
+        case .siteBound(let host):
+            guard let window = front.window, case .success = siteCheck(window, host: host) else {
+                return notDrivable("site", "wrong_site")
+            }
+            return driveJSON(front, name: name, binding: "site", root: nil).merging(["site": host]) { $1 }
         }
-        let window = front.window
+        return driveJSON(front, name: name, binding: binding, root: root)
+    }
+
+    private func driveJSON(_ front: FrontmostInfo, name: String, binding: String, root: String?) -> [String: Any] {
+        let app = front.app, window = front.window
         return [
             "drivable": true, "binding": binding, "bundleId": app.bundleId, "name": name, "pid": app.pid,
             "windowId": window.map { Int($0.id) } ?? NSNull(),

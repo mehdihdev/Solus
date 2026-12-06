@@ -33,6 +33,10 @@ final class FakePort: SystemPort {
     var home: String? = "/Users/me"
     /// Each window's AXDocument path (unresolved); absent = the app exposes none.
     var documents: [UInt32: String] = [:]
+    /// The bound window's address-field text (browser-hosted Onshape); nil = unreadable.
+    var address: String?
+    /// The page's AXWebArea bounds; nil = unreadable.
+    var page: Rect?
     static let team = "ABCDE12345"
 
     static let kicadWindow = WindowInfo(
@@ -61,6 +65,8 @@ final class FakePort: SystemPort {
     func workingDirectory(pid: Int) -> String? { cwd[pid] }
     func resolvedPath(_ path: String) -> String? { resolve(path) }
     func documentPath(window: WindowInfo) -> String? { documents[window.id] }
+    func addressFieldText(window: WindowInfo) -> String? { address }
+    func pageBounds(window: WindowInfo) -> Rect? { page }
     func ownCodeSatisfies(requirement: String) -> Bool { ownRequirements.contains(requirement) }
     func homeDirectory() -> String? { home }
     func requestTrust() { trustPrompts += 1 }

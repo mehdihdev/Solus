@@ -19,6 +19,11 @@ private struct Binding {
     let pid: Int?
     /// The M2 working-folder check applies to project-bound apps only.
     var projectRoot: String? { appClass == .projectBound ? root : nil }
+    /// The allowed host of a site-bound app (re-read from the address field each time).
+    var siteHost: String? {
+        if case .siteBound(let host) = appClass { return host }
+        return nil
+    }
 }
 
 /// A verb's validated plan: the events to post, in window-relative points.
@@ -134,6 +139,7 @@ public struct Runner {
         case .failure(let refusal): return .failure(refusal)
         }
         if let root = bound.projectRoot, !worksInside(pid: window.ownerPid, root) { return .failure(outsideWorkspace) }
+        if let host = bound.siteHost, case .failure(let refusal) = siteCheck(window, host: host) { return .failure(refusal) }
         do {
             let image = try port.capture(window: window, maxEdge: maxEdge)
             // A padded image (a window shadow) would skew every coordinate mapped from it.
@@ -182,6 +188,13 @@ public struct Runner {
             return .failure(refuse("window_mismatch", "the bound window is not in front"))
         }
         if let root = bound.projectRoot, !worksInside(pid: front.app.pid, root) { return .failure(outsideWorkspace) }
+        var address: SiteAddress?
+        if let host = bound.siteHost {
+            switch siteCheck(window, host: host) {
+            case .success(let a): address = a
+            case .failure(let refusal): return .failure(refusal)
+            }
+        }
         let now = port.now()
         guard since.isFinite, since <= now + Self.ownActionSlack, now - since <= Self.maxSinceAge else {
             return .failure(refuse("usage", "--since must be a recent time from this helper's clock"))
@@ -192,7 +205,11 @@ public struct Runner {
         if let chrome = Self.firstOnChrome(events, window.bounds, port.titleBarHeight(window: window)) {
             return .failure(chrome)
         }
+        if address != nil, let outside = firstOffPage(events, window) { return .failure(outside) }
         if let covered = firstOccluded(events, window.id) { return .failure(covered) }
+        if plan.isKeyboard, address?.isSensitive == true {
+            return .failure(refuse("sensitive_page", "SOL does not type on sign-in, account, billing or app-store pages"))
+        }
         if plan.isKeyboard, port.focusedElementIsSecure(pid: front.app.pid) != false {
             return .failure(refuse("secure_field", "a password field has focus, or focus could not be read"))
         }
@@ -200,7 +217,8 @@ public struct Runner {
         if now - idle > since + Self.ownActionSlack {
             return .failure(refuse("user_active", "you used the mouse or keyboard; SOL stopped"))
         }
-        if let lost = post(events, bundle: bundle, windowId: windowId, pid: front.app.pid, root: bound.projectRoot) {
+        if let lost = post(events, bundle: bundle, windowId: windowId, pid: front.app.pid, root: bound.projectRoot,
+                           siteHost: bound.siteHost) {
             return .failure(lost)
         }
         let bounds = port.window(id: windowId)?.bounds ?? window.bounds // re-read: the step may have moved it
@@ -219,7 +237,7 @@ public struct Runner {
         guard args.string("pid") == nil || pid != nil else { return nil }
         let appClass = AppPolicy.classify(bundle)
         if appClass == .projectBound, root == nil { return nil }
-        if appClass == .windowBound, pid == nil { return nil }
+        if appClass != .denied, appClass != .projectBound, pid == nil { return nil }
         return Binding(appClass: appClass, root: root, pid: pid)
     }
 
@@ -313,12 +331,14 @@ public struct Runner {
     /// still over the bound window (the window server tracks the button there),
     /// otherwise to the bound process only (a global release over a popup menu
     /// would choose an item in it).
-    private func post(_ events: [SyntheticEvent], bundle: String, windowId: UInt32, pid: Int, root: String?) -> Refusal? {
+    private func post(_ events: [SyntheticEvent], bundle: String, windowId: UInt32, pid: Int, root: String?,
+                      siteHost: String?) -> Refusal? {
         var held: (MouseButton, Point)?
         var lastPost: Double?
         for (index, event) in events.enumerated() {
             if var stop = stopReason(event, bundle: bundle, windowId: windowId, pid: pid, lastPost: lastPost)
-                ?? root.flatMap({ worksInside(pid: pid, $0) ? nil : outsideWorkspace }) {
+                ?? root.flatMap({ worksInside(pid: pid, $0) ? nil : outsideWorkspace })
+                ?? siteHost.flatMap({ siteStop(event, windowId: windowId, host: $0) }) {
                 if let (button, at) = held {
                     port.post(.mouseUp(button, at, clicks: 1), toPid: port.topWindow(at: at) == windowId ? nil : pid)
                 }
@@ -349,6 +369,50 @@ public struct Runner {
         }
         if let p = Self.pointerTarget(event), port.topWindow(at: p) != windowId {
             return refuse("occluded", "something opened over that point; SOL stopped")
+        }
+        return nil
+    }
+
+    // MARK: site binding (ADR-041 amendment 2026-12-06)
+
+    /// The bound window's address field names exactly `host`, over https; unreadable
+    /// or anything else is `wrong_site`. Nothing but the address field is read.
+    func siteCheck(_ window: WindowInfo, host: String) -> Result<SiteAddress, Refusal> {
+        guard let text = port.addressFieldText(window: window), let address = SiteAddress.parse(text, host: host) else {
+            return .failure(refuse("wrong_site", "the page in front is not \(host) over https"))
+        }
+        return .success(address)
+    }
+
+    /// Before an event with an effect (not a release, drag step or pause): the address
+    /// is re-read, so a tab switch or navigation mid-verb stops it. Releases always land.
+    private func siteStop(_ event: SyntheticEvent, windowId: UInt32, host: String) -> Refusal? {
+        switch event {
+        case .mouseUp, .keyUp, .mouseDrag, .sleep: return nil
+        default: break
+        }
+        guard let window = port.window(id: windowId) else { return refuse("window_not_found", "no such on-screen window") }
+        switch siteCheck(window, host: host) {
+        case .failure(let refusal): return refusal
+        case .success(let address):
+            switch event {
+            case .keyDown, .text:
+                return address.isSensitive ? refuse("sensitive_page", "SOL does not type on this page") : nil
+            default: return nil
+            }
+        }
+    }
+
+    /// Pointer targets must land in the page (`AXWebArea`), so the address bar, tabs and
+    /// toolbar cannot be clicked; an unreadable page area refuses every pointer target.
+    private func firstOffPage(_ events: [SyntheticEvent], _ window: WindowInfo) -> Refusal? {
+        let targets = events.compactMap(Self.pointerTarget)
+        guard !targets.isEmpty else { return nil }
+        let page = port.pageBounds(window: window)
+        for p in targets {
+            guard let page, p.x >= page.x, p.y >= page.y, p.x < page.x + page.width, p.y < page.y + page.height else {
+                return refuse("outside_page", "that point is outside the page")
+            }
         }
         return nil
     }

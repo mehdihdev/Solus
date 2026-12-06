@@ -56,7 +56,8 @@ final class AppPolicyTests: XCTestCase {
                    "com.vivaldi.Vivaldi", "com.kagi.kagimacOS", "app.zen-browser.zen",
                    "com.solusforge.solus", "com.github.Electron"] {
             XCTAssertTrue(DeniedApps.denies(id), id)
-            XCTAssertEqual(AppPolicy.classify(id), .denied, id)
+            // Firefox alone is carved out as site-bound to Onshape (SiteBoundTests).
+            if id != "org.mozilla.firefox" { XCTAssertEqual(AppPolicy.classify(id), .denied, id) }
         }
     }
 
