@@ -140,20 +140,37 @@ public struct Runner {
         }
         if let root = bound.projectRoot, !worksInside(pid: window.ownerPid, root) { return .failure(outsideWorkspace) }
         if let host = bound.siteHost, case .failure(let refusal) = siteCheck(window, host: host) { return .failure(refusal) }
+        // A site-bound capture is cropped to the page, so SOL never sees the tabs or address bar.
+        var page: Rect?
+        if bound.siteHost != nil {
+            guard let area = port.pageBounds(window: window), area.width > 0, area.height > 0 else {
+                return .failure(refuse("capture_failed", "the page area could not be read"))
+            }
+            page = area
+        }
+        let frame = page ?? window.bounds
         do {
-            let image = try port.capture(window: window, maxEdge: maxEdge)
+            let image = try page.map { try port.capturePage(window: window, page: $0, maxEdge: maxEdge) }
+                ?? port.capture(window: window, maxEdge: maxEdge)
+            // The address may have changed while the image was taken: discard it.
+            if let host = bound.siteHost {
+                if case .failure(let refusal) = siteCheck(window, host: host) { return .failure(refusal) }
+                guard port.pageBounds(window: window) == page else {
+                    return .failure(refuse("capture_failed", "the page moved during the capture"))
+                }
+            }
             // A padded image (a window shadow) would skew every coordinate mapped from it.
             let imageAspect = Double(image.imageWidth) / Double(max(image.imageHeight, 1))
-            let windowAspect = window.bounds.width / max(window.bounds.height, 1)
+            let windowAspect = frame.width / max(frame.height, 1)
             guard abs(imageAspect - windowAspect) <= Self.aspectTolerance * windowAspect else {
                 return .failure(refuse("capture_failed", "the capture does not match the window's shape"))
             }
             return .success([
                 "png": image.png.base64EncodedString(),
                 "imageWidth": image.imageWidth, "imageHeight": image.imageHeight,
-                "pointsWidth": Int(window.bounds.width.rounded()),
-                "pointsHeight": Int(window.bounds.height.rounded()),
-                "bounds": Self.boundsJSON(window.bounds),
+                "pointsWidth": Int(frame.width.rounded()),
+                "pointsHeight": Int(frame.height.rounded()),
+                "bounds": Self.boundsJSON(frame),
             ])
         } catch let error as CaptureError {
             return .failure(refuse("capture_failed", error.message))
@@ -199,8 +216,10 @@ public struct Runner {
         guard since.isFinite, since <= now + Self.ownActionSlack, now - since <= Self.maxSinceAge else {
             return .failure(refuse("usage", "--since must be a recent time from this helper's clock"))
         }
-        if let resized = Self.resized(args, window.bounds) { return .failure(resized) }
-        let events = plan.events(window.bounds)
+        // Site-bound coordinates are relative to the page (what `capture` returned), not the window.
+        let frame = address == nil ? window.bounds : (port.pageBounds(window: window) ?? window.bounds)
+        if let resized = Self.resized(args, frame) { return .failure(resized) }
+        let events = plan.events(frame)
         if let outside = Self.firstOutside(events, window.bounds) { return .failure(outside) }
         if let chrome = Self.firstOnChrome(events, window.bounds, port.titleBarHeight(window: window)) {
             return .failure(chrome)
@@ -209,6 +228,9 @@ public struct Runner {
         if let covered = firstOccluded(events, window.id) { return .failure(covered) }
         if plan.isKeyboard, address?.isSensitive == true {
             return .failure(refuse("sensitive_page", "SOL does not type on sign-in, account, billing or app-store pages"))
+        }
+        if plan.isKeyboard, address != nil, port.focusInsidePage(window: window) != true {
+            return .failure(Self.focusOutsidePage)
         }
         if plan.isKeyboard, port.focusedElementIsSecure(pid: front.app.pid) != false {
             return .failure(refuse("secure_field", "a password field has focus, or focus could not be read"))
@@ -221,7 +243,8 @@ public struct Runner {
                            siteHost: bound.siteHost) {
             return .failure(lost)
         }
-        let bounds = port.window(id: windowId)?.bounds ?? window.bounds // re-read: the step may have moved it
+        var bounds = port.window(id: windowId)?.bounds ?? window.bounds // re-read: the step may have moved it
+        if address != nil { bounds = frame }
         return .success([
             "verb": plan.verb, "idleSeconds": idle, "finishedAt": port.now(), "bounds": Self.boundsJSON(bounds),
         ])
@@ -378,11 +401,19 @@ public struct Runner {
     /// The bound window's address field names exactly `host`, over https; unreadable
     /// or anything else is `wrong_site`. Nothing but the address field is read.
     func siteCheck(_ window: WindowInfo, host: String) -> Result<SiteAddress, Refusal> {
+        let wrong = refuse("wrong_site", "the page in front is not \(host) over https")
+        // A readable page URL decides: display text alone cannot establish https. Only when the
+        // URL is unreadable does the trimmed address-field text stand in (accepted residual).
+        if let url = port.pageURL(window: window) {
+            return SiteAddress.parse(url, host: host, requireHttps: true).map { .success($0) } ?? .failure(wrong)
+        }
         guard let text = port.addressFieldText(window: window), let address = SiteAddress.parse(text, host: host) else {
-            return .failure(refuse("wrong_site", "the page in front is not \(host) over https"))
+            return .failure(wrong)
         }
         return .success(address)
     }
+
+    static let focusOutsidePage = refuse("focus_outside_page", "keyboard focus is not inside the page")
 
     /// Before an event with an effect (not a release, drag step or pause): the address
     /// is re-read, so a tab switch or navigation mid-verb stops it. Releases always land.
@@ -397,7 +428,8 @@ public struct Runner {
         case .success(let address):
             switch event {
             case .keyDown, .text:
-                return address.isSensitive ? refuse("sensitive_page", "SOL does not type on this page") : nil
+                if address.isSensitive { return refuse("sensitive_page", "SOL does not type on this page") }
+                return port.focusInsidePage(window: window) == true ? nil : Self.focusOutsidePage
             default: return nil
             }
         }

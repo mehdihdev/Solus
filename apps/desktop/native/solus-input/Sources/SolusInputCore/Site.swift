@@ -11,10 +11,13 @@ public struct SiteAddress: Equatable {
     /// Pages where key input is refused: sign-in, account, billing, app store, OAuth.
     static let sensitivePrefixes = ["/signin", "/signup", "/user", "/account", "/billing", "/appstore", "/oauth"]
 
-    public static func parse(_ value: String, host allowed: String) -> SiteAddress? {
+    /// `requireHttps`: the value is a URL (AXURL), so an explicit `https://` is mandatory; bare
+    /// display text is accepted only as the fallback when no URL is readable.
+    public static func parse(_ value: String, host allowed: String, requireHttps: Bool = false) -> SiteAddress? {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.unicodeScalars.allSatisfy(isPlain) else { return nil }
         var rest = Substring(text)
+        if requireHttps, !text.lowercased().hasPrefix("https://") { return nil }
         if let marker = rest.range(of: "://"), rest[..<marker.lowerBound].allSatisfy(\.isLetter) {
             guard rest[..<marker.lowerBound].lowercased() == "https" else { return nil }
             rest = rest[marker.upperBound...]

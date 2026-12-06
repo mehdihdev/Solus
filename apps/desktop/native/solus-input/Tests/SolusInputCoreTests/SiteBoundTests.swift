@@ -18,7 +18,7 @@ private func firefoxPort(address: String? = onshape) -> FakePort {
     port.windows[21] = ffWindow
     port.address = address
     port.page = pageRect
-    port.image = CapturedImage(png: Data([0x89, 0x50]), imageWidth: 1000, imageHeight: 800)
+    port.image = CapturedImage(png: Data([0x89, 0x50]), imageWidth: 1000, imageHeight: 720)
     return port
 }
 
@@ -55,6 +55,15 @@ final class SiteAddressTests: XCTestCase {
                       "cad.onshape.com\nevil.io", "сad.onshape.com", "https:/cad.onshape.com", "https:///cad.onshape.com",
                       "https://https://cad.onshape.com", "cad.onshape.com\t/x", "Search with Google or enter address"] {
             XCTAssertNil(parse(value), value.debugDescription)
+        }
+    }
+
+    func testAUrlNeedsAnExplicitHttpsScheme() {
+        let host = "cad.onshape.com"
+        XCTAssertEqual(SiteAddress.parse("https://cad.onshape.com/documents/a", host: host, requireHttps: true)?.path,
+                       "/documents/a")
+        for value in ["cad.onshape.com/documents/a", "http://cad.onshape.com/", "https://evil.io/", ""] {
+            XCTAssertNil(SiteAddress.parse(value, host: host, requireHttps: true), value)
         }
     }
 
@@ -156,16 +165,16 @@ final class SiteCaptureTests: XCTestCase {
 final class SiteActTests: XCTestCase {
     func testAClickInsideThePagePostsToThePointer() {
         let port = firefoxPort()
-        let r = drive(port, ["click", "--x", "500", "--y", "300"]) // global (600, 350): inside page
+        let r = drive(port, ["click", "--x", "500", "--y", "100"]) // page-relative: global (600, 230)
         XCTAssertEqual(r["ok"] as? Bool, true, "\(r)")
         XCTAssertEqual(port.posted.count, 3)
     }
 
     func testWrongHostRefusesBeforeAnyActionForEveryVerb() {
-        for verb in [["click", "--x", "500", "--y", "300"], ["move", "--x", "500", "--y", "300"],
-                     ["scroll", "--x", "500", "--y", "300", "--dy", "3"], ["key", "--chord", "cmd+z"],
+        for verb in [["click", "--x", "500", "--y", "100"], ["move", "--x", "500", "--y", "100"],
+                     ["scroll", "--x", "500", "--y", "100", "--dy", "3"], ["key", "--chord", "cmd+z"],
                      ["type", "--text", "hi"], ["wait", "--ms", "10"],
-                     ["drag", "--x", "500", "--y", "300", "--to-x", "600", "--to-y", "400"]] {
+                     ["drag", "--x", "500", "--y", "100", "--to-x", "600", "--to-y", "200"]] {
             for address in [nil, "evil.io/x", "http://cad.onshape.com/x"] {
                 let port = firefoxPort(address: address)
                 XCTAssertEqual(code(drive(port, verb)), "wrong_site", "\(verb) \(address ?? "nil")")
@@ -174,25 +183,25 @@ final class SiteActTests: XCTestCase {
         }
     }
 
-    func testPointerTargetsOutsideThePageAreRefused() {
-        // address bar y=80, tab strip y=60, the page's top edge is 130 (global) = 80 window-relative.
-        for (x, y) in [(500, 30), (500, 10), (500, 79), (-1, 300), (1000, 300), (500, 800)] {
-            // y 10 is the title bar (window_chrome); the rest are tabs, address bar or off the window.
+    func testPointerTargetsAreRelativeToThePageAndMustStayOnIt() {
+        // (x, y) are page-relative: negative y is the address bar or tabs, past the width is off the page.
+        for (x, y) in [(500, -1), (500, -50), (500, -120), (-1, 100), (1000, 100), (500, 720), (2000, 100)] {
             let port = firefoxPort()
             let r = drive(port, ["click", "--x", "\(x)", "--y", "\(y)"])
             XCTAssertTrue(["outside_page", "out_of_bounds", "window_chrome"].contains(code(r) ?? ""), "\(x),\(y) \(r)")
             XCTAssertTrue(port.posted.isEmpty)
         }
         let port = firefoxPort()
-        XCTAssertEqual(code(drive(port, ["click", "--x", "500", "--y", "79"])), "outside_page")
-        XCTAssertEqual(code(drive(port, ["click", "--x", "500", "--y", "40"])), "outside_page") // tab strip
-        XCTAssertEqual(code(drive(port, ["click", "--x", "500", "--y", "10"])), "window_chrome") // title bar first
+        XCTAssertEqual(code(drive(port, ["click", "--x", "500", "--y", "-1"])), "outside_page")
+        XCTAssertEqual(code(drive(port, ["click", "--x", "500", "--y", "-40"])), "outside_page") // tab strip
+        XCTAssertEqual(drive(port, ["click", "--x", "0", "--y", "0"])["ok"] as? Bool, true)
+        XCTAssertEqual(port.posted.first, .mouseMove(Point(x: 100, y: 130)), "origin is the page's top-left")
     }
 
     func testEveryPointerVerbMustStayOnThePage() {
-        for verb in [["move", "--x", "500", "--y", "75"], ["scroll", "--x", "500", "--y", "75", "--dy", "3"],
-                     ["drag", "--x", "500", "--y", "300", "--to-x", "500", "--to-y", "75"],
-                     ["drag", "--x", "500", "--y", "75", "--to-x", "500", "--to-y", "300"]] {
+        for verb in [["move", "--x", "500", "--y", "-5"], ["scroll", "--x", "500", "--y", "-5", "--dy", "3"],
+                     ["drag", "--x", "500", "--y", "100", "--to-x", "500", "--to-y", "-5"],
+                     ["drag", "--x", "500", "--y", "-5", "--to-x", "500", "--to-y", "100"]] {
             let port = firefoxPort()
             XCTAssertEqual(code(drive(port, verb)), "outside_page", "\(verb)")
             XCTAssertTrue(port.posted.isEmpty)
@@ -202,7 +211,7 @@ final class SiteActTests: XCTestCase {
     func testAnUnreadablePageAreaRefusesPointerVerbsButNotKeys() {
         let port = firefoxPort()
         port.page = nil
-        XCTAssertEqual(code(drive(port, ["click", "--x", "500", "--y", "300"])), "outside_page")
+        XCTAssertEqual(code(drive(port, ["click", "--x", "500", "--y", "100"])), "outside_page")
         XCTAssertEqual(drive(port, ["key", "--chord", "cmd+z"])["ok"] as? Bool, true)
     }
 
@@ -213,7 +222,7 @@ final class SiteActTests: XCTestCase {
                 XCTAssertEqual(code(drive(port, verb)), "sensitive_page", "\(path) \(verb)")
             }
             XCTAssertTrue(port.posted.isEmpty)
-            XCTAssertEqual(drive(port, ["move", "--x", "500", "--y", "300"])["ok"] as? Bool, true, "pointer is fine")
+            XCTAssertEqual(drive(port, ["move", "--x", "500", "--y", "100"])["ok"] as? Bool, true, "pointer is fine")
         }
         let secure = firefoxPort()
         secure.secure = true
@@ -243,7 +252,7 @@ final class SiteActTests: XCTestCase {
     func testNavigatingAwayMidVerbStopsBeforeTheNextEffectiveEvent() {
         let port = firefoxPort()
         port.afterPost = { p in if p.posted.count == 1 { p.address = "evil.io/x" } }
-        let r = drive(port, ["click", "--x", "500", "--y", "300"])
+        let r = drive(port, ["click", "--x", "500", "--y", "100"])
         XCTAssertEqual(code(r), "wrong_site")
         XCTAssertEqual(r["postedEvents"] as? Int, 1) // only the move landed
         XCTAssertEqual(port.posted.count, 1)
@@ -259,9 +268,110 @@ final class SiteActTests: XCTestCase {
     func testOtherGuardsStillApplyToTheSiteBoundWindow() {
         let port = firefoxPort()
         port.windowAt = { _ in 999 }
-        XCTAssertEqual(code(drive(port, ["click", "--x", "500", "--y", "300"])), "occluded")
+        XCTAssertEqual(code(drive(port, ["click", "--x", "500", "--y", "100"])), "occluded")
         let busy = firefoxPort()
         busy.idle = 0.5
-        XCTAssertEqual(code(drive(busy, ["click", "--x", "500", "--y", "300"])), "user_active")
+        XCTAssertEqual(code(drive(busy, ["click", "--x", "500", "--y", "100"])), "user_active")
+    }
+}
+
+final class SiteUrlAndFocusTests: XCTestCase {
+    func testAReadableUrlDecidesOverTheAddressText() throws {
+        let port = firefoxPort(address: "evil.io/x")
+        port.pageURLText = "https://cad.onshape.com/documents/a"
+        XCTAssertEqual(front(invoke(port, ["identify"], within: nil))?["drivable"] as? Bool, true)
+        XCTAssertEqual(capture(port)["ok"] as? Bool, true)
+    }
+
+    func testAReadableUrlThatIsNotHttpsOnTheHostRefusesEvenWhenTheTextLooksRight() {
+        for url in ["http://cad.onshape.com/documents/a", "https://evil.io/", "https://cad.onshape.com.evil.io/",
+                    "cad.onshape.com/documents/a", "https://user@cad.onshape.com/", "https://cad.onshape.com:8443/",
+                    "about:blank", ""] {
+            let port = firefoxPort() // the display text says cad.onshape.com
+            port.pageURLText = url
+            XCTAssertEqual(code(capture(port)), "wrong_site", url)
+            XCTAssertEqual(code(drive(port, ["click", "--x", "5", "--y", "5"])), "wrong_site", url)
+            XCTAssertEqual(front(invoke(port, ["identify"], within: nil))?["reason"] as? String, "wrong_site", url)
+        }
+    }
+
+    func testSensitivityComesFromTheUrlWhenReadable() {
+        let port = firefoxPort() // text: a document
+        port.pageURLText = "https://cad.onshape.com/signin"
+        XCTAssertEqual(code(drive(port, ["type", "--text", "x"])), "sensitive_page")
+    }
+
+    func testKeyboardNeedsFocusInsideThePage() {
+        for focus in [false, nil] as [Bool?] {
+            let port = firefoxPort()
+            port.focusInPage = { focus }
+            XCTAssertEqual(code(drive(port, ["type", "--text", "x"])), "focus_outside_page")
+            XCTAssertEqual(code(drive(port, ["key", "--chord", "cmd+z"])), "focus_outside_page")
+            XCTAssertTrue(port.posted.isEmpty)
+            XCTAssertEqual(drive(port, ["click", "--x", "5", "--y", "5"])["ok"] as? Bool, true, "pointer needs no focus")
+        }
+    }
+
+    func testFocusIsReReadBeforeEachKeyDownAndText() {
+        let port = firefoxPort()
+        var reads = 0
+        port.focusInPage = { reads += 1; return reads == 1 } // fine at plan time, in the address bar by post time
+        let r = drive(port, ["type", "--text", "x"])
+        XCTAssertEqual(code(r), "focus_outside_page")
+        XCTAssertEqual(r["postedEvents"] as? Int, 0)
+        XCTAssertTrue(port.posted.isEmpty)
+    }
+}
+
+final class SiteCropTests: XCTestCase {
+    func testCaptureIsCroppedToThePageAndReportsPageGeometry() {
+        let port = firefoxPort()
+        let r = capture(port)
+        XCTAssertEqual(r["ok"] as? Bool, true, "\(r)")
+        XCTAssertEqual(port.crops, [pageRect])
+        XCTAssertEqual(r["bounds"] as? [String: Int], ["x": 100, "y": 130, "width": 1000, "height": 720])
+        XCTAssertEqual(r["pointsWidth"] as? Int, 1000)
+        XCTAssertEqual(r["pointsHeight"] as? Int, 720)
+    }
+
+    func testAnUnreadablePageAreaCapturesNothing() {
+        let port = firefoxPort()
+        port.page = nil
+        XCTAssertEqual(code(capture(port)), "capture_failed")
+        XCTAssertTrue(port.crops.isEmpty)
+    }
+
+    func testTheImageIsDiscardedWhenTheAddressChangedDuringCapture() {
+        let port = firefoxPort()
+        port.onCapture = { $0.address = "evil.io/x" }
+        let r = capture(port)
+        XCTAssertEqual(code(r), "wrong_site")
+        XCTAssertNil(r["png"])
+    }
+
+    func testTheImageIsDiscardedWhenThePageMovedDuringCapture() {
+        let port = firefoxPort()
+        port.onCapture = { $0.page = Rect(x: 100, y: 200, width: 1000, height: 650) }
+        let r = capture(port)
+        XCTAssertEqual(code(r), "capture_failed")
+        XCTAssertNil(r["png"])
+    }
+
+    func testAMismatchedCropShapeIsRefused() {
+        let port = firefoxPort()
+        port.image = CapturedImage(png: Data([1]), imageWidth: 1000, imageHeight: 800) // whole window, not the page
+        XCTAssertEqual(code(capture(port)), "capture_failed")
+    }
+
+    func testActsOnAPageUseAPageSizedResizeCheck() {
+        let port = firefoxPort()
+        let ok = invoke(port, ["act", "--bundle", firefox, "--window", "21", "--since", "990", "--pid", "55",
+                               "click", "--x", "5", "--y", "5", "--expect-width", "1000", "--expect-height", "720"],
+                        within: nil)
+        XCTAssertEqual(ok["ok"] as? Bool, true, "\(ok)")
+        let bad = invoke(port, ["act", "--bundle", firefox, "--window", "21", "--since", "990", "--pid", "55",
+                                "click", "--x", "5", "--y", "5", "--expect-width", "1000", "--expect-height", "800"],
+                         within: nil)
+        XCTAssertEqual(code(bad), "window_resized")
     }
 }

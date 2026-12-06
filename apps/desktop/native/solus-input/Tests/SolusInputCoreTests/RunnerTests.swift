@@ -37,6 +37,13 @@ final class FakePort: SystemPort {
     var address: String?
     /// The page's AXWebArea bounds; nil = unreadable.
     var page: Rect?
+    /// The AXWebArea's AXURL; nil = unreadable (the address text decides).
+    var pageURLText: String?
+    /// Whether keyboard focus is inside the page; nil = unreadable. Called once per read.
+    var focusInPage: () -> Bool? = { true }
+    /// The crops `capturePage` was asked for; `onCapture` lets a test change the world mid-capture.
+    var crops: [Rect] = []
+    var onCapture: (FakePort) -> Void = { _ in }
     static let team = "ABCDE12345"
 
     static let kicadWindow = WindowInfo(
@@ -65,6 +72,13 @@ final class FakePort: SystemPort {
     func workingDirectory(pid: Int) -> String? { cwd[pid] }
     func resolvedPath(_ path: String) -> String? { resolve(path) }
     func documentPath(window: WindowInfo) -> String? { documents[window.id] }
+    func pageURL(window: WindowInfo) -> String? { pageURLText }
+    func focusInsidePage(window: WindowInfo) -> Bool? { focusInPage() }
+    func capturePage(window: WindowInfo, page: Rect, maxEdge: Int) throws -> CapturedImage {
+        crops.append(page)
+        onCapture(self)
+        return image
+    }
     func addressFieldText(window: WindowInfo) -> String? { address }
     func pageBounds(window: WindowInfo) -> Rect? { page }
     func ownCodeSatisfies(requirement: String) -> Bool { ownRequirements.contains(requirement) }

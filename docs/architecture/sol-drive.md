@@ -124,7 +124,7 @@ Refusal codes: `usage`, `app_not_allowed`, `not_trusted`, `screen_recording_deni
 `window_mismatch`, `window_not_found`, `window_resized`, `window_chrome`, `out_of_bounds`, `occluded`,
 `bad_chord`, `chord_denied`, `bad_text`, `secure_field`, `user_active`, `focus_lost`, `stopped`,
 `capture_failed`, `outside_workspace`, `caller_untrusted`; site-bound only (§2.2): `wrong_site`,
-`outside_page`, `sensitive_page`.
+`outside_page`, `sensitive_page`, `focus_outside_page`.
 
 Known limits (documented, not hidden): letter keys map to ANSI virtual keycodes (non-US layouts may
 differ); effects outside the app are blocked structurally — plot, export, print and close-confirm all
@@ -267,32 +267,48 @@ family matches `com.google.Chrome.canary`, `com.google.Chrome.beta` and Chrome's
 **Site-bound: Firefox on cad.onshape.com** (ADR-041 amendment 2026-12-06, SOLUSDEV-331). `AppPolicy.classify`
 returns `siteBound(host: "cad.onshape.com")` for the exact bundle id `org.mozilla.firefox` and for nothing
 else (it is checked before the denylist; the denylist still lists Firefox, so any other path to it is
-denied). The host is a compiled-in constant (`SiteBoundApps`), never an argument. The helper reads the
-bound window's **address field** from the accessibility tree (the toolbar text field whose DOM id is
-`urlbar-input`; if no field carries it, the window's single toolbar text field; two candidates, an
-unreadable value or a field being edited all read as unreadable). It never uses the window title, the
-localized field description or page content. `SiteAddress.parse` accepts only `[https://]cad.onshape.com[/path]`
-(case-insensitive): any other scheme, userinfo, port, trailing dot, subdomain, lookalike or punycode form,
-whitespace or control character is refused.
+denied). The host is a compiled-in constant (`SiteBoundApps`), never an argument.
+
+_Window identity._ The AX window is tied to the CG window id exactly (`_AXUIElementGetWindow`); two windows
+at the same spot are never confused, and no exact match reads as unreadable (fail closed).
+
+_Which URL._ The helper reads the `AXURL` of the window's single `AXWebArea`. When it is readable it decides:
+it must be `https://` with the host exactly `cad.onshape.com` (no userinfo, port, trailing dot, subdomain,
+lookalike or punycode form), and display text is ignored. Only when `AXURL` is unreadable does the trimmed
+address-field text stand in (the toolbar text field whose DOM id is `urlbar-input`; if none carries it, the
+single toolbar text field; two candidates, an unreadable value or a field being edited read as unreadable);
+`SiteAddress.parse` then accepts only `[https://]cad.onshape.com[/path]`, case-insensitive, with a bare host
+taken as https because Firefox hides `https://` in display text. **Accepted residual:** on that fallback path
+the visible text, not the page's real scheme, establishes https. The title, the localized field description
+and page content are never used.
 
 - `identify`: `front` is `{"drivable": true, "binding": "site", "site": "cad.onshape.com", bundleId, name,
 pid, windowId, title, bounds, documentDir}` when the host passes; otherwise
   `{"drivable": false, "binding": "site", "reason": "wrong_site", bundleId, name}` (no pid, window or title).
-- `capture` and `act` need `--pid` (as window-bound). Before **every capture and every action** the address is
-  re-read; a mismatch or unreadable address refuses `wrong_site` with nothing captured or posted. Mid-verb it
-  is re-read before each effective event (move, press, scroll, key down, text; never before a release, drag
+- `capture` and `act` need `--pid` (as window-bound). Before **every capture and every action** the site is
+  re-read; a mismatch or unreadable site refuses `wrong_site` with nothing captured or posted. Mid-verb it is
+  re-read before each effective event (move, press, scroll, key down, text; never before a release, drag
   step or pause, so a held button or key always lands its release), stopping with `wrong_site` and
   `postedEvents`.
-- Every pointer target (click, move, drag start and end, scroll) must lie inside the window's `AXWebArea`
-  bounds, else `outside_page`; an unreadable page area refuses every pointer target. The address bar, tabs
-  and toolbar are therefore unreachable by pointer.
-- `key` and `type` are refused with `sensitive_page` when the address path (query and fragment ignored,
+- **Capture is cropped to the page** (`AXWebArea` rectangle, via the stream's `sourceRect`), so SOL never
+  sees tabs or the address bar. The reply's `bounds`, `pointsWidth` and `pointsHeight` describe the **page**,
+  and `act` coordinates (`--x/--y`, `--to-x/--to-y`, `--expect-width/--expect-height`) for a site-bound step
+  are **relative to the page's top-left**, so a point in the cropped image maps straight to a screen point.
+  An unreadable page area, or one that moved during the capture, is `capture_failed`. After the image is
+  taken the site is re-read; if it changed the image is discarded (`wrong_site`).
+- Every pointer target (click, move, drag start and end, scroll) must lie inside the page bounds, else
+  `outside_page`; an unreadable page area refuses every pointer target. The address bar, tabs and toolbar
+  are therefore unreachable by pointer.
+- `key` and `type` are refused with `sensitive_page` when the path (query and fragment ignored,
   percent-decoded, dot-segments resolved) starts with `/signin`, `/signup`, `/user`, `/account`, `/billing`,
-  `/appstore` or `/oauth`. The secure-field refusal is unchanged.
+  `/appstore` or `/oauth`, and with `focus_outside_page` unless keyboard focus is inside the page (the
+  focused element's `AXParent` chain reaches the window's single `AXWebArea`; unreadable counts as outside).
+  Focus is re-checked before each key down and text event. The secure-field refusal is unchanged.
 - The chord allowlist is unchanged, so ⌘L, ⌘T, ⌘N, ⌘W, ⌘R, ⌘Y, ⌘J, ⌘D, ⌘P, ⌘S, ⌥⌘I and the rest of the
   browser's chrome shortcuts are `chord_denied`; tests pin each.
-- Accepted residual: a browser extension could falsify the address field; the check shows the visible address
-  and cannot prove the page behind it. Another Onshape document on the same host is reachable by a click.
+- Accepted residual: a browser extension could falsify the address field and, we assume, AX attributes; the
+  check shows what the browser reports and cannot prove the page behind it. Another Onshape document on the
+  same host is reachable by a click.
 
 **Project-bound list** (`ProjectBoundApps`, compiled in; replaces `DrivableApps`): `org.kicad.kicad`,
 `org.kicad.eeschema`. These keep every M2/M3 rule in §2–§4 and still need a linked workspace.
