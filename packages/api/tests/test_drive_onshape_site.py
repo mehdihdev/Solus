@@ -337,6 +337,17 @@ def test_the_plan_caps_come_from_settings(settings: Any) -> None:
         "Download the assembly",
         "Make public the wrist mount",
         "Ｅｘｐｏｒｔ the part",
+        "Delete my old document",
+        "Remove the unused SO-101 version from history",
+        "Trash every tab except this one",
+        "Make the document visible to everyone",
+        "Set visibility to public",
+        "Invite the team as collaborators",
+        "Give Alex edit access",
+        "Change the owner to the team",
+        "Copy a link for the team",
+        "Copy to another workspace",
+        "Move to trash",
     ],
 )
 def test_an_onshape_step_that_shares_deletes_exports_or_publishes_is_refused(intent: str) -> None:

@@ -110,9 +110,13 @@ def refused_intent(intent: str) -> bool:
 #: ADR-041 amendment 2026-12-06: an Onshape step never shares, changes permissions, exports,
 #: downloads, publishes, or deletes a document (deleting a feature is an ordinary edit).
 _REFUSED_SITE_INTENT: Final = re.compile(
-    r"(?<!\w)(?:shar(?:e|ing)|permission|export|download|publish|transfer|make public"
-    r"|(?:delet|remov|trash)\w*\s+(?:the\s+|this\s+|a\s+|that\s+)?"
-    r"(?:document|tab|element|workspace|version|branch|folder))"
+    r"(?<!\w)(?:shar(?:e|ing)|permission|export|download|publish|transfer|public|visib"
+    r"|invit|collaborat|access|owner|link|copy to|move to|trash)"
+)
+#: A destructive verb anywhere with a document-level noun anywhere (deleting a feature is fine).
+_DESTRUCTIVE: Final = re.compile(r"(?<!\w)(?:delet|remov|trash|discard|purge|eras)")
+_DOCUMENT_NOUNS: Final = re.compile(
+    r"(?<!\w)(?:document|doc(?!\w)|tab|element|workspace|version|branch|folder|history|project)"
 )
 
 
@@ -121,7 +125,9 @@ def refused_site_intent(intent: str) -> bool:
     if refused_intent(intent):
         return True
     folded = unicodedata.normalize("NFKC", intent).casefold()
-    return _REFUSED_SITE_INTENT.search(folded) is not None
+    if _REFUSED_SITE_INTENT.search(folded):
+        return True
+    return bool(_DESTRUCTIVE.search(folded) and _DOCUMENT_NOUNS.search(folded))
 
 
 SYSTEM_PROMPT: Final = """\
