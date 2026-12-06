@@ -1622,3 +1622,25 @@ robot holds.
 6. *(Amended 2026-12-04, approved in-chat.)* SOL may call a design tool with `dry_run=true` itself, with no card. A dry run builds only in a hidden scratch document and writes nothing. Its check rows come back to SOL so it can fix the plan before the real call parks the one card. (Live finding: a parked card showed 1,154 mm³ of interference that SOL never saw.)
 
 **Rejected:** one card per feature, which makes a 1–3 prompt design take dozens of approvals; auto-running designs.
+
+## ADR-047: Onshape design plans (SOLUSDEV-331)
+
+**Status:** Accepted 2026-12-06 (SOLUSDEV-331; approved in-chat against the concrete text below).
+
+**Context:** ADR-046 makes a design plan one action. Onshape has no scratch document, no multi-feature transaction, and an annual API quota (about 2,500 calls per user).
+
+**Decision:**
+
+1. `onshape.build_design` takes the same `DesignPlan` as one gated action. ADR-046 items 1–4 and 6 apply unchanged.
+2. **Local preview.** The dry run and the card preview are computed in the API with OpenCascade, from the synced STEP export of the target Part Studio at its current microversion. A dry run makes no Onshape call. If no export exists at that microversion, the preview fetches one once, through the metered connector. The card says the result was previewed locally, and SOL checks the real Onshape result after the build.
+3. **Native features.** An approved plan is posted as native Onshape features (sketches, extrudes, holes, fillets, chamfers, mates) in plan order. Each feature is posted against the previous microversion, with `rejectMicroversionSkew` set. There is one feature-state check at the end.
+4. **Undo on failure.** If any feature fails, Solus deletes every feature this build added, newest first. If a delete itself fails, Solus names exactly what remains in the document. A partly built tree can be visible while the build runs; this is accepted.
+5. **Geometry selectors.** Faces and edges are picked by geometry, never by ids the model supplies (ADR-045.5). Selectors compile to Onshape queries or ids resolved from geometry.
+6. **Stale check.** The document microversion is fingerprinted at preview. If it has changed at approval, the build stops with `stale_plan`.
+7. **Contract location.** The plan format moves to `packages/contracts/python/solus_contracts/design/` (standard library only), as ADR-046.5 foresaw. The FreeCAD fork and add-on use it from there. Each CAD tool declares which ops it supports.
+8. **Assembly ops.** The plan gains `insert` (a part into an assembly) and `mate` (fastened, revolute, slider, cylindrical or planar, between geometric selectors). Onshape supports them first; FreeCAD refuses them with `unsupported_op`.
+9. **Quota pre-check.** Before posting anything, a build checks the call meter for the number of calls it will need. If the remaining allowance is too small, it refuses up front instead of failing halfway through.
+
+**Consequences:** about 15 Onshape calls for a mount (60 or more one feature per card), with no calls per dry run. A local preview can differ from Onshape on fillet or sketch-solver details; SOL's check after the build catches this.
+
+**Rejected:** one Solus FeatureScript custom feature per plan (atomic and cheapest, but one opaque feature instead of editable sketches); building on a temporary branch and merging (atomic, but leaves a version in document history and costs extra calls); FreeCAD as the Onshape preview engine (every Onshape user would need FreeCAD).
