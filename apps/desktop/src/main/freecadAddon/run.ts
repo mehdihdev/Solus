@@ -11,6 +11,8 @@ import type { CommandLine } from '../mcpRuntime/runtimeCli'
 
 /** One short JSON line; anything bigger is not our CLI. */
 export const ADDON_MAX_STDOUT_BYTES = 16 * 1024
+/** How long a stopped CLI gets to exit on SIGTERM before SIGKILL; the run settles either way. */
+export const ADDON_KILL_GRACE_MS = 3000
 const ACTIONS: readonly AddonAction[] = ['status', 'install', 'uninstall']
 
 export interface AddonChild {
@@ -64,10 +66,16 @@ export function runAddonCli(
     let bytes = 0
     let stopReason: AddonErrorCode | null = null
     let settled = false
+    let grace: ReturnType<typeof setTimeout> | undefined
     const stop = (reason: AddonErrorCode): void => {
-      if (stopReason !== null || child.pid === undefined) return
+      const pid = child.pid
+      if (stopReason !== null || pid === undefined) return
       stopReason = reason
-      deps.kill(child.pid, 'SIGTERM')
+      deps.kill(pid, 'SIGTERM')
+      grace = setTimeout(() => {
+        deps.kill(pid, 'SIGKILL')
+        settle(fail(reason))
+      }, ADDON_KILL_GRACE_MS)
     }
     const timer = setTimeout(() => stop('timeout'), deps.timeoutMs)
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -80,6 +88,7 @@ export function runAddonCli(
       if (settled) return
       settled = true
       clearTimeout(timer)
+      clearTimeout(grace)
       resolve(result)
     }
     child.on('error', () => settle(fail('unavailable')))

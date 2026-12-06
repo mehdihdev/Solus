@@ -3,7 +3,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ADDON_MAX_STDOUT_BYTES, addonArgv, runAddonCli } from './run'
+import { ADDON_KILL_GRACE_MS, ADDON_MAX_STDOUT_BYTES, addonArgv, runAddonCli } from './run'
 
 class FakeChild extends EventEmitter {
   stdout = new PassThrough()
@@ -110,6 +110,18 @@ describe('runAddonCli', () => {
     await vi.advanceTimersByTimeAsync(500)
     expect(h.kill).toHaveBeenCalledWith(55, 'SIGTERM')
     h.child.emit('close', null)
+    await expect(p).resolves.toEqual({ ok: false, code: 'timeout' })
+  })
+
+  it('escalates to SIGKILL and still settles when the child ignores SIGTERM', async () => {
+    // Phase 4 finding: a hung CLI that never closed left install/uninstall wedged until restart.
+    vi.useFakeTimers()
+    const h = harness()
+    const p = runAddonCli(base, 'install', {}, { spawn: h.spawn, kill: h.kill, timeoutMs: 500 })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(h.kill).toHaveBeenCalledWith(55, 'SIGTERM')
+    await vi.advanceTimersByTimeAsync(ADDON_KILL_GRACE_MS)
+    expect(h.kill).toHaveBeenCalledWith(55, 'SIGKILL')
     await expect(p).resolves.toEqual({ ok: false, code: 'timeout' })
   })
 
