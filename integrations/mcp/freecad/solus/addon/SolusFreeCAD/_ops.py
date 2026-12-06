@@ -12,6 +12,7 @@ from __future__ import annotations
 
 try:
     from .ops import (  # type: ignore[import-not-found,unused-ignore]
+        capabilities,
         fingerprint,
         models,
         rows,
@@ -19,8 +20,8 @@ try:
         validate,
     )
 except ImportError:
-    from solus_contracts.design import fingerprint, models, rows, validate
+    from solus_contracts.design import capabilities, fingerprint, models, rows, validate
 
     from ...ops import rpc_auth
 
-__all__ = ["fingerprint", "models", "rows", "rpc_auth", "validate"]
+__all__ = ["capabilities", "fingerprint", "models", "rows", "rpc_auth", "validate"]

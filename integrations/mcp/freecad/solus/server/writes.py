@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Final
 
+from solus_contracts.design.capabilities import check_supported
 from solus_contracts.design.fingerprint import plan_fingerprint
 from solus_contracts.design.models import DesignPlan, PlanValidationError
 from solus_contracts.design.rows import Row, render_plan_rows
@@ -48,6 +49,7 @@ def _parse_build(args: Args) -> Parsed:
     try:
         reject_non_finite(raw_plan, "$.plan")
         plan = parse_plan(raw_plan)
+        check_supported(plan, "freecad")  # ADR-047.8: no assembly ops here
         render_plan_rows(plan)  # a plan that cannot be reviewed in full never runs
     except PlanValidationError as error:
         raise _plan_error(error) from None

@@ -208,6 +208,20 @@ def test_build_design_needs_exactly_one_precondition_and_clean_flags(
         assert addon.calls == []
 
 
+def test_an_assembly_op_is_unsupported_in_freecad_and_never_reaches_the_add_on(
+    tmp_path: Path,
+) -> None:
+    """ADR-047.8: insert/mate are Onshape-only; FreeCAD refuses them before anything runs."""
+    plan = camera_mount_plan()
+    plan["ops"][-1] = {"id": "mount_in", "op": "insert", "body": "mount"}  # replaces the save
+    with fake_addon() as addon:
+        result = _invoke(addon, tmp_path, "build_design", _build_args(plan=plan))
+
+        assert text_of(result).startswith("invalid_plan: ")
+        assert "unsupported_op" in text_of(result)
+        assert addon.calls == []
+
+
 def test_an_invalid_plan_never_reaches_the_add_on(tmp_path: Path) -> None:
     plan = camera_mount_plan()
     plan["ops"][2]["length_mm"] = float("nan")

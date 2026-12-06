@@ -193,10 +193,12 @@ with issue `unsupported_op` at `ops[i].op`, before anything else runs.
 | `op`        | const    | `"mate"`                                                                                         |
 | `kind`      | enum     | `fastened`, `revolute`, `slider`, `cylindrical`, `planar`                                        |
 | `moving`    | MateSide | `{instance: Ref to an earlier insert, face: FaceSelector}`; this instance is moved               |
-| `fixed`     | MateSide | `{instance: Ref to an earlier insert or the literal "existing:<part name>", face: FaceSelector}` |
+| `fixed`     | MateSide     | `{instance: Ref to an earlier insert}` or `{part: name of an existing assembly part}` (exactly one), plus `face` |
 | `offset_mm` | number   | optional, −2000..2000, default 0: gap along the fixed face's normal                              |
 | `label`     | string   | optional                                                                                         |
 
+A side naming both or neither of `instance` and `part` is `conflicting_fields` / `missing_field`;
+a mate of an instance to itself is `bad_value`. Mate selectors take no `of` (`unknown_field`).
 Selectors in a `mate` are in the **assembly** frame as previewed (each instance's part geometry
 under its current transform). Alignment: the moving face's outward normal is turned to oppose the
 fixed face's normal and the face points (each selector's resolved point) are made coincident, then

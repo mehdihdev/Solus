@@ -401,10 +401,14 @@ Dry run output: `{dry_run:true, document, path, exists:boolean, would_overwrite:
 
 ## 3. DesignPlan
 
-The plan format lives in the fork for now (ADR-046.5): reference implementation
-`integrations/mcp/freecad/solus/ops/` (stdlib only, so the same validator runs in the fork and
-inside FreeCAD's bundled Python), schema `plan_schema.json` beside it. It is promoted to
-`packages/contracts/` (tier 2) when Onshape adopts it.
+The plan format is the `solus_contracts.design` contract (ADR-047.7, promoted from the fork as
+ADR-046.5 foresaw): `packages/contracts/python/solus_contracts/design/` (stdlib only, so the same
+validator runs in the API, the fork and inside FreeCAD's bundled Python), schema `plan_schema.json`
+beside it. The fork's launcher puts the contracts on its import path; the add-on build copies them
+into the add-on's `ops/`. The assembly ops `insert` and `mate` (ADR-047.8,
+`docs/api/onshape-design.md` section 3.1) are part of the contract but **unsupported in FreeCAD**:
+a plan containing one is `invalid_plan` `unsupported_op` at `ops[i].op`, refused by the fork and
+again by the add-on before anything runs.
 
 ```json
 {
@@ -800,7 +804,7 @@ Raised as `<code>: <fixed explanation>` (section 1). The first five are the stab
 `forward_reference`, `wrong_reference_kind`, `bad_constraint`, `preview_too_large`,
 `save_not_last`, `save_needs_path`, `bad_path`, `string_too_long`, `bad_value`, `bad_text`,
 `bad_geometry`, `conflicting_fields`, `too_many_items`, `plan_too_large`, `unknown_op`,
-`holes_overlap`.
+`holes_overlap`, `unsupported_op`, `assembly_op_order`.
 
 Fixed explanations only: no paths, design contents or ingested text are ever embedded in an
 error message.

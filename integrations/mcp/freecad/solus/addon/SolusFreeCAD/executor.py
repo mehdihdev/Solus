@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import args, documents, fc, features, paths, place, present, preview, protocol, sketch, state
-from ._ops import fingerprint, models, rows, validate
+from ._ops import capabilities, fingerprint, models, rows, validate
 from .context import BuildContext
 from .selectors import SelectorError
 
@@ -79,7 +79,9 @@ def run_ops(ctx: BuildContext) -> list[dict[str, Any]]:
 
 def _parse_plan(raw: Any) -> models.DesignPlan:
     try:
-        return validate.parse_plan(raw)
+        plan = validate.parse_plan(raw)
+        capabilities.check_supported(plan, "freecad")  # ADR-047.8: the fork checks first too
+        return plan
     except models.PlanValidationError as error:
         raise protocol.AddonError(protocol.CODE_INVALID_PLAN, error.to_details()) from None
 
