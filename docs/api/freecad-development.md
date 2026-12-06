@@ -593,7 +593,7 @@ A ref to a missing geometry, a part the type lacks, or the wrong arity or type i
 | ------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
 | `body`        | id                 | a body-defining op                                                                                                               |
 | `face`        | FaceSelector       | the face to drill from; the hole axis is the negative outward normal                                                             |
-| `positions`   | array of `[x,y,z]` | 1..32 coordinate points, projected onto the face plane; each hole, rim and centre (the counterbore's when larger), must lie on the face: else `op_failed` `position_outside_face` (centre off the face), `hole_crosses_face_edge` (centre on it, rim over its edge) or `position_in_face_opening` (centre or rim in an opening such as an existing hole); `details.position` is the failing index |
+| `positions`   | array of `[x,y,z]` | 1..32 coordinate points, projected onto the face plane; positions closer together than the widest cut are refused as `invalid_plan` `holes_overlap`; each hole's centre and rim (24 points sampled around the counterbore's rim when larger) must lie on the face: else `op_failed` `position_outside_face` (centre off the face), `hole_crosses_face_edge` (centre on it, rim over its edge) or `position_in_face_opening` (centre or rim in an opening such as an existing hole); `details.position` is the failing index |
 | `diameter_mm` | number             | dimension                                                                                                                        |
 | `depth_mm`    | number             | dimension; exactly one of `depth_mm` and `through_all`                                                                           |
 | `through_all` | boolean            | `true`; `false` counts as absent                                                                                                 |
@@ -763,11 +763,11 @@ named constants in `solus/ops/models.py` (and server-side equivalents), never ma
 Raised as `<code>: <fixed explanation>` (section 1). The first five are the stable core.
 
 | Code                     | Meaning                                                                            | `details`                                                                            |
-| ------------------------ | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | -------------- | ------------------- | --------- | ---------------- |
+| ------------------------ | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `invalid_plan`           | the plan or arguments fail validation; nothing ran                                 | `{"issues":[{"path":"ops[3].length_mm","code":"out_of_range"}]}` (at most 20 issues) |
 | `op_failed`              | an op failed while building; the whole transaction was aborted                     | `{"op_id":"pad_base","op":"pad","reason":"recompute_failed","committed":false}`      |
 | `stale_plan`             | the document changed since the preview (fingerprint mismatch); nothing was written | `{}`                                                                                 |
-| `addon_unavailable`      | the add-on is not running, unauthorised, mismatched or cannot do this headless     | `{"reason":"not_running"                                                             | "unauthorized" | "protocol_mismatch" | "timeout" | "gui_required"}` |
+| `addon_unavailable`      | the add-on is not running, unauthorised, mismatched or cannot do this headless     | `{"reason": …}`, one of `not_running`, `unauthorized`, `protocol_mismatch`, `timeout`, `gui_required` |
 | `path_outside_workspace` | a path is outside the linked workspace, absolute, traversing or a symlink          | `{}`                                                                                 |
 | `document_not_found`     | no open document by that name                                                      | `{}`                                                                                 |
 | `object_not_found`       | no object by that exact name in the document                                       | `{}`                                                                                 |
@@ -785,7 +785,8 @@ Raised as `<code>: <fixed explanation>` (section 1). The first five are the stab
 `out_of_range`, `not_finite`, `too_many_ops`, `duplicate_id`, `dangling_reference`,
 `forward_reference`, `wrong_reference_kind`, `bad_constraint`, `preview_too_large`,
 `save_not_last`, `save_needs_path`, `bad_path`, `string_too_long`, `bad_value`, `bad_text`,
-`bad_geometry`, `conflicting_fields`, `too_many_items`, `plan_too_large`, `unknown_op`.
+`bad_geometry`, `conflicting_fields`, `too_many_items`, `plan_too_large`, `unknown_op`,
+`holes_overlap`.
 
 Fixed explanations only: no paths, design contents or ingested text are ever embedded in an
 error message.

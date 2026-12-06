@@ -435,7 +435,7 @@ def test_edge_and_position_counts() -> None:
     assert _issue(plan) == ("$.ops[5].positions", "out_of_range")
     _op(plan, "screws")["positions"] = [[0, 0, 5]] * 33
     assert _issue(plan) == ("$.ops[5].positions", "too_many_items")
-    _op(plan, "screws")["positions"] = [[0, 0, 5]] * 32
+    _op(plan, "screws")["positions"] = [[10 * i, 0, 5] for i in range(32)]
     parse_plan(plan)
 
 
@@ -797,3 +797,30 @@ def test_label_length_bound() -> None:
     parse_plan(plan)
     _op(plan, "mount")["label"] = ""
     assert _issue(plan)[0] == "$.ops[0].label"
+
+
+def test_holes_that_overlap_each_other_are_refused() -> None:
+    """Phase 4 finding: two positions closer than a hole's width cut one merged hole, not two."""
+    plan = camera_mount_plan()
+    hole = _op(plan, "screws")
+    first = hole["positions"][0]
+    hole["positions"] = [first, [first[0] + 1.0, first[1], first[2]]]
+    index = plan["ops"].index(hole)
+    assert _issue(plan) == (f"$.ops[{index}].positions[1]", "holes_overlap")
+
+    hole["positions"] = [first, first]
+    assert _issue(plan) == (f"$.ops[{index}].positions[1]", "holes_overlap")
+
+
+def test_a_counterbore_widens_the_spacing_holes_need() -> None:
+    plan = camera_mount_plan()
+    hole = _op(plan, "screws")
+    del hole["counterbore"]
+    first = hole["positions"][0]
+    gap = hole["diameter_mm"] + 0.5
+    hole["positions"] = [first, [first[0] + gap, first[1], first[2]]]
+    parse_plan(plan)
+
+    hole["counterbore"] = {"diameter_mm": gap + 1, "depth_mm": 1}
+    index = plan["ops"].index(hole)
+    assert _issue(plan) == (f"$.ops[{index}].positions[1]", "holes_overlap")

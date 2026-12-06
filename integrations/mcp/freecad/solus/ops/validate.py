@@ -612,6 +612,15 @@ def _counterbore(obj: _Obj, hole_diameter: float, blind_depth: float | None) -> 
     return Counterbore(diameter_mm=diameter, depth_mm=depth)
 
 
+def _check_spacing(positions: tuple[Vec3, ...], width: float, path: str) -> None:
+    """Holes of one op must not overlap: two centres closer than the widest cut merge into one
+    hole (Phase 4 finding). World distance is used, so the check never refuses a valid plan."""
+    for later in range(1, len(positions)):
+        for earlier in range(later):
+            if math.dist(positions[earlier], positions[later]) < width:
+                raise _fail(f"{path}[{later}]", "holes_overlap")
+
+
 def _hole(obj: _Obj, ident: str) -> Op:
     body = _matching(obj.raw("body"), obj.at("body"), _ID, MAX_ID)
     face = _face_selector(obj.raw("face"), obj.at("face"))
@@ -622,6 +631,8 @@ def _hole(obj: _Obj, ident: str) -> Op:
     diameter = obj.dim("diameter_mm")
     depth, through = _exclusive_depth(obj)
     counterbore = _counterbore(obj, diameter, depth)
+    width = counterbore.diameter_mm if counterbore is not None else diameter
+    _check_spacing(positions, width, obj.at("positions"))
     return Hole(
         id=ident,
         body=body,

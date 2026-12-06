@@ -120,7 +120,7 @@ def test_defaults_do_not_change_the_fingerprint() -> None:
         lambda p: p["ops"][0].__setitem__("label", "x"),
         lambda p: p.__setitem__("document", "Other"),
         lambda p: p.__setitem__("title", "Other"),
-        lambda p: p["ops"][5]["positions"].append([6, 6, 5]),
+        lambda p: p["ops"][5]["positions"].append([20, 20, 5]),
         lambda p: p["ops"].pop(),
     ],
 )
