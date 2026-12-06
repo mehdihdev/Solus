@@ -13,12 +13,14 @@ import re
 from collections.abc import Mapping
 from typing import Any, Final
 
+from ..ops.models import MAX_POSITIONS
+
 MAX_DETAILS_BYTES: Final = 2048
 MAX_ISSUES: Final = 20
 _TOKEN: Final = re.compile(r"^[A-Za-z0-9_.:$\[\]-]{1,64}$")
 _DETAIL_KEYS: Final = frozenset({"issues", "op_id", "op", "reason", "committed", "position"})
-#: Highest hole position index a plan may carry (the plan schema caps positions at 32).
-MAX_POSITION: Final = 63
+#: Highest hole position index a plan may carry.
+MAX_POSITION: Final = MAX_POSITIONS - 1
 
 EXPLANATIONS: Final[dict[str, str]] = {
     "invalid_plan": "the plan or arguments failed validation; nothing ran",

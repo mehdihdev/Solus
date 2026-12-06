@@ -51,6 +51,8 @@ def build_body(ctx: BuildContext, op: models.Body) -> None:
         ]
         if not found:
             raise protocol.AddonError(protocol.CODE_OBJECT_NOT_FOUND)
+        if len(found) > 1:  # two bodies share that Name/Label: never guess which one to edit
+            raise protocol.op_failed("selector_ambiguous")
         body = found[0]
     else:
         body = ctx.doc.addObject(state.BODY_TYPE, BODY_LABEL)
@@ -79,7 +81,8 @@ def build_import_step(ctx: BuildContext, op: models.ImportStep) -> None:
 def _read_step(source: Path, op: models.ImportStep) -> Any:
     try:
         shape = fc.Part.read(str(source))
-    except Exception:  # noqa: BLE001 - OCC raises its own types for a bad file
+    except Exception as error:  # noqa: BLE001 - OCC raises its own types for a bad file
+        fc.App.Console.PrintWarning(f"[Solus] STEP import failed: {type(error).__name__}\n")
         raise protocol.op_failed("step_import_failed", op_id=op.id, op=op.OP) from None
     solids = list(shape.Solids)
     if not solids:
@@ -154,7 +157,6 @@ def _local_point(point: Any, frame: tuple[Any, Any, Any, Any]) -> tuple[Any, tup
 
 
 def _hole_sketch(
-    ctx: BuildContext,
     body: Any,
     op: models.Hole,
     name: str,
@@ -210,13 +212,13 @@ def build_hole(ctx: BuildContext, op: models.Hole) -> None:
         if miss is not None:
             raise protocol.op_failed(miss, op_id=op.id, op=op.OP, position=index)
         centres.append(local)
-    sketch = _hole_sketch(ctx, body, op, "hole", frame, centres, op.diameter_mm / 2.0)
+    sketch = _hole_sketch(body, op, "hole", frame, centres, op.diameter_mm / 2.0)
     last = _pocket(
         ctx, body, sketch, op, f"{op.id}_hole", through_all=op.through_all, depth_mm=op.depth_mm
     )
     if op.counterbore is not None:
         bore = op.counterbore
-        wide = _hole_sketch(ctx, body, op, "bore", frame, centres, bore.diameter_mm / 2.0)
+        wide = _hole_sketch(body, op, "bore", frame, centres, bore.diameter_mm / 2.0)
         last = _pocket(
             ctx, body, wide, op, f"{op.id}_bore", through_all=False, depth_mm=bore.depth_mm
         )

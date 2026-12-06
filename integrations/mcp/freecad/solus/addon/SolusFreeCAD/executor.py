@@ -55,7 +55,11 @@ def _run_op(ctx: BuildContext, op: models.Op, builder: Builder) -> None:
         raise
     except SelectorError as error:
         raise protocol.op_failed(error.reason, op_id=op.id, op=op.OP) from None
-    except Exception:  # noqa: BLE001 - FreeCAD raises its own exception types
+    except Exception as error:  # noqa: BLE001 - FreeCAD raises its own exception types
+        # Logged in FreeCAD's own console only: the client gets the stable reason, never the text.
+        fc.App.Console.PrintWarning(
+            f"[Solus] op {op.id} ({op.OP}) failed: {type(error).__name__}: {error}\n"
+        )
         raise protocol.op_failed("recompute_failed", op_id=op.id, op=op.OP) from None
 
 

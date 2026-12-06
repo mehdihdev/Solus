@@ -162,10 +162,8 @@ def _decode(raw: bytes) -> dict[str, Any]:
     """The add-on's JSON envelope: the result object, or the typed error it carries."""
     try:
         params, _method = xmlrpc.client.loads(raw)
-    except xmlrpc.client.Fault:
-        # Fault -32601 is an add-on lacking the method; any other fault is equally not our protocol.
-        raise _protocol_mismatch() from None
     except Exception:
+        # A Fault (-32601: an add-on lacking the method) or a malformed body: not our protocol.
         raise _protocol_mismatch() from None
     if len(params) != 1 or not isinstance(params[0], str):
         raise _protocol_mismatch()
