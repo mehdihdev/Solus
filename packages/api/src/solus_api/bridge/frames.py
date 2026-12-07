@@ -13,7 +13,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -276,6 +276,10 @@ def _parse_payload(frame_type: str, data: dict[str, Any]) -> InboundFrame | Fram
     raise AssertionError(f"unhandled inbound type {frame_type!r}")  # pragma: no cover
 
 
+#: Frames whose size is bounded by the tool_result cap, not the control cap.
+_BULK_TYPES: Final = frozenset({"tool_result", "artifact_chunk"})
+
+
 def parse_frame(
     raw: str | bytes,
     *,
@@ -304,7 +308,9 @@ def parse_frame(
     if frame_type not in INBOUND_TYPES:
         return UnknownFrame(type=frame_type)
     cap = hello_cap if (frame_type == "hello" and hello_cap is not None) else control_cap
-    if frame_type != "tool_result" and size > cap:
+    # Bulk frames ride the tool_result cap checked above (bridge-protocol.md §6 and the
+    # artifact amendment: 512 KiB chunks "comfortably under the 1 MiB frame cap").
+    if frame_type not in _BULK_TYPES and size > cap:
         return FrameViolation(
             kind="oversize", reason=f"control frame of {size} bytes exceeds the cap"
         )
