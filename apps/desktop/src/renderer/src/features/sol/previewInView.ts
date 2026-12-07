@@ -5,8 +5,20 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { CommandApprovalContext } from './commandHotkey'
 
-/** At least this fraction of the bounded preview region must be visible. */
+/** At least this fraction of the bounded preview region must be visible — or, for a
+ *  region taller than the viewport (SOLUSDEV-331: a long plan step in the pill), it
+ *  must fill at least this fraction of the viewport. */
 export const IN_VIEW_RATIO = 0.5
+
+/** Fire often enough that a tall region filling half the viewport is noticed. */
+const THRESHOLDS = Array.from({ length: 21 }, (_, i) => i / 20)
+
+function isInView(entry: IntersectionObserverEntry): boolean {
+  if (!entry.isIntersecting) return false
+  if (entry.intersectionRatio >= IN_VIEW_RATIO) return true
+  const rootHeight = entry.rootBounds?.height ?? 0
+  return rootHeight > 0 && (entry.intersectionRect?.height ?? 0) >= rootHeight * IN_VIEW_RATIO
+}
 
 /** Watch an element; report whether it is in view. Returns the disconnect. */
 export type ObserveInView = (element: Element, onChange: (inView: boolean) => void) => () => void
@@ -18,10 +30,10 @@ export const observeInView: ObserveInView = (element, onChange) => {
   const observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
-        onChange(entry.isIntersecting && entry.intersectionRatio >= IN_VIEW_RATIO)
+        onChange(isInView(entry))
       }
     },
-    { threshold: [0, IN_VIEW_RATIO] }
+    { threshold: THRESHOLDS }
   )
   observer.observe(element)
   return () => observer.disconnect()
