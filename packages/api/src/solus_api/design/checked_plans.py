@@ -23,10 +23,14 @@ MAX_ENTRIES: Final = 512
 _STAGING_OPS: Final = frozenset({"import_step", "place", "save"})
 
 
+def build_ops(plan: DesignPlan) -> DesignPlan:
+    """The plan with only the ops Onshape builds (the local staging ops dropped)."""
+    return replace(plan, ops=tuple(op for op in plan.ops if op.OP not in _STAGING_OPS))
+
+
 def build_ops_key(plan: DesignPlan) -> str:
     """The fingerprint of the ops Onshape builds, with no title or document."""
-    ops = tuple(op for op in plan.ops if op.OP not in _STAGING_OPS)
-    return plan_fingerprint(replace(plan, title="", document="", ops=ops))
+    return plan_fingerprint(replace(build_ops(plan), title="", document=""))
 
 
 @dataclass(frozen=True)

@@ -47,7 +47,7 @@ from solus_api.agent.drive.executor import (
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import ToolException
 from solus_api.agent.tools.untrusted import redact_text
-from solus_api.design.checked_plans import CheckedPlan
+from solus_api.design.checked_plans import CheckedPlan, build_ops
 
 logger = logging.getLogger("solus.drive")
 
@@ -298,11 +298,12 @@ class DriveStepTool:
         # `site` only when set: a window-bound step's stored shape is unchanged.
         stored["window"] = window.model_dump(exclude={"site"} if window.site is None else None)
         if parsed.plan is not None:
-            stored["checks"] = list(self._checked_plan(parsed.plan).warnings)
+            plan = _onshape_plan(parsed.plan)
+            stored["plan"] = plan.to_dict()
+            stored["checks"] = list(self._checked_plan(plan).warnings)
         return stored
 
-    def _checked_plan(self, data: dict[str, Any]) -> CheckedPlan:
-        plan = _onshape_plan(data)
+    def _checked_plan(self, plan: DesignPlan) -> CheckedPlan:
         found = self._checked(plan) if self._checked is not None else None
         if found is None:
             raise ToolException(PLAN_NOT_CHECKED, code=ToolErrorCode.INVALID_ARGS)
@@ -516,14 +517,22 @@ class DriveStepTool:
 
 
 def _onshape_plan(data: dict[str, Any]) -> DesignPlan:
-    """The plan, validated as the build tools validate it, and buildable in Onshape."""
+    """The plan, validated as the build tools validate it, keeping only the ops Onshape
+    builds: the dry run's local staging ops (reference STEP import, place, save) never
+    reach Onshape, so the card, the stored plan and the loop all leave them out."""
     try:
-        plan = parse_plan(data)
+        plan = build_ops(parse_plan(data))
         check_supported(plan, ONSHAPE)
     except PlanValidationError as error:
         raise ToolException(
             f"The plan failed validation. Fix: {error}", code=ToolErrorCode.INVALID_ARGS
         ) from None
+    if not plan.ops:
+        raise ToolException(
+            "The plan has nothing for Onshape to build: add the design's ops, not only "
+            "the local STEP import, place and save",
+            code=ToolErrorCode.INVALID_ARGS,
+        )
     return plan
 
 

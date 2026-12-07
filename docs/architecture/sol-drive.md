@@ -574,7 +574,10 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   plan there. The bind needs `binding: "site"` with `site` equal to the stored site; Firefox on
   another page keeps the focus wait going (activating Firefox shows its last key window first
   while the person switches to Onshape; nothing is captured or posted), and if it is still on
-  another page when the wait runs out the step ends `refused/wrong_site` (SOLUSDEV-331). Sentences: `wrong_site`,
+  another page when the wait runs out the step ends `refused/wrong_site` (SOLUSDEV-331).
+  The step keeps only the ops Onshape builds: the dry run's local staging ops (`import_step`,
+  `place`, `save`) are dropped before the card, the stored plan and the loop (the checked-plan
+  key already ignores them); a plan with nothing left to build is `invalid_args`. Sentences: `wrong_site`,
   `outside_page`, `sensitive_page`, `focus_outside_page`. An onshape intent that shares, changes permissions, exports, downloads, publishes or deletes a document (`refused_site_intent`; deleting a feature is an ordinary edit) is `invalid_args` before any card, and the loop refuses it again before binding (`intent_refused`). Events carry `app: "onshape"`,
   `binding: "site"`.
 - **Plan budget**: `Budget.for_plan(n)` adds 6 actions, 40 s and 150k input tokens per op to the

@@ -162,9 +162,23 @@ def test_a_plan_nobody_dry_ran_is_refused_before_any_card() -> None:
     assert "design.dry_run" in str(caught.value)
 
 
-def test_a_plan_with_an_op_onshape_cannot_build_is_refused() -> None:
+async def test_the_local_staging_ops_of_a_dry_run_plan_never_reach_onshape() -> None:
+    # SOLUSDEV-331 rehearsal: SOL hands drive.step the plan exactly as it dry-ran it, with the
+    # reference STEP import; the step keeps only the ops Onshape builds (card, store, loop).
     plan, _ = mount_plan()
-    staged = replace(plan, ops=(ImportStep(id="i", path="/x.step", name="X"), *plan.ops))
+    staged = replace(plan, ops=(ImportStep(id="i", path="cad/wrist.step", name="X"), *plan.ops))
+    plans = CheckedPlans()
+    plans.record(USER, staged, [])
+    t = _tool(Runner(outcome()), plans)
+    stored = t.stored_args({**ARGS, "plan": staged.to_dict()})
+    assert stored["plan"] == plan.to_dict()
+    rows = await t.preview(stored)
+    assert not any("wrist.step" in r["after"] for r in rows)
+
+
+def test_a_plan_with_nothing_for_onshape_to_build_is_refused() -> None:
+    plan, _ = mount_plan()
+    staged = replace(plan, ops=(ImportStep(id="i", path="cad/wrist.step", name="X"),))
     plans = CheckedPlans()
     plans.record(USER, staged, [])
     with pytest.raises(ToolException):
