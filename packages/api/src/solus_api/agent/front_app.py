@@ -43,7 +43,12 @@ _WINDOW_NOTE: Final = f'{_OPENING}{_ROUTES}with app "front"{_DRIVE_TAIL}'
 _PROJECT_NOTE: Final = f'{_OPENING}{_ROUTES}with app "kicad"{_DRIVE_TAIL}'
 #: ADR-041 amendment (2026-12-06): Onshape in Firefox, bound to cad.onshape.com.
 _SITE_NOTE: Final = (
-    f"{_OPENING}It is Onshape in Firefox. To build or change a design there, use the routes in "
+    f"{_OPENING}It is Onshape in Firefox: Solus checked that the window shows a page of "
+    "cad.onshape.com. The title starts with the open document's name, which keeps the "
+    'extension of a file imported into it (such as ".step"); that document is where to '
+    "build, and a new Part Studio is a new tab in it. Do not ask the person to bring Onshape "
+    "forward before proposing the step: after they press Run, the step waits a few seconds "
+    "for them to click into the window. To build or change a design there, use the routes in "
     "this order: first the onshape.* tools (its API). If they are unavailable or report the "
     "API quota used up, check the complete DesignPlan with design.dry_run using cad freecad "
     "against the local STEP files of the parts it mounts to, fix what the checks show, then "

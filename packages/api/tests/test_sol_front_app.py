@@ -397,3 +397,12 @@ def test_onshape_in_firefox_routes_api_then_a_checked_plan_then_driving() -> Non
         "project_bound": False,
         "drivable": True,
     }
+
+
+def test_onshape_note_says_the_title_names_the_document_and_run_waits_for_focus() -> None:
+    # Live rehearsal 2026-12-06: an imported document titled "SO101 Assembly.step" read as a
+    # STEP file, and SOL asked for Onshape to be brought forward instead of proposing the step.
+    note = route_note(FrontAppBinding.model_validate(ONSHAPE_FRONT))
+    assert "document's name" in note and ".step" in note
+    assert "new tab" in note
+    assert "do not ask" in note.lower() and "Run" in note
