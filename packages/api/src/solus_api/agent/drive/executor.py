@@ -341,6 +341,8 @@ class DriveExecutor:
             if bound:
                 return identity
             if self._clock() - run.started >= self._budget.focus_wait_seconds:
+                if identity.reason == "wrong_site" and isinstance(target, WindowBinding):
+                    raise _Stop("refused", "wrong_site")
                 raise _Stop("not_in_front")
             await self._sleep(_FOCUS_POLL_SECONDS)
 
@@ -504,14 +506,14 @@ def _project_bound(identity: Identity, drivable: frozenset[str]) -> bool:
 
 def _window_bound(identity: Identity, window: WindowBinding) -> bool:
     """sol-drive.md §2.2 bind for `front`: exactly the confirmed window, or stop.
-    Nothing in front, or Solus itself (the pill), means keep waiting."""
+    Nothing in front, Solus itself (the pill), or Firefox on another page (its last key
+    window shows first while the person switches to Onshape) means keep waiting; `_bind`
+    refuses `wrong_site` if Firefox is still on another page when the wait runs out."""
     bundle = identity.bundle_id
     if bundle is None or is_solus(bundle):
         return False
     if identity.reason == "denied":
         raise _Stop("refused", "app_denied")
-    if window.site is not None and bundle == window.bundle_id and identity.reason == "wrong_site":
-        raise _Stop("refused", "wrong_site")
     expected = "window" if window.site is None else "site"
     if bundle != window.bundle_id or not identity.allowed or identity.binding != expected:
         return False

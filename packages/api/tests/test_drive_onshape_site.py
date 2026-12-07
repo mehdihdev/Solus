@@ -253,12 +253,27 @@ async def test_a_site_step_binds_only_onshape_in_the_stored_firefox_window() -> 
     assert SITE_RULES in model.calls[0]["system"] and SYSTEM_PROMPT in model.calls[0]["system"]
 
 
-async def test_firefox_on_another_site_is_refused_before_any_capture() -> None:
+async def test_firefox_left_on_another_site_is_refused_before_any_capture() -> None:
+    clock = Clock()
+
+    async def tick(seconds: float) -> None:
+        clock.now += seconds
+
     wrong = _site(allowed=False, window_id=None, pid=None, site=None, reason="wrong_site")
     port, model = FakePort(identities=[wrong]), FakeModel([])
-    result = await executor(port, model)[0].run("Open the Part Studio", WINDOW)
+    run = DriveExecutor(port, model, budget=Budget(), clock=clock, sleep=tick)
+    result = await run.run("Open the Part Studio", WINDOW)
     assert (result.outcome, result.code) == ("refused", "wrong_site")
     assert port.captures == 0 and model.calls == []
+
+
+async def test_another_firefox_window_in_front_while_the_person_switches_keeps_waiting() -> None:
+    # SOLUSDEV-331 rehearsal: activating Firefox shows its last key window (another site)
+    # for a moment before the Onshape window is raised; that is not a refusal.
+    wrong = _site(allowed=False, window_id=None, pid=None, site=None, reason="wrong_site")
+    port, model = FakePort(identities=[wrong, wrong, _site()]), FakeModel([click((20, 40))])
+    result = await executor(port, model)[0].run("Open the Part Studio", WINDOW)
+    assert result.outcome == "done"
 
 
 async def test_a_window_bound_firefox_never_satisfies_a_site_step() -> None:
