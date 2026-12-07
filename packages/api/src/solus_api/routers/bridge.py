@@ -526,6 +526,7 @@ async def _handle_parsed(
     """→ (reply frame, counts-as-violation). Oversize raises 4413."""
     if isinstance(frame, FrameViolation):
         if frame.kind == "oversize":
+            logger.warning("bridge session %s closed 4413: %s", session.session_id, frame.reason)
             raise _CloseError(CLOSE_OVERSIZE)
         logger.warning("bridge session %s dropped frame: %s", session.session_id, frame.reason)
         return None, True
