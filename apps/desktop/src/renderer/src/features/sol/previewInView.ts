@@ -5,33 +5,39 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { CommandApprovalContext } from './commandHotkey'
 
-/** At least this fraction of the bounded preview region must be visible — or, for a
- *  region taller than the viewport (SOLUSDEV-331: a long plan step in the pill), it
- *  must fill at least this fraction of the viewport. */
+/** At least this fraction of the bounded preview region must be visible. A region taller
+ *  than the viewport (SOLUSDEV-331: a long plan step in the pill) can never be, so it counts
+ *  once both its top and its bottom edge have been on screen (judged from the clipped
+ *  intersection) — it was scrolled through, not merely glimpsed. */
 export const IN_VIEW_RATIO = 0.5
 
-/** Fire often enough that a tall region filling half the viewport is noticed. */
-const THRESHOLDS = Array.from({ length: 21 }, (_, i) => i / 20)
+/** Sub-pixel layout tolerance when matching an edge. */
+const EDGE_SLACK_PX = 1
 
-function isInView(entry: IntersectionObserverEntry): boolean {
-  if (!entry.isIntersecting) return false
-  if (entry.intersectionRatio >= IN_VIEW_RATIO) return true
-  const rootHeight = entry.rootBounds?.height ?? 0
-  return rootHeight > 0 && (entry.intersectionRect?.height ?? 0) >= rootHeight * IN_VIEW_RATIO
-}
-
-/** Watch an element; report whether it is in view. Returns the disconnect. */
-export type ObserveInView = (element: Element, onChange: (inView: boolean) => void) => () => void
+/** Fire every 1% so an edge of a tall region is noticed soon after it enters the view. */
+const THRESHOLDS = Array.from({ length: 101 }, (_, i) => i / 100)
 
 /** The real observer. Without IntersectionObserver nothing is ever reported in
  *  view, so the shortcut fails closed (the Approve button still works). */
 export const observeInView: ObserveInView = (element, onChange) => {
   if (typeof IntersectionObserver === 'undefined') return () => undefined
+  let sawTop = false
+  let sawBottom = false
+  const isInView = (entry: IntersectionObserverEntry): boolean => {
+    if (!entry.isIntersecting) return false
+    if (entry.intersectionRatio >= IN_VIEW_RATIO) return true
+    // Judge the edges from the clipped intersection, so a scroll container that hides
+    // part of the window does not count as "on screen".
+    const box = entry.boundingClientRect
+    const shown = entry.intersectionRect
+    if (!box || !shown) return false
+    sawTop ||= shown.top <= box.top + EDGE_SLACK_PX
+    sawBottom ||= shown.bottom >= box.bottom - EDGE_SLACK_PX
+    return sawTop && sawBottom
+  }
   const observer = new IntersectionObserver(
     (entries) => {
-      for (const entry of entries) {
-        onChange(isInView(entry))
-      }
+      for (const entry of entries) onChange(isInView(entry))
     },
     { threshold: THRESHOLDS }
   )

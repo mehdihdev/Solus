@@ -42,32 +42,55 @@ describe('observeInView', () => {
     expect(io.disconnect).toHaveBeenCalled()
   })
 
-  it('counts a region taller than the viewport once it fills half the viewport', () => {
-    // SOLUSDEV-331: a long Onshape plan step (986 px) in the 592 px pill can never be
-    // half visible, so Run would never arm; filling half the viewport is "seen".
+  it('counts a region taller than its scroll area only once scrolled through top to bottom', () => {
+    // SOLUSDEV-331: a 986 px Onshape plan step in the pill's ~440 px scroll area can never
+    // be half visible; it is "seen" once its top and bottom edges have both been shown.
     const io = stubObserver()
     const onChange = vi.fn()
     observeInView(document.createElement('div'), onChange)
-    const root = { height: 592 } as DOMRectReadOnly
-    io.fire([
-      {
-        isIntersecting: true,
-        intersectionRatio: 0.2,
-        intersectionRect: { height: 197 } as DOMRectReadOnly,
-        rootBounds: root
+    const clipBottom = 440
+    const at = (top: number): Partial<IntersectionObserverEntry> => {
+      const bottom = top + 986
+      const shownTop = Math.max(top, 0)
+      const shownBottom = Math.min(bottom, clipBottom)
+      const visible = Math.max(0, shownBottom - shownTop)
+      return {
+        isIntersecting: visible > 0,
+        intersectionRatio: visible / 986,
+        boundingClientRect: { top, bottom, height: 986 } as DOMRectReadOnly,
+        intersectionRect: {
+          top: shownTop,
+          bottom: shownBottom,
+          height: visible
+        } as DOMRectReadOnly,
+        rootBounds: { top: 0, bottom: 592, height: 592 } as DOMRectReadOnly
       }
-    ])
-    io.fire([
-      {
-        isIntersecting: true,
-        intersectionRatio: 0.4,
-        intersectionRect: { height: 394 } as DOMRectReadOnly,
-        rootBounds: root
-      }
-    ])
-    expect(onChange.mock.calls).toEqual([[false], [true]])
-    const thresholds = io.options()?.threshold as number[]
-    expect(thresholds.some((t) => t > 0 && t < 0.25)).toBe(true)
+    }
+    io.fire([at(100)]) // top edge shown
+    io.fire([at(-300)]) // middle fills the scroll area, bottom never shown yet
+    io.fire([at(-700)]) // bottom edge (286) shown
+    io.fire([at(-1000)]) // scrolled past
+    expect(onChange.mock.calls).toEqual([[false], [false], [true], [false]])
+  })
+
+  it('a glimpse of the middle and the bottom without the top is never enough', () => {
+    const io = stubObserver()
+    const onChange = vi.fn()
+    observeInView(document.createElement('div'), onChange)
+    const entry = (top: number): Partial<IntersectionObserverEntry> => ({
+      isIntersecting: true,
+      intersectionRatio: 0.2,
+      boundingClientRect: { top, bottom: top + 2000, height: 2000 } as DOMRectReadOnly,
+      intersectionRect: {
+        top: Math.max(top, 0),
+        bottom: Math.min(top + 2000, 440),
+        height: Math.min(top + 2000, 440) - Math.max(top, 0)
+      } as DOMRectReadOnly,
+      rootBounds: { top: 0, bottom: 592, height: 592 } as DOMRectReadOnly
+    })
+    io.fire([entry(-800)])
+    io.fire([entry(-1700)])
+    expect(onChange.mock.calls).toEqual([[false], [false]])
   })
 
   it('never reports in view without IntersectionObserver (fails closed)', () => {
