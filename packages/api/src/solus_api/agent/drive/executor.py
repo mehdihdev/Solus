@@ -532,6 +532,8 @@ def _classify(refusal: DriveRefusal) -> tuple[Outcome, str]:
     if refusal.code == "design_saved":
         return "saved", refusal.code
     if refusal.code in _ERROR_CODES:
+        # The card shows only the code; the log says why (bounded by the port at 200 chars).
+        logger.warning("drive helper error %s: %s", refusal.code, refusal.message[:200])
         return "error", refusal.code
     return "refused", refusal.code
 

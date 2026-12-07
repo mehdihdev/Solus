@@ -344,6 +344,17 @@ async def test_helper_failures_end_the_step_as_errors(code: str) -> None:
     assert (outcome.outcome, outcome.code) == ("error", code)
 
 
+async def test_a_helper_failure_is_logged_with_its_message(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # SOLUSDEV-331: the card shows only "(bridge)"; the log must say why.
+    port = FakePort(refuse_act=DriveRefusal("bridge", "the companion sent a malformed capture"))
+    ex, _ = executor(port, FakeModel([click((1, 1))]))
+    with caplog.at_level("WARNING", logger="solus.drive"):
+        await ex.run("x", KICAD)
+    assert "bridge" in caplog.text and "malformed capture" in caplog.text
+
+
 @pytest.mark.parametrize(
     "reason", ["max_tokens", "pause_turn", None, "model_context_window_exceeded"]
 )
