@@ -225,7 +225,7 @@ def progress_line(progress: Progress) -> str:
 
 def _budget_label(budget: Budget) -> str:
     minutes = budget.max_seconds / 60
-    span = f"{minutes:g} min" if minutes >= 1 else f"{budget.max_seconds:g} s"
+    span = f"{round(minutes, 1):g} min" if minutes >= 1 else f"{budget.max_seconds:g} s"
     return f"up to {budget.max_actions} actions · {span}"
 
 

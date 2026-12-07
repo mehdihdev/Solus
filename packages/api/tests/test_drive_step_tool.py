@@ -15,7 +15,12 @@ from solus_api.agent.command_output import STREAMING_TOOLS, current_output
 from solus_api.agent.confirmations import validate_tool_arguments
 from solus_api.agent.drive.binding import FrontAppBinding, WindowBinding
 from solus_api.agent.drive.executor import Budget, Progress, StepOutcome
-from solus_api.agent.drive.tool import DRIVABLE_APPS, DriveStepTool, progress_line
+from solus_api.agent.drive.tool import (
+    DRIVABLE_APPS,
+    DriveStepTool,
+    _budget_label,
+    progress_line,
+)
 from solus_api.agent.runtime import build_sol_registry
 from solus_api.agent.tools.shapes import ToolErrorCode
 from solus_api.agent.tools.tool import ToolException
@@ -669,3 +674,13 @@ async def test_front_events_carry_the_binding_never_the_app_or_title() -> None:
     flat = repr(events.seen)
     for leak in ("PrusaSlicer", "benchy", "com.prusa3d", "4321", FRONT_ARGS["intent"]):
         assert leak not in flat
+
+
+@pytest.mark.parametrize(
+    ("seconds", "label"),
+    [(120, "2 min"), (90, "1.5 min"), (520, "8.7 min"), (440, "7.3 min"), (45, "45 s")],
+)
+def test_budget_label_rounds_minutes_to_one_decimal(seconds: float, label: str) -> None:
+    # SOLUSDEV-331: a plan budget of 520 s read "8.66667 min" on the card.
+    budget = Budget(max_actions=15, max_seconds=seconds)
+    assert _budget_label(budget) == f"up to 15 actions · {label}"
