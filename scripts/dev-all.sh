@@ -308,7 +308,10 @@ set +m
 if [ -n "$STRIPE_FORWARD" ]; then
   echo "[dev:all] starting Stripe webhook forwarder (stripe listen)…"
   set -m
-  stripe listen --forward-to "http://127.0.0.1:$API_PORT/api/v1/webhooks/stripe" &
+  # Stripe CLI >= 1.56 refuses to listen without an explicit event list.
+  stripe listen \
+    --events checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.payment_failed \
+    --forward-to "http://127.0.0.1:$API_PORT/api/v1/webhooks/stripe" &
   pids+=($!)
   set +m
 fi
