@@ -734,3 +734,21 @@ async def test_a_cap_that_keeps_blocking_ends_the_step() -> None:
     outcome = await ex.run("x", KICAD)
     assert (outcome.outcome, outcome.code) == ("error", "rate_limited")
     assert len([w for w in waits if w == 1]) == MAX_CAP_WAITS
+
+
+async def test_each_round_resends_only_the_latest_screenshots() -> None:
+    from solus_api.agent.drive.executor import SCREENSHOTS_KEPT
+
+    shots = [Round(tool_calls=(ToolUse(id=f"s{n}", name="screenshot", args={}),)) for n in range(6)]
+    port, model = FakePort(), FakeModel(shots)
+    ex, _ = executor(port, model)
+    await ex.run("x", KICAD)
+    last = model.calls[-1]["messages"]
+    sent = [
+        part
+        for message in last
+        for block in message["content"]
+        for part in (block.get("content") if block.get("type") == "tool_result" else [block])
+        if isinstance(part, dict) and part.get("type") == "image"
+    ]
+    assert port.captures == 7 and len(sent) == SCREENSHOTS_KEPT

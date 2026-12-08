@@ -17,6 +17,7 @@ window points (sol-drive.md §4: `pointsWidth / imageWidth`).
 import base64
 import math
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, Final, Literal
 
@@ -332,6 +333,64 @@ def _result(tool_use_id: str, content: Any, *, is_error: bool = False) -> dict[s
 def image_result(tool_use_id: str, png: bytes) -> dict[str, Any]:
     source = {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode()}
     return _result(tool_use_id, [{"type": "image", "source": source}])
+
+
+_OMITTED: Final = {"type": "text", "text": "[earlier screenshot omitted]"}
+
+
+def _is_image(block: Any) -> bool:
+    return isinstance(block, dict) and block.get("type") == "image"
+
+
+def _trimmed(block: dict[str, Any], drop: int) -> tuple[dict[str, Any], int]:
+    """`block` with up to `drop` screenshots replaced by a note, and how many it replaced."""
+    if _is_image(block):
+        return (dict(_OMITTED), 1) if drop > 0 else (block, 0)
+    parts = block.get("content")
+    if block.get("type") != "tool_result" or not isinstance(parts, list):
+        return block, 0
+    kept, gone = [], 0
+    for part in parts:
+        if _is_image(part) and gone < drop:
+            kept.append(dict(_OMITTED))
+            gone += 1
+        else:
+            kept.append(part)
+    return ({**block, "content": kept}, gone) if gone else (block, 0)
+
+
+def recent_images(messages: Sequence[dict[str, Any]], *, keep: int) -> list[dict[str, Any]]:
+    """The history as sent to the model: only the latest `keep` screenshots, older ones
+    replaced by a note (tool results stay paired with their calls). Without this every
+    round resends every screenshot, so a step's tokens grow with the square of its
+    actions (SOLUSDEV-331: a 41-action step used a 3M-token budget). Never mutates."""
+    drop = max(0, _count(messages) - keep)
+    sent: list[dict[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        if drop == 0 or not isinstance(content, list):
+            sent.append(message)
+            continue
+        blocks = []
+        for block in content:
+            new, gone = _trimmed(block, drop) if isinstance(block, dict) else (block, 0)
+            drop -= gone
+            blocks.append(new)
+        sent.append({**message, "content": blocks})
+    return sent
+
+
+def _count(messages: Sequence[dict[str, Any]]) -> int:
+    total = 0
+    for message in messages:
+        content = message.get("content")
+        for block in content if isinstance(content, list) else []:
+            if _is_image(block):
+                total += 1
+            elif isinstance(block, dict) and block.get("type") == "tool_result":
+                parts = block.get("content")
+                total += sum(map(_is_image, parts)) if isinstance(parts, list) else 0
+    return total
 
 
 def ok_result(tool_use_id: str) -> dict[str, Any]:

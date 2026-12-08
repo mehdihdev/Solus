@@ -577,7 +577,8 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   with any warnings), Screen, Budget, Heads up. The loop adds `SITE_RULES` to the system prompt and
   runs the plan as one segment per op, each with a fresh history (intro: the fenced goal plus the op
   as `<step>` — its card text and exact values, `<`/`>` replaced so it cannot close the fence);
-  actions, time, tokens and rounds are shared across segments, and any non-done segment ends the
+  actions, time, tokens and rounds are shared across segments (each round resends only the latest
+  three screenshots, older ones replaced by a note, so a step's tokens grow linearly), and any non-done segment ends the
   plan there. Each step asks SOL to finish with `STEP DONE: ` (`STEP DONE: already there, …` for a step it finds
   already built, which it must not rebuild, so a continuation can run the whole checked plan) or
   `STEP BLOCKED: `; a segment whose

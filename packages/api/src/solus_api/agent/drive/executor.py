@@ -43,6 +43,7 @@ from solus_api.agent.drive.actions import (
     image_result,
     map_action,
     one_per_turn_result,
+    recent_images,
 )
 from solus_api.agent.drive.binding import WindowBinding, is_solus
 from solus_api.agent.drive.port import DrivePort, DriveRefusal, Identity, Shot
@@ -264,6 +265,10 @@ class _Run:
     since: float | None = None
 
 
+#: Screenshots resent each round; older ones become a note so a step's tokens grow
+#: linearly with its actions, not with their square (SOLUSDEV-331).
+SCREENSHOTS_KEPT: Final = 3
+
 #: A plan step must end by saying which way it went: a step that ends any other way built
 #: nothing Solus can vouch for (SOLUSDEV-331: a plan reported "Built all 10" over one feature).
 PLAN_STEP_ASK: Final = (
@@ -436,7 +441,8 @@ class DriveExecutor:
             raise _Stop("budget", "time")
         if run.tokens_in >= self._budget.max_input_tokens:
             raise _Stop("budget", "tokens")
-        reply = await self._capped_call(messages, run, system)
+        sent = recent_images(messages, keep=SCREENSHOTS_KEPT)
+        reply = await self._capped_call(sent, run, system)
         run.tokens_in += reply.tokens_in
         if self._remaining(run) <= 0:
             # Answered at the deadline: a late proposal never runs.
