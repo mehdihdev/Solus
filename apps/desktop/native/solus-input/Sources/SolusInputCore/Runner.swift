@@ -45,7 +45,8 @@ public struct Runner {
     static let maxSinceAge = 600.0
     /// Mid-verb, our own just-posted event lands within this of its post time;
     /// input later than that is the user (fails closed if delivery is slower).
-    static let ownEventSlack = 0.003
+    /// SOLUSDEV-331: measured up to ~4 ms on a real Mac; 3 ms paused real drives.
+    static let ownEventSlack = 0.025
     /// A capture's aspect may differ from the window's by rounding only.
     static let aspectTolerance = 0.02
 

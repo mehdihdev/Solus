@@ -290,6 +290,37 @@ final class ActGuardTests: XCTestCase {
         XCTAssertEqual(r["postedEvents"] as? Int, 1)
     }
 
+    func testOurOwnEventRegisteringAFewMillisecondsLateIsNotTheUser() {
+        // SOLUSDEV-331: measured on a real Mac, the HID system stamps our own posted
+        // event up to ~4 ms after the post; a 3 ms allowance paused real drives.
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        port.afterPost = { p in
+            let posted = tick
+            tick += 0.010
+            p.clock = tick
+            p.idle = tick - (posted + 0.006) // the HID system saw our event 6 ms after the post
+        }
+        let r = act(port, ["drag", "--x", "1", "--y", "40", "--to-x", "100", "--to-y", "40"])
+        XCTAssertNil(code(r), "\(r)")
+    }
+
+    func testInputWellAfterOurPostStillStopsTheVerb() {
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        port.afterPost = { p in
+            let posted = tick
+            tick += 0.2
+            p.clock = tick
+            p.idle = tick - (posted + 0.1) // a real hand, 100 ms after our post
+        }
+        let r = act(port, ["drag", "--x", "1", "--y", "40", "--to-x", "100", "--to-y", "40"])
+        XCTAssertEqual(code(r), "user_active")
+        XCTAssertEqual(r["postedEvents"] as? Int, 1)
+    }
+
     func testAStopSignalEndsTheVerbAndReleasesAHeldButton() {
         let port = FakePort()
         var posts = 0

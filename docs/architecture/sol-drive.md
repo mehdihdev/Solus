@@ -110,7 +110,8 @@ Checks before ANY event is posted (each failure is a refusal with a code; nothin
 
 While posting, before EVERY event: a SIGTERM (the companion stopping the step) ends the verb with
 `stopped`; the bound app and window must still be in front (`focus_lost`); there must be no input since
-our previous post, allowing 3 ms for our own event to land (`user_active` — fails closed if delivery is
+our previous post, allowing 25 ms for our own event to land (measured up to ~4 ms; 3 ms paused real
+drives, SOLUSDEV-331) (`user_active` — fails closed if delivery is
 slower); and a pointer event is hit-tested again (`occluded` — a menu or dialog may have opened). Every
 mid-verb stop reports `postedEvents`. A button still held when a verb stops is released globally while
 the press point is still over `W` (where the window server tracks it), otherwise to the bound process
