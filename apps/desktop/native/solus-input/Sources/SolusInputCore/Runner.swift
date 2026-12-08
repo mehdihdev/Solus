@@ -244,14 +244,16 @@ public struct Runner {
         if now - idle > since + Self.ownActionSlack {
             return .failure(refuse("user_active", "you used the mouse or keyboard; SOL stopped"))
         }
+        // The next act's --since: our last real event, so input during a trailing wait stays newer than it.
+        var finishedAt = port.now()
         if let lost = post(events, bundle: bundle, windowId: windowId, pid: front.app.pid, root: bound.projectRoot,
-                           siteHost: bound.siteHost) {
+                           siteHost: bound.siteHost, lastReal: &finishedAt) {
             return .failure(lost)
         }
         var bounds = port.window(id: windowId)?.bounds ?? window.bounds // re-read: the step may have moved it
         if address != nil { bounds = frame }
         return .success([
-            "verb": plan.verb, "idleSeconds": idle, "finishedAt": port.now(), "bounds": Self.boundsJSON(bounds),
+            "verb": plan.verb, "idleSeconds": idle, "finishedAt": finishedAt, "bounds": Self.boundsJSON(bounds),
         ])
     }
 
@@ -360,7 +362,7 @@ public struct Runner {
     /// otherwise to the bound process only (a global release over a popup menu
     /// would choose an item in it).
     private func post(_ events: [SyntheticEvent], bundle: String, windowId: UInt32, pid: Int, root: String?,
-                      siteHost: String?) -> Refusal? {
+                      siteHost: String?, lastReal: inout Double) -> Refusal? {
         var held: (MouseButton, Point)?
         var lastPost: Double?
         for (index, event) in events.enumerated() {
@@ -371,11 +373,17 @@ public struct Runner {
                 stop.postedEvents = index
                 return stop
             }
+            if Self.isPause(event) {
+                // A pause posts nothing: it is not timed, and the next check still sees input during it.
+                port.post(event, toPid: nil)
+                continue
+            }
             let started = port.now()
-            port.post(event, toPid: Self.pointerTarget(event) == nil && !Self.isPause(event) ? pid : nil)
+            port.post(event, toPid: Self.pointerTarget(event) == nil ? pid : nil)
             // Timed from when the post returned: a fresh helper's first post can take tens of ms (SOLUSDEV-331).
             let returned = port.now()
             lastPost = returned
+            lastReal = returned
             switch event {
             case .mouseDown(let button, let at, _): held = (button, at)
             case .mouseUp: held = nil
@@ -467,6 +475,22 @@ public struct Runner {
         return nil
     }
 
+    /// Text in chunks of at most 16 UTF-16 units, never splitting a character, so each
+    /// post is one short key pair and the input checks run between chunks.
+    static func textChunks(_ text: String) -> [String] {
+        var chunks: [String] = []
+        var current = ""
+        for character in text {
+            if !current.isEmpty, current.utf16.count + String(character).utf16.count > 16 {
+                chunks.append(current)
+                current = ""
+            }
+            current.append(character)
+        }
+        if !current.isEmpty { chunks.append(current) }
+        return chunks
+    }
+
     private static func isPause(_ event: SyntheticEvent) -> Bool {
         if case .sleep = event { return true }
         return false
@@ -552,7 +576,8 @@ public struct Runner {
             guard (1...maxTextLength).contains(text.unicodeScalars.count),
                   text.unicodeScalars.allSatisfy(Self.isVisibleText)
             else { return .failure(refuse("bad_text", "1-200 visible characters, no newlines or control characters")) }
-            return .success(Plan(verb: verb, events: { _ in [.text(text)] }, isKeyboard: true))
+            return .success(Plan(verb: verb, events: { _ in Self.textChunks(text).map { .text($0) } },
+                                 isKeyboard: true))
         case "wait":
             guard args.has(only: common.union(["ms"])), let ms = args.int("ms"), (0...maxWaitMs).contains(ms)
             else { return .failure(usage) }

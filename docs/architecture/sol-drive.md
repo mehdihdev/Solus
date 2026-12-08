@@ -112,7 +112,10 @@ While posting, before EVERY event: a SIGTERM (the companion stopping the step) e
 `stopped`; the bound app and window must still be in front (`focus_lost`); there must be no input since
 our previous post, timed from when that post returned (a fresh helper's first post can take tens of
 ms; input while a post is in flight cannot be told from ours, so a post taking over 100 ms itself ends
-the verb `user_active`, bounding that blind window to 125 ms), allowing 25 ms for our own event to land (measured up to ~4 ms; 3 ms paused real
+the verb `user_active`, bounding that blind window to 125 ms; a pause posts nothing, so it is neither
+timed nor stamped, `type` posts its text in chunks of at most 16 UTF-16 units with these checks
+between them, and `finishedAt` — the next act's `since` — is the time of the verb's last real event,
+so input during a trailing `wait` stops the next act), allowing 25 ms for our own event to land (measured up to ~4 ms; 3 ms paused real
 drives, SOLUSDEV-331) (`user_active` — fails closed if delivery is
 slower); and a pointer event is hit-tested again (`occluded` — a menu or dialog may have opened; the window server's software `Cursor` window, present while the screen is recorded, is not a hit, SOLUSDEV-331). Every
 mid-verb stop reports `postedEvents`. A button still held when a verb stops is released globally while

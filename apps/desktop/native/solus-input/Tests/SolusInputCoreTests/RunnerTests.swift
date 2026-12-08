@@ -359,6 +359,46 @@ final class ActGuardTests: XCTestCase {
         guard case .mouseUp(.left, _, clicks: 1) = port.posted.last else { return XCTFail("button left held") }
     }
 
+    func testAWaitIsNotASlowPost() {
+        // A pause posts nothing to the OS, so it is never timed as one (SOLUSDEV-331 live run).
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        port.afterPost = { p in tick += 0.5; p.clock = tick }
+        let r = act(port, ["wait", "--ms", "500"])
+        XCTAssertNil(code(r), "\(r)")
+    }
+
+    func testAWaitEndsAtOurLastEventSoInputDuringItStopsTheNextAct() {
+        // finishedAt is the next act's --since: input during a wait must still be newer than it.
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        port.afterPost = { p in tick += 0.5; p.clock = tick }
+        let r = act(port, ["wait", "--ms", "500"])
+        XCTAssertLessThan(r["finishedAt"] as? Double ?? .infinity, 1_000.5)
+    }
+
+    func testLongTextIsTypedInChunksWithTheChecksBetweenThem() {
+        // Each post is one short chunk, so a 200-character type is never one slow post and
+        // input between chunks stops it.
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        port.afterPost = { p in tick += 0.016; p.clock = tick; p.idle = 0 }
+        let r = act(port, ["type", "--text", String(repeating: "a", count: 200)])
+        XCTAssertNil(code(r), "\(r)")
+        XCTAssertEqual(port.posted.count, 13)
+        XCTAssertTrue(port.posted.allSatisfy { if case .text(let t) = $0 { return t.utf16.count <= 16 } else { return false } })
+    }
+
+    func testTextChunksNeverSplitACharacter() {
+        let text = String(repeating: "a", count: 15) + "👍🏽" + "Ω"
+        let chunks = Runner.textChunks(text)
+        XCTAssertEqual(chunks.joined(), text)
+        XCTAssertEqual(chunks, [String(repeating: "a", count: 15), "👍🏽Ω"])
+    }
+
     func testInputWellAfterOurPostStillStopsTheVerb() {
         let port = FakePort()
         port.clock = 1_000
