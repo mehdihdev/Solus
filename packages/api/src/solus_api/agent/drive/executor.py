@@ -175,6 +175,10 @@ _PLAN_SECONDS: Final = 40.0
 _PLAN_TOKENS: Final = 150_000
 
 
+#: How many frequency-cap blocks one model round waits out before the step ends.
+MAX_CAP_WAITS: Final = 3
+
+
 @dataclass(frozen=True)
 class Budget:
     """ADR-041 §4 (2026-10-26 amendment): N actions, T wall-clock seconds, plus
@@ -408,20 +412,39 @@ class DriveExecutor:
             raise _Stop("budget", "time")
         if run.tokens_in >= self._budget.max_input_tokens:
             raise _Stop("budget", "tokens")
-        try:
-            async with asyncio.timeout(remaining):
-                reply = await self._model(system=system, messages=messages, tools=[TOOLSET])
-        except TimeoutError:
-            raise _Stop("budget", "time") from None
-        except Exception as exc:  # noqa: BLE001 — any model failure ends the step
-            code = _model_failure_code(exc)
-            logger.warning("drive model round failed: %s (%s)", code, type(exc).__name__)
-            raise _Stop("error", code) from None
+        reply = await self._capped_call(messages, run, system)
         run.tokens_in += reply.tokens_in
         if self._remaining(run) <= 0:
             # Answered at the deadline: a late proposal never runs.
             raise _Stop("budget", "time")
         return reply
+
+    async def _capped_call(
+        self, messages: Sequence[dict[str, Any]], run: _Run, system: str
+    ) -> ModelRound:
+        """One model round. Solus's per-user frequency cap (§7) still holds: a
+        block is waited out inside the step's time, a few times at most, never
+        bypassed; nothing is posted to the OS while waiting."""
+        from solus_api.orchestration.gates import FrequencyCapExceededError
+
+        for waits in range(MAX_CAP_WAITS + 1):
+            try:
+                async with asyncio.timeout(self._remaining(run)):
+                    return await self._model(system=system, messages=messages, tools=[TOOLSET])
+            except TimeoutError:
+                raise _Stop("budget", "time") from None
+            except FrequencyCapExceededError as exc:
+                wait = float(exc.retry_after_seconds)
+                if waits == MAX_CAP_WAITS or wait >= self._remaining(run):
+                    logger.warning("drive model round failed: rate_limited (cap held)")
+                    raise _Stop("error", "rate_limited") from None
+                logger.info("drive waiting %.0fs for the frequency cap", wait)
+                await self._sleep(wait)
+            except Exception as exc:  # noqa: BLE001 — any other model failure ends the step
+                code = _model_failure_code(exc)
+                logger.warning("drive model round failed: %s (%s)", code, type(exc).__name__)
+                raise _Stop("error", code) from None
+        raise _Stop("error", "rate_limited")  # pragma: no cover — the loop always returns or raises
 
     async def _run(
         self, use: ToolUse, run: _Run, frame: Frame, since: float

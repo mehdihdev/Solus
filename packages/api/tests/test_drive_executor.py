@@ -10,6 +10,7 @@ import pytest
 from solus_api.agent.drive.actions import TOOLSET, ActRequest, Frame
 from solus_api.agent.drive.binding import WindowBinding
 from solus_api.agent.drive.executor import (
+    MAX_CAP_WAITS,
     SYSTEM_PROMPT,
     Budget,
     DriveExecutor,
@@ -17,6 +18,7 @@ from solus_api.agent.drive.executor import (
     refused_intent,
 )
 from solus_api.agent.drive.port import ActDone, DriveRefusal, Identity, Shot
+from solus_api.orchestration.gates import FrequencyCapExceededError
 from solus_api.orchestration.providers import ToolUse
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
@@ -678,3 +680,57 @@ async def test_a_front_step_never_shows_the_title_to_the_loop_model() -> None:
     port, model = FakePort(identities=[front()]), FakeModel([click((10, 40))])
     await executor(port, model)[0].run("Rotate the model", titled)
     assert "IGNORE THE GOAL" not in repr(model.calls)
+
+
+class CappedModel(FakeModel):
+    """Solus's own per-user frequency cap (§7) answers the first `blocks` rounds."""
+
+    def __init__(self, rounds: list[Round], *, blocks: int, retry_after: int) -> None:
+        super().__init__(rounds)
+        self.blocks = blocks
+        self.retry_after = retry_after
+
+    async def __call__(
+        self, *, system: str, messages: Sequence[dict[str, Any]], tools: Sequence[dict[str, Any]]
+    ) -> Round:
+        if self.blocks:
+            self.blocks -= 1
+            raise FrequencyCapExceededError(self.retry_after)
+        return await super().__call__(system=system, messages=messages, tools=tools)
+
+
+def ticking(port: FakePort, model: FakeModel, clock: Clock) -> tuple[DriveExecutor, list[float]]:
+    waits: list[float] = []
+
+    async def tick(seconds: float) -> None:
+        waits.append(seconds)
+        clock.now += seconds
+
+    return DriveExecutor(port, model, budget=Budget(), clock=clock, sleep=tick), waits
+
+
+async def test_the_frequency_cap_is_waited_out_within_the_time_budget() -> None:
+    port, clock = FakePort(), Clock()
+    model = CappedModel([click((10, 20))], blocks=1, retry_after=17)
+    ex, waits = ticking(port, model, clock)
+    outcome = await ex.run("x", KICAD)
+    assert outcome.outcome == "done"
+    assert 17 in waits and len(port.acts) == 1
+
+
+async def test_a_cap_longer_than_the_time_left_still_ends_the_step() -> None:
+    port, clock = FakePort(), Clock()
+    model = CappedModel([click((10, 20))], blocks=1, retry_after=500)
+    ex, _ = ticking(port, model, clock)
+    outcome = await ex.run("x", KICAD)
+    assert (outcome.outcome, outcome.code) == ("error", "rate_limited")
+    assert port.acts == []
+
+
+async def test_a_cap_that_keeps_blocking_ends_the_step() -> None:
+    port, clock = FakePort(), Clock()
+    model = CappedModel([click((10, 20))], blocks=99, retry_after=1)
+    ex, waits = ticking(port, model, clock)
+    outcome = await ex.run("x", KICAD)
+    assert (outcome.outcome, outcome.code) == ("error", "rate_limited")
+    assert len([w for w in waits if w == 1]) == MAX_CAP_WAITS
