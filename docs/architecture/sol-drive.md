@@ -392,7 +392,8 @@ claiming SOL saved it.
 
 - **Snapshot.** On every summon of the pill (any path), while driving is available and the setting is on,
   main sends `identify` (with `--within` when the drive child has a workspace) through the agent and
-  shows the pill when it answers or after **250 ms**, whichever is first; a reply arriving after the pill
+  shows the pill when it answers or after **600 ms** (a warm helper answers in ~110–190 ms; a cold one
+  passed 250 ms, SOLUSDEV-331), whichever is first; a reply arriving after the pill
   took focus is discarded. The reply's `front` becomes the **front snapshot**, unless it is denied as
   Solus itself (then the previous snapshot is kept). The snapshot is cleared on drive off, project
   switch, companion restart and child exit. Main gives the renderer only
