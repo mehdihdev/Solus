@@ -163,6 +163,7 @@ async def test_a_finished_step_reports_what_happened() -> None:
         ("error", "no_credits", "out of credits"),
         ("error", "rate_limited", "wait a minute"),
         ("budget", "tokens", "model budget"),
+        ("error", "step_not_done", "could not finish a plan step"),
         ("error", "helper_timeout", "helper_timeout"),
         ("saved", "design_saved", "saved the design"),
         ("refused", "outside_workspace", "stopped — the KiCad in front has a project outside"),

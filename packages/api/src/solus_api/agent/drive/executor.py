@@ -264,6 +264,16 @@ class _Run:
     since: float | None = None
 
 
+#: A plan step must end by saying which way it went: a step that ends any other way built
+#: nothing Solus can vouch for (SOLUSDEV-331: a plan reported "Built all 10" over one feature).
+PLAN_STEP_ASK: Final = (
+    'Do only this step. When it is built and visible, stop and reply "STEP DONE: " and what '
+    "you did, in one sentence. If it cannot be done, or it was already there before you "
+    'started, stop and reply "STEP BLOCKED: " and why.\n'
+)
+_STEP_DONE: Final = re.compile(r"\s*step done:\s*", re.IGNORECASE)
+
+
 def _unfenced(text: str) -> str:
     """Plan text is Solus-rendered from a model-written plan: it can never close a fence."""
     return text.replace("<", "‹").replace(">", "›")
@@ -278,7 +288,7 @@ def _intro(intent: str, shot: Shot, step: tuple[int, int, str] | None = None) ->
         text += (
             f"The approved plan is done one step at a time. This is step {index} of {total}:\n"
             f"<step>\n{_unfenced(line)}\n</step>\n"
-            "Do only this step, then stop and say in one sentence what you did.\n"
+            f"{PLAN_STEP_ASK}"
         )
     text += f"Here is the window ({shot.frame.image_width}x{shot.frame.image_height} pixels)."
     image = image_result("", shot.png)["content"][0]
@@ -317,7 +327,7 @@ class DriveExecutor:
                 summary = await self._segment(intent, None, run, system)
             else:
                 said = [
-                    await self._segment(intent, (n, len(steps), line), run, system)
+                    await self._plan_step(intent, (n, len(steps), line), run, system)
                     for n, line in enumerate(steps, start=1)
                 ]
                 summary = said[-1] if len(said) == 1 else f"Built all {len(said)} plan steps."
@@ -375,6 +385,19 @@ class DriveExecutor:
             run,
         )
         return shot
+
+    async def _plan_step(
+        self, intent: str, step: tuple[int, int, str], run: _Run, system: str
+    ) -> str:
+        """A plan op counts as built only when the model says STEP DONE; anything else ends
+        the plan there, with what it said."""
+        said = await self._segment(intent, step, run, system)
+        done = _STEP_DONE.match(said)
+        if done is None:
+            index, total, _ = step
+            summary = f"Step {index} of {total} not done: {said}"
+            raise _Stop("error", "step_not_done", summary=summary)
+        return said[done.end() :]
 
     async def _segment(
         self, intent: str, step: tuple[int, int, str] | None, run: _Run, system: str

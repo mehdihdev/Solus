@@ -194,6 +194,7 @@ _BY_CODE: Final = {
     "rate_limited": "stopped — too many SOL requests right now; wait a minute and ask again",
     "no_credits": "stopped — you are out of credits",
     "tokens": "stopped — this step used its model budget; ask SOL to continue",
+    "step_not_done": "stopped — SOL could not finish a plan step; ask SOL to continue",
     "outside_workspace": (
         "stopped — the KiCad in front has a project outside this Solus project open"
     ),

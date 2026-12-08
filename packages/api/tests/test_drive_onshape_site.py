@@ -304,7 +304,7 @@ async def test_a_window_bound_firefox_never_satisfies_a_site_step() -> None:
 
 async def test_a_plan_runs_one_segment_per_step_each_with_a_fresh_history() -> None:
     port = FakePort(identities=[_site()])
-    model = FakeModel([click((20, 40), "a"), click((30, 40), "b")])
+    model = FakeModel([click((20, 40), "a"), _done(), click((30, 40), "b"), _done()])
     run = executor(port, model)[0]
     steps = ["Sketch a 40 x 30 rectangle on Top", "Extrude it 12 mm"]
     result = await run.run("Build the mount", WINDOW, steps=steps)
@@ -321,8 +321,8 @@ async def test_a_later_step_counts_input_from_the_last_action_not_from_the_bind(
     port = FakePort(identities=[_site()])
     from test_drive_executor import Round
 
-    step_done = Round(stop_reason="end_turn", text="Step one done.")
-    model = FakeModel([click((20, 40), "a"), step_done, click((30, 40), "b")])
+    step_done = Round(stop_reason="end_turn", text="STEP DONE: step one.")
+    model = FakeModel([click((20, 40), "a"), step_done, click((30, 40), "b"), _done()])
     result = await executor(port, model)[0].run("Build the mount", WINDOW, steps=["one", "two"])
     assert result.outcome == "done" and len(port.acts) == 2
     assert len([c for c in model.calls if len(c["messages"]) == 1]) == 2  # two segments
@@ -346,6 +346,51 @@ async def test_a_step_that_stops_ends_the_plan_there() -> None:
     result = await executor(port, model)[0].run("Build", WINDOW, steps=["one", "two"])
     assert result.outcome == "declined"
     assert len(model.calls) == 1
+
+
+def _done(text: str = "STEP DONE: did it.") -> Any:
+    from test_drive_executor import Round
+
+    return Round(stop_reason="end_turn", text=text)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "The backplate already exists, so nothing was needed.",  # SOLUSDEV-331: read as built
+        "STEP BLOCKED: the Hole dialog would not open.",
+        "Done.",
+    ],
+)
+async def test_a_plan_step_not_marked_done_ends_the_plan_there(said: str) -> None:
+    # SOLUSDEV-331 live run: segments that built nothing ended without a call, and the plan
+    # reported "Built all 10 plan steps" over a part with only its backplate.
+    port = FakePort(identities=[_site()])
+    model = FakeModel([click((20, 40), "a"), _done(said)])
+    result = await executor(port, model)[0].run("Build", WINDOW, steps=["one", "two", "three"])
+    assert (result.outcome, result.code) == ("error", "step_not_done")
+    assert result.summary.startswith("Step 1 of 3 not done:")
+    assert len([c for c in model.calls if len(c["messages"]) == 1]) == 1
+
+
+async def test_a_plan_reports_built_only_when_every_step_says_done() -> None:
+    port = FakePort(identities=[_site()])
+    model = FakeModel([_done(), _done("step done: second.")])
+    result = await executor(port, model)[0].run("Build", WINDOW, steps=["one", "two"])
+    assert (result.outcome, result.summary) == ("done", "Built all 2 plan steps.")
+
+
+async def test_a_one_step_plan_summary_drops_the_marker() -> None:
+    port = FakePort(identities=[_site()])
+    model = FakeModel([_done("STEP DONE: sketched the plate.")])
+    result = await executor(port, model)[0].run("Build", WINDOW, steps=["one"])
+    assert result.summary == "sketched the plate."
+
+
+def test_each_plan_step_asks_for_the_marker() -> None:
+    from solus_api.agent.drive.executor import PLAN_STEP_ASK
+
+    assert "STEP DONE:" in PLAN_STEP_ASK and "STEP BLOCKED:" in PLAN_STEP_ASK
 
 
 def Round_refusal() -> Any:  # noqa: N802 — reads as a fixture

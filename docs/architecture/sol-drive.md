@@ -578,7 +578,9 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   runs the plan as one segment per op, each with a fresh history (intro: the fenced goal plus the op
   as `<step>` — its card text and exact values, `<`/`>` replaced so it cannot close the fence);
   actions, time, tokens and rounds are shared across segments, and any non-done segment ends the
-  plan there. The bind needs `binding: "site"` with `site` equal to the stored site; Firefox on
+  plan there. Each step asks SOL to finish with `STEP DONE: ` or `STEP BLOCKED: `; a segment whose
+  reply does not start with `STEP DONE:` ends the plan `error/step_not_done` ("Step n of m not
+  done: …"), so a plan is `built` only when every step said done. The bind needs `binding: "site"` with `site` equal to the stored site; Firefox on
   another page keeps the focus wait going (activating Firefox shows its last key window first
   while the person switches to Onshape; nothing is captured or posted), and if it is still on
   another page when the wait runs out the step ends `refused/wrong_site` (SOLUSDEV-331).
