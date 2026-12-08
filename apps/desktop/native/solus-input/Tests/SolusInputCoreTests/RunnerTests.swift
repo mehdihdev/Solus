@@ -340,6 +340,25 @@ final class ActGuardTests: XCTestCase {
         XCTAssertEqual(port.posted.count, 3)
     }
 
+    func testAPostTooSlowToTellOurEventFromTheUsersFailsClosed() {
+        // Input during a post cannot be told from ours, so a post longer than the bound
+        // stops the verb and releases the button (Phase 4 review, SOLUSDEV-331).
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        var posts = 0
+        port.afterPost = { p in
+            posts += 1
+            tick += posts == 2 ? Runner.maxPostSeconds + 0.01 : 0.001
+            p.clock = tick
+            p.idle = 0
+        }
+        let r = act(port, ["drag", "--x", "1", "--y", "40", "--to-x", "100", "--to-y", "40"])
+        XCTAssertEqual(code(r), "user_active")
+        XCTAssertEqual(r["postedEvents"] as? Int, 2)
+        guard case .mouseUp(.left, _, clicks: 1) = port.posted.last else { return XCTFail("button left held") }
+    }
+
     func testInputWellAfterOurPostStillStopsTheVerb() {
         let port = FakePort()
         port.clock = 1_000

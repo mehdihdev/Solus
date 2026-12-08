@@ -111,7 +111,8 @@ Checks before ANY event is posted (each failure is a refusal with a code; nothin
 While posting, before EVERY event: a SIGTERM (the companion stopping the step) ends the verb with
 `stopped`; the bound app and window must still be in front (`focus_lost`); there must be no input since
 our previous post, timed from when that post returned (a fresh helper's first post can take tens of
-ms), allowing 25 ms for our own event to land (measured up to ~4 ms; 3 ms paused real
+ms; input while a post is in flight cannot be told from ours, so a post taking over 100 ms itself ends
+the verb `user_active`, bounding that blind window to 125 ms), allowing 25 ms for our own event to land (measured up to ~4 ms; 3 ms paused real
 drives, SOLUSDEV-331) (`user_active` — fails closed if delivery is
 slower); and a pointer event is hit-tested again (`occluded` — a menu or dialog may have opened; the window server's software `Cursor` window, present while the screen is recorded, is not a hit, SOLUSDEV-331). Every
 mid-verb stop reports `postedEvents`. A button still held when a verb stops is released globally while

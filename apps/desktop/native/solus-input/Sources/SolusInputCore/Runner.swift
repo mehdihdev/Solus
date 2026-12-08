@@ -47,6 +47,10 @@ public struct Runner {
     /// input later than that is the user (fails closed if delivery is slower).
     /// SOLUSDEV-331: measured up to ~4 ms on a real Mac; 3 ms paused real drives.
     static let ownEventSlack = 0.025
+    /// Input that lands while our post is in flight cannot be told from our own event,
+    /// so a post slower than this fails closed (`user_active`) — bounding that blind
+    /// window to this plus `ownEventSlack` (Phase 4 review, SOLUSDEV-331).
+    static let maxPostSeconds = 0.1
     /// A capture's aspect may differ from the window's by rounding only.
     static let aspectTolerance = 0.02
 
@@ -363,23 +367,35 @@ public struct Runner {
             if var stop = stopReason(event, bundle: bundle, windowId: windowId, pid: pid, lastPost: lastPost)
                 ?? root.flatMap({ worksInside(pid: pid, $0) ? nil : outsideWorkspace })
                 ?? siteHost.flatMap({ siteStop(event, windowId: windowId, host: $0) }) {
-                if let (button, at) = held {
-                    port.post(.mouseUp(button, at, clicks: 1), toPid: port.topWindow(at: at) == windowId ? nil : pid)
-                }
+                release(held, windowId: windowId, pid: pid)
                 stop.postedEvents = index
                 return stop
             }
+            let started = port.now()
             port.post(event, toPid: Self.pointerTarget(event) == nil && !Self.isPause(event) ? pid : nil)
             // Timed from when the post returned: a fresh helper's first post can take tens of ms (SOLUSDEV-331).
-            lastPost = port.now()
+            let returned = port.now()
+            lastPost = returned
             switch event {
             case .mouseDown(let button, let at, _): held = (button, at)
             case .mouseUp: held = nil
             case .mouseDrag(let at): held = held.map { ($0.0, at) }
             default: break
             }
+            if returned - started > Self.maxPostSeconds {
+                release(held, windowId: windowId, pid: pid)
+                var stop = refuse("user_active", "SOL could not tell your input from its own; SOL stopped")
+                stop.postedEvents = index + 1
+                return stop
+            }
         }
         return nil
+    }
+
+    /// Lets go of a button a stopped verb was holding, to the bound app unless it is on top.
+    private func release(_ held: (MouseButton, Point)?, windowId: UInt32, pid: Int) {
+        guard let (button, at) = held else { return }
+        port.post(.mouseUp(button, at, clicks: 1), toPid: port.topWindow(at: at) == windowId ? nil : pid)
     }
 
     private func stopReason(_ event: SyntheticEvent, bundle: String, windowId: UInt32, pid: Int,
