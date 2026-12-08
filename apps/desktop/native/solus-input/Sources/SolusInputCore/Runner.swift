@@ -369,8 +369,9 @@ public struct Runner {
                 stop.postedEvents = index
                 return stop
             }
-            lastPost = port.now()
             port.post(event, toPid: Self.pointerTarget(event) == nil && !Self.isPause(event) ? pid : nil)
+            // Timed from when the post returned: a fresh helper's first post can take tens of ms (SOLUSDEV-331).
+            lastPost = port.now()
             switch event {
             case .mouseDown(let button, let at, _): held = (button, at)
             case .mouseUp: held = nil

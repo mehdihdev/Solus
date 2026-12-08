@@ -21,6 +21,8 @@ final class FakePort: SystemPort {
     var windowAt: (Point) -> UInt32? = { _ in nil }
     /// Called after each post — lets a test change the world mid-verb.
     var afterPost: (FakePort) -> Void = { _ in }
+    /// Called on every clock read: lets a test move time on after a post has returned.
+    var onNow: (FakePort) -> Void = { _ in }
     var image = CapturedImage(png: Data([0x89, 0x50]), imageWidth: 1568, imageHeight: 1176)
     /// Each process's working directory (already resolved); KiCad's is its project folder.
     var cwd: [Int: String] = [42: "/work/board"]
@@ -66,7 +68,7 @@ final class FakePort: SystemPort {
     func titleBarHeight(window: WindowInfo) -> Double { titleBar }
     func stopRequested() -> Bool { stop }
     func secondsSinceLastPhysicalInput() -> Double { idle }
-    func now() -> Double { clock }
+    func now() -> Double { onNow(self); return clock }
     func capture(window: WindowInfo, maxEdge: Int) throws -> CapturedImage { image }
     func topWindow(at point: Point) -> UInt32? { windowAt(point) ?? front?.window?.id }
     func workingDirectory(pid: Int) -> String? { cwd[pid] }
@@ -88,6 +90,25 @@ final class FakePort: SystemPort {
         posted.append(event)
         postedPids.append(pid)
         afterPost(self)
+    }
+}
+
+/// After the first post returns (its stamp is the next clock read), time moves on:
+/// the user's input lands `at` seconds later and the helper's next check reads the
+/// clock `checkedAt` seconds later.
+func handAfterFirstPost(_ port: FakePort, at hand: Double, checkedAt: Double) {
+    var stage = 0
+    port.afterPost = { _ in if stage == 0 { stage = 1 } }
+    port.onNow = { p in
+        switch stage {
+        case 1: stage = 2 // the stamp taken as the post returned
+        case 2:
+            let returned = p.clock
+            p.clock = returned + checkedAt
+            p.idle = checkedAt - hand
+            stage = 3
+        default: break
+        }
     }
 }
 
@@ -280,11 +301,8 @@ final class ActGuardTests: XCTestCase {
 
     func testPhysicalInputMidVerbStopsAtTheNextEvent() {
         let port = FakePort()
-        port.afterPost = { p in p.idle = 0 } // the user grabbed the mouse right after our first event
         port.clock = 1_000
-        var tick = 1_000.0
-        let original = port.afterPost
-        port.afterPost = { p in original(p); tick += 0.2; p.clock = tick }
+        handAfterFirstPost(port, at: 0.2, checkedAt: 0.2) // the user grabbed the mouse after our first event
         let r = act(port, ["drag", "--x", "1", "--y", "40", "--to-x", "100", "--to-y", "40"])
         XCTAssertEqual(code(r), "user_active")
         XCTAssertEqual(r["postedEvents"] as? Int, 1)
@@ -306,16 +324,26 @@ final class ActGuardTests: XCTestCase {
         XCTAssertNil(code(r), "\(r)")
     }
 
-    func testInputWellAfterOurPostStillStopsTheVerb() {
+    func testASlowPostIsTimedFromWhenItReturned() {
+        // SOLUSDEV-331: each act is a fresh process, and its first post can take tens
+        // of ms; our event lands as the post returns, not when it was started.
         let port = FakePort()
         var tick = 1_000.0
         port.clock = tick
         port.afterPost = { p in
-            let posted = tick
-            tick += 0.2
+            tick += 0.040 // the post call itself took 40 ms
             p.clock = tick
-            p.idle = tick - (posted + 0.1) // a real hand, 100 ms after our post
+            p.idle = 0 // our event registered as the post returned
         }
+        let r = act(port, ["click", "--x", "10", "--y", "40"])
+        XCTAssertNil(code(r), "\(r)")
+        XCTAssertEqual(port.posted.count, 3)
+    }
+
+    func testInputWellAfterOurPostStillStopsTheVerb() {
+        let port = FakePort()
+        port.clock = 1_000
+        handAfterFirstPost(port, at: 0.1, checkedAt: 0.2) // a real hand, 100 ms after our post returned
         let r = act(port, ["drag", "--x", "1", "--y", "40", "--to-x", "100", "--to-y", "40"])
         XCTAssertEqual(code(r), "user_active")
         XCTAssertEqual(r["postedEvents"] as? Int, 1)
