@@ -304,13 +304,16 @@ struct MacSystem: SystemPort {
         // click would hit. Fully transparent windows and the software cursor are not hit.
         let probe = CGPoint(x: point.x, y: point.y)
         return windowList([.optionOnScreenOnly], kCGNullWindowID).first { entry in
-            guard HitTest.takesClicks(owner: entry[kCGWindowOwnerName as String] as? String,
+            guard let dict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  rect.contains(probe),
+                  HitTest.takesClicks(owner: entry[kCGWindowOwnerName as String] as? String,
                                       name: entry[kCGWindowName as String] as? String,
-                                      alpha: entry[kCGWindowAlpha as String] as? Double),
-                  let dict = entry[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: dict as CFDictionary)
+                                      alpha: entry[kCGWindowAlpha as String] as? Double,
+                                      ownedByWindowServer: isWindowServer(entry[kCGWindowOwnerPID as String] as? Int32),
+                                      size: (Double(rect.width), Double(rect.height)))
             else { return false }
-            return rect.contains(probe)
+            return true
         }.flatMap { $0[kCGWindowNumber as String] as? UInt32 }
     }
 
@@ -456,4 +459,16 @@ struct MacSystem: SystemPort {
         guard CGImageDestinationFinalize(destination) else { throw CaptureError("png encoding failed") }
         return data as Data
     }
+}
+
+/// The window server's own binary: a window's owner name is the app's to choose, its pid is not.
+/// (`Resources` is a symlink into `Versions/A`, which is what the kernel reports.)
+private let windowServerPath = URL(fileURLWithPath: "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer")
+    .resolvingSymlinksInPath().path
+
+private func isWindowServer(_ pid: Int32?) -> Bool {
+    guard let pid else { return false }
+    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+    guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
+    return String(cString: buffer) == windowServerPath
 }
