@@ -315,6 +315,20 @@ async def test_a_plan_runs_one_segment_per_step_each_with_a_fresh_history() -> N
     assert "<step>\nExtrude it 12 mm\n</step>" in _intro_text(firsts[1])
 
 
+async def test_a_later_step_counts_input_from_the_last_action_not_from_the_bind() -> None:
+    # SOLUSDEV-331 rehearsal: every plan step after the first restarted `since` at the bind,
+    # so the helper read step 1's own click as the person taking over ("after 1 action").
+    port = FakePort(identities=[_site()])
+    from test_drive_executor import Round
+
+    step_done = Round(stop_reason="end_turn", text="Step one done.")
+    model = FakeModel([click((20, 40), "a"), step_done, click((30, 40), "b")])
+    result = await executor(port, model)[0].run("Build the mount", WINDOW, steps=["one", "two"])
+    assert result.outcome == "done" and len(port.acts) == 2
+    assert len([c for c in model.calls if len(c["messages"]) == 1]) == 2  # two segments
+    assert port.acts[1]["since"] == 201.0  # the first action's finished_at, not the bind time
+
+
 def _intro_text(call: dict[str, Any]) -> str:
     return str(call["messages"][0]["content"][0]["text"])
 

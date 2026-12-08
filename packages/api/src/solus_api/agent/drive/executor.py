@@ -255,6 +255,9 @@ class _Run:
     actions: int = 0
     tokens_in: int = 0
     rounds: int = 0
+    #: The helper's clock at the last action's end (the bind, before any): input after it is
+    #: the person's. Carried across plan steps so step 2 never reads step 1's click as theirs.
+    since: float | None = None
 
 
 def _unfenced(text: str) -> str:
@@ -375,7 +378,8 @@ class DriveExecutor:
         """One goal (or plan step) to its end: its summary when done; any other end is a _Stop."""
         assert run.identity is not None
         shot = await self._capture(run)
-        frame, since = shot.frame, run.identity.now
+        frame = shot.frame
+        since = run.identity.now if run.since is None else run.since
         messages: list[dict[str, Any]] = [_intro(intent, shot, step)]
         while run.rounds < self._budget.max_rounds:
             run.rounds += 1
@@ -390,6 +394,7 @@ class DriveExecutor:
                 raise _Stop("error", "model_incomplete")
             first, *extra = reply.tool_calls
             result, frame, since = await self._run(first, run, frame, since)
+            run.since = since
             messages.append(
                 {"role": "user", "content": [result, *(one_per_turn_result(u.id) for u in extra)]}
             )
