@@ -182,6 +182,22 @@ async def test_an_unfinished_step_fails_so_the_plan_stops(kind: str, code: str, 
     assert "2 actions" in caught.value.message
 
 
+async def test_a_step_not_done_tells_sol_which_step_and_why() -> None:
+    result = StepOutcome(
+        outcome="error",
+        code="step_not_done",
+        actions=3,
+        seconds=9.0,
+        summary="Step 2 of 9 not done: STEP BLOCKED: the plate is on another plane.",
+        app_name="Firefox",
+    )
+    with pytest.raises(ToolException) as caught:
+        await tool(Runner(result)).invoke(ARGS)
+    assert "Step 2 of 9 not done: STEP BLOCKED: the plate is on another plane." in (
+        caught.value.message
+    )
+
+
 async def test_progress_lines_go_to_the_command_output_channel() -> None:
     progress = [Progress(action=1, max_actions=15, verb="type", elapsed=3.0)]
     sink = Sink()

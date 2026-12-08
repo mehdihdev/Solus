@@ -470,8 +470,15 @@ class DriveStepTool:
             else (_BY_CODE.get(result.code or "") or _UNFINISHED[result.outcome])
         ).format(code=result.code or "unknown", app=app_name)
         noun = "action" if result.actions == 1 else "actions"
+        # Which plan step stopped, in SOL's words (redacted like a done summary), so SOL can
+        # say what happened instead of guessing (SOLUSDEV-331).
+        said = (
+            f" {redact_text(result.summary)}"
+            if result.code == "step_not_done" and result.summary
+            else ""
+        )
         raise ToolException(
-            f"Drive step {sentence} after {result.actions} {noun}.",
+            f"Drive step {sentence} after {result.actions} {noun}.{said}",
             code=ToolErrorCode.TOOL_ERROR,
         )
 
