@@ -273,8 +273,9 @@ class DriveStepTool:
             params=_params(apps),
             returns={"type": "object"},
             requires_confirmation=True,
-            # The loop's own wall-clock budget bounds it; this is the backstop.
-            timeout_seconds=budget.max_seconds + 60,
+            # The loop's own wall-clock budget bounds it; this is the backstop, past the
+            # longest a plan may run (SOLUSDEV-331: a plan was cut off at the 1-step 180 s).
+            timeout_seconds=max(budget.max_seconds, budget.plan_max_seconds) + 60,
         )
 
     @property

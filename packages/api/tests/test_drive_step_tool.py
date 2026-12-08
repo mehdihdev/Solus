@@ -95,6 +95,12 @@ def tool(runner: Runner, events: Events | None = None) -> DriveStepTool:
     return DriveStepTool(run_step=runner, record=events or Events(), budget=Budget())
 
 
+def test_the_backstop_outlasts_a_whole_plan_budget() -> None:
+    budget = Budget()
+    d = tool(Runner(outcome())).descriptor
+    assert d.timeout_seconds is not None and d.timeout_seconds > budget.plan_max_seconds
+
+
 def test_the_descriptor_is_gated_and_offers_only_allowlisted_apps() -> None:
     d = tool(Runner(outcome())).descriptor
     assert d.name == "drive.step"
