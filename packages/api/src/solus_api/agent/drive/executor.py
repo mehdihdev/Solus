@@ -268,8 +268,9 @@ class _Run:
 #: nothing Solus can vouch for (SOLUSDEV-331: a plan reported "Built all 10" over one feature).
 PLAN_STEP_ASK: Final = (
     'Do only this step. When it is built and visible, stop and reply "STEP DONE: " and what '
-    "you did, in one sentence. If it cannot be done, or it was already there before you "
-    'started, stop and reply "STEP BLOCKED: " and why.\n'
+    "you did, in one sentence. If it was already there before you started, do not build it "
+    'again; reply "STEP DONE: already there, " and what you saw. If it cannot be done, stop '
+    'and reply "STEP BLOCKED: " and why.\n'
 )
 _STEP_DONE: Final = re.compile(r"\s*step done:\s*", re.IGNORECASE)
 

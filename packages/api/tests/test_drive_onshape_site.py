@@ -393,6 +393,12 @@ def test_each_plan_step_asks_for_the_marker() -> None:
     assert "STEP DONE:" in PLAN_STEP_ASK and "STEP BLOCKED:" in PLAN_STEP_ASK
 
 
+def test_a_step_already_on_screen_counts_as_done_without_rebuilding() -> None:
+    from solus_api.agent.drive.executor import PLAN_STEP_ASK
+
+    assert 'do not build it again; reply "STEP DONE: already there' in PLAN_STEP_ASK
+
+
 def Round_refusal() -> Any:  # noqa: N802 — reads as a fixture
     from test_drive_executor import Round
 
