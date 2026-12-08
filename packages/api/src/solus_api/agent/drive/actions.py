@@ -16,6 +16,7 @@ window points (sol-drive.md §4: `pointsWidth / imageWidth`).
 
 import base64
 import math
+import unicodedata
 from dataclasses import asdict, dataclass
 from typing import Any, Final, Literal
 
@@ -57,6 +58,7 @@ TOOLSET: Final[dict[str, Any]] = {
 #: answered here instead of becoming a step-ending helper refusal.
 MAX_SCROLL: Final = 50
 MAX_WAIT_MS: Final = 2000
+MAX_TEXT: Final = 200
 
 #: The helper's key names (Policy.swift `KeyMap`). The helper's ChordPolicy
 #: still decides which chords may be pressed; this only rejects names it would
@@ -294,10 +296,25 @@ def _map(member: str, args: dict[str, Any], frame: Frame) -> Proposal:
         return _key(args)
     if member == "wait":
         return _wait(args)
+    return _type(args)
+
+
+def _type(args: dict[str, Any]) -> Proposal:
     text = args.get("text")
     if not isinstance(text, str) or not text:
         return Unsupported("type needs non-empty text")
+    if len(text) > MAX_TEXT or not all(map(_typeable, text)):
+        return Unsupported(
+            f"type at most {MAX_TEXT} visible characters on one line; press Return or Tab as a key"
+        )
     return ActRequest(verb="type", text=text)
+
+
+def _typeable(ch: str) -> bool:
+    """The helper's `type` rule (Runner.swift `isVisibleText`): letters, marks,
+    punctuation, symbols, decimal digits, number forms and the plain space."""
+    category = unicodedata.category(ch)
+    return category[0] in "LMPS" or category == "Nd" or ch == " " or "\u2150" <= ch <= "\u218f"
 
 
 def _result(tool_use_id: str, content: Any, *, is_error: bool = False) -> dict[str, Any]:

@@ -95,6 +95,10 @@ def test_key_names_become_helper_chords(text: str, chord: str) -> None:
 
 def test_typing_and_waiting() -> None:
     assert map_action("type", {"text": "10k"}, FRAME) == ActRequest(verb="type", text="10k")
+    assert map_action("type", {"text": "Ø 3.4 mm"}, FRAME) == ActRequest(
+        verb="type", text="Ø 3.4 mm"
+    )
+    assert map_action("type", {"text": "x" * 200}, FRAME) == ActRequest(verb="type", text="x" * 200)
     assert map_action("wait", {"duration": 1.5}, FRAME) == ActRequest(verb="wait", ms=1500)
 
 
@@ -115,6 +119,12 @@ def test_typing_and_waiting() -> None:
         ("wait", {"duration": 5}),
         ("type", {"text": ""}),
         ("type", {"text": 7}),
+        # The helper refuses these (bad_text), which would end the step: answer
+        # them as errors so the model can retype or press Return as a key.
+        ("type", {"text": "WristCameraMount\n"}),
+        ("type", {"text": "a\tb"}),
+        ("type", {"text": "x" * 201}),
+        ("type", {"text": "\u200bhidden"}),
         ("left_click", {"coordinate": [1.5, 2]}),
         ("left_click", {"coordinate": [1, 2, 3]}),
         ("left_click", {"coordinate": "1,2"}),
