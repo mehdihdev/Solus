@@ -301,10 +301,12 @@ struct MacSystem: SystemPort {
     func topWindow(at point: Point) -> UInt32? {
         // Front-to-back, every layer (menus, floating panels, Solus's own
         // windows): the first visible window containing the point is the one a
-        // click would hit. Fully transparent windows are not hit.
+        // click would hit. Fully transparent windows and the software cursor are not hit.
         let probe = CGPoint(x: point.x, y: point.y)
         return windowList([.optionOnScreenOnly], kCGNullWindowID).first { entry in
-            guard (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+            guard HitTest.takesClicks(owner: entry[kCGWindowOwnerName as String] as? String,
+                                      name: entry[kCGWindowName as String] as? String,
+                                      alpha: entry[kCGWindowAlpha as String] as? Double),
                   let dict = entry[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: dict as CFDictionary)
             else { return false }

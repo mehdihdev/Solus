@@ -112,7 +112,7 @@ While posting, before EVERY event: a SIGTERM (the companion stopping the step) e
 `stopped`; the bound app and window must still be in front (`focus_lost`); there must be no input since
 our previous post, allowing 25 ms for our own event to land (measured up to ~4 ms; 3 ms paused real
 drives, SOLUSDEV-331) (`user_active` — fails closed if delivery is
-slower); and a pointer event is hit-tested again (`occluded` — a menu or dialog may have opened). Every
+slower); and a pointer event is hit-tested again (`occluded` — a menu or dialog may have opened; the window server's software `Cursor` window, present while the screen is recorded, is not a hit, SOLUSDEV-331). Every
 mid-verb stop reports `postedEvents`. A button still held when a verb stops is released globally while
 the press point is still over `W` (where the window server tracks it), otherwise to the bound process
 only (a global release over a popup menu would choose an item). Keyboard and text events go to the bound
