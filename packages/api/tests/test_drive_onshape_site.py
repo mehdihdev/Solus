@@ -387,6 +387,25 @@ async def test_a_one_step_plan_summary_drops_the_marker() -> None:
     assert result.summary == "sketched the plate."
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        "**STEP DONE:** sketched the plate.",
+        "STEP DONE - sketched the plate.",
+        "Step done. sketched the plate.",
+        '"STEP DONE: sketched the plate."',
+        "  `STEP DONE:` sketched the plate.",
+    ],
+)
+async def test_a_formatted_marker_still_counts_as_done(said: str) -> None:
+    # Phase 4 review: a bolded or quoted marker over a built step must not end the plan.
+    port = FakePort(identities=[_site()])
+    model = FakeModel([_done(said)])
+    result = await executor(port, model)[0].run("Build", WINDOW, steps=["one"])
+    assert result.outcome == "done"
+    assert result.summary.startswith("sketched the plate.")
+
+
 def test_each_plan_step_asks_for_the_marker() -> None:
     from solus_api.agent.drive.executor import PLAN_STEP_ASK
 

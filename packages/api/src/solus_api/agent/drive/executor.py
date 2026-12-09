@@ -183,7 +183,8 @@ MAX_CAP_WAITS: Final = 3
 @dataclass(frozen=True)
 class Budget:
     """ADR-041 §4 (2026-10-26 amendment): N actions, T wall-clock seconds, plus
-    a cost ceiling — screenshots are never pruned, so input grows each round."""
+    a cost ceiling — each round resends the history (only the latest screenshots), so input
+    grows each round."""
 
     max_actions: int = 15
     max_seconds: float = 120.0
@@ -277,7 +278,9 @@ PLAN_STEP_ASK: Final = (
     'again; reply "STEP DONE: already there, " and what you saw. If it cannot be done, stop '
     'and reply "STEP BLOCKED: " and why.\n'
 )
-_STEP_DONE: Final = re.compile(r"\s*step done:\s*", re.IGNORECASE)
+#: Tolerates the formatting models add around the marker (bold, backticks, quotes, a dash or
+#: full stop for the colon) — a built step must not end the plan over markdown.
+_STEP_DONE: Final = re.compile(r"[\s*_`\"']*step done\s*[:\-\u2013\u2014.][\s*_`]*", re.IGNORECASE)
 
 
 def _unfenced(text: str) -> str:

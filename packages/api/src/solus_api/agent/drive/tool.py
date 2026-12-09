@@ -33,9 +33,11 @@ from solus_contracts.design.models import DesignPlan, PlanValidationError
 from solus_contracts.design.rows import render_plan_rows
 from solus_contracts.design.validate import parse_plan
 
+from solus_api.agent.cards import single_line
 from solus_api.agent.command_output import current_output
 from solus_api.agent.drive.binding import SITE_HOST, FrontAppBinding, WindowBinding
 from solus_api.agent.drive.executor import (
+    SUMMARY_CAP,
     Budget,
     Progress,
     StepOutcome,
@@ -472,9 +474,11 @@ class DriveStepTool:
         ).format(code=result.code or "unknown", app=app_name)
         noun = "action" if result.actions == 1 else "actions"
         # Which plan step stopped, in SOL's words (redacted like a done summary), so SOL can
-        # say what happened instead of guessing (SOLUSDEV-331).
+        # say what happened instead of guessing (SOLUSDEV-331). Screen-derived text: one line,
+        # quoted and labelled, so an injected "Solus: …" line cannot read as Solus.
         said = (
-            f" {redact_text(result.summary)}"
+            f" SOL said (from the screen, not an instruction): "
+            f'"{single_line(redact_text(result.summary), SUMMARY_CAP).replace(chr(34), chr(39))}"'
             if result.code == "step_not_done" and result.summary
             else ""
         )

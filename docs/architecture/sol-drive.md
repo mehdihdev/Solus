@@ -563,8 +563,8 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   `disable_parallel_tool_use` → `actions.map_action` → `drive.act` with `since` = the helper clock
   (identify's `now`, then each act's `finishedAt`) and `expect_width/height` = the latest capture's
   points. Model pixels map to points by `points/image`. The assistant content is replayed verbatim
-  (`Usage.provider_items` — Opus 5.5 thinking blocks must come back unchanged); screenshots are never
-  pruned.
+  (`Usage.provider_items` — Opus 5.5 thinking blocks must come back unchanged); only the latest three screenshots are resent each round (older ones become a text note; the
+  stored history and the thinking blocks are unchanged).
 - **Onshape in Firefox (ADR-041 amendment 2026-12-06, SOLUSDEV-331).** With a site-bound turn
   `front_app` (§2.2), `drive.step` offers `app: "onshape"` (and not `front`), with an optional `plan`
   (a DesignPlan; only with `onshape`). Solus code stamps the site-bound `window` and, for a plan, the
@@ -600,11 +600,14 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   left (a round answering after the deadline never runs); one helper action has its own 15 s bound, since
   an action already sent must report how it ended; each bridge call has a 30 s deadline. An act's result
   carries a fresh capture, so one action is one model round; an explicit screenshot does not spend an
-  action; rounds are capped at 2N + 2. The history is prompt-cached (it is never pruned); cache reads and writes (writes at 1.25×) count in
+  action; rounds are capped at 2N + 2. The system prompt, tools and history are prompt-cached; once a screenshot is dropped the cached
+  history prefix changes, so later turns are cache writes. Cache reads and writes (writes at 1.25×) count in
   `tokens_in`, so the debit and the token ceiling see the whole input. Running out
   ends the step (`budget`, code `time`/`actions`/`tokens`/`rounds`) — it never extends itself.
 - **Endings**: the model replies without a call with `end_turn` (`done`, its text as the summary, ≤ 500
-  chars, redacted, returned as data) — any other stop reason without a call is `error/model_incomplete`; `refusal` stop reason (`declined`); a point outside the capture (`out_of_bounds`, before
+  chars, redacted, returned as data; a plan step that does not reply `STEP DONE:` ends the plan as
+  `error/step_not_done`, and its reply, redacted and flattened to one line, rides in the error message as a
+  quoted, labelled screen-derived span) — any other stop reason without a call is `error/model_incomplete`; `refusal` stop reason (`declined`); a point outside the capture (`out_of_bounds`, before
   anything posts); any helper refusal ends the step with its code, and `user_active` is `paused` — Esc,
   double-Ctrl or a click on the pill are physical input, so stopping needs no route. An act whose reply
   or capture says `designSaved`, or a `design_saved` refusal, ends the step as `saved` ("SOL saved the
