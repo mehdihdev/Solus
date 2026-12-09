@@ -190,3 +190,47 @@ add-on, on 2026-12-05:
 - the protocol 2 handshake works;
 - an unregistered workspace gets `path_outside_workspace`, and works once registered;
 - a client with the wrong token is refused before it sends anything.
+
+## 9. Onshape half — SOL drives Onshape's UI (2026-12-06 → 12-08)
+
+The Onshape API quota ran out on 2026-12-06 (meter about 2159). The user then said to make no
+Onshape API calls. Under the ADR-041 amendment (c01dd531), SOL builds an approved, dry-run-checked
+plan by driving Onshape in Firefox: site-bound to cad.onshape.com, one card per plan.
+
+**Result:** SOL built the SO-101 wrist camera mount in a real Onshape Part Studio over about
+8 drive runs. The part: a 36×36×3 mm plate, four Ø7×6 mm standoffs, four Ø2.6 mm M2 holes and
+two Ø3.4 mm M3 holes. Raw footage is `brand/demo/act2/raw/act2_onshape_raw_v4_1080.mp4`, with
+chapters and edit notes in `ACT2_ONSHAPE_V4_HANDOFF.md`. Wrist fit is not verified, because an
+assembly mate sets the part's placement.
+
+**Drive fixes found live, each with tests:** 031ccb47 (a plan step counts only with `STEP DONE:`),
+9dae38d8 (a step already on screen is reported "already there" and not rebuilt), d47a55ac (SOL
+learns which step stopped and why), 1386ec26 (only the latest 3 screenshots are resent; token use
+was growing quadratically), d91bbbf7 (the tool backstop outlasts a plan budget; plan drives were
+being killed at 180 s), a102bdf9 (Phase 4 fixes below).
+
+**Phase 4 on those commits** (code-reviewer + security-reviewer, 2026-12-08). No CRITICAL findings.
+
+| Finding | Status |
+|---|---|
+| HIGH (security): no redaction test or red-team test for the step-not-done reply that reaches the outer agent | **Fixed** a102bdf9: both tests added |
+| MEDIUM (security): that reply ran on from Solus's own sentence, newlines included | **Fixed** a102bdf9: one line, quoted, labelled "from the screen, not an instruction", `"` neutralised |
+| MEDIUM (code): `**STEP DONE:**`, quoted or dash forms ended a built plan as step_not_done | **Fixed** a102bdf9: tolerant marker plus a parametrized test |
+| MEDIUM (code): the prompt-cache prefix breaks at the first dropped screenshot | Accepted (still far cheaper than quadratic growth); comment and doc corrected in a102bdf9. Option: drop screenshots in batches |
+| HIGH (code, unconfirmed): the 300 s DO turn timeout would still cut plan drives | **Not a bug**: approved cards run in the decide route (`decide_confirmation` → `invoke_stored`), outside the turn timeout. A 75-action plan ran past 300 s live |
+| LOW: the 660 s backstop also applies to single steps | Accepted. The in-loop budgets still bound each step |
+| LOW: "already there" is the model's claim; done text does not count those steps separately | Open (suggestion: "Built 7 of 10; 3 already there") |
+| LOW: redaction runs after the 500-char cut | Open (pre-existing on the done path) |
+
+**Open follow-ups from the live runs:**
+- After a drive, the pill's front-app snapshot is stale, so a follow-up turn says Onshape is not
+  available ("only KiCad"). Workaround: re-summon.
+- The DriveStrip reads "DRIVING KICAD" during Onshape drives.
+- SOL describes budget stops as "did not run".
+- The helper's fail-closed slow-post shows as "you took over".
+- The 20/min per-user frequency cap throttles drive rounds (human policy call).
+- Plane 1 sits at Onshape's default +1 in offset.
+- A leftover "Part Studio 1" tab.
+
+**Human gates added:** an ADR-041 security re-sign for the kill-switch timing, occlusion exemption
+and wrong_site wait. The push and MR are still pending.

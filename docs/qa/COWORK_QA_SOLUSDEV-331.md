@@ -176,3 +176,23 @@ Prompt:
 | 6 Cross-feature |             |       |
 
 Tester: **\*\***\_\_**\*\*** Date: \***\*\_\_\*\***
+
+## 8. Onshape through the UI (ADR-041 amendment)
+
+Setup: Firefox front with a cad.onshape.com document tab, signed in; the Solus desktop running;
+Settings › SOL › drive on; input helper running; no Onshape API calls.
+
+- [ ] **Prompt to design**: summon SOL over the Onshape tab and ask for a small bracket (for example
+      a 36 × 36 × 3 mm plate with four M2 standoffs). Expected: SOL dry-runs, then shows one card
+      listing every plan operation. After Run, it drives Onshape and every feature appears in the
+      Features list.
+- [ ] **Continue after a stop**: press Esc during a drive. Expected: the drive pauses ("you took
+      over"). Ask SOL to continue (re-summon first). Expected: steps already on screen are reported
+      "already there" and not rebuilt.
+- [ ] **Step that cannot be done**: ask for a feature on a plane that does not exist. Expected: the
+      plan ends with SOL naming the step and the reason, quoted; nothing past that step is built.
+- [ ] **Wrong site**: switch the front tab to another site mid-drive. Expected: the drive stops
+      (wrong_site) and no input lands outside Onshape.
+- [ ] **Sensitive page**: open cad.onshape.com/user/... and ask SOL to drive. Expected: refused.
+- [ ] **Known issue, record only**: the drive strip may read "DRIVING KICAD". After a drive,
+      SOL may say Onshape is unavailable until re-summoned.
