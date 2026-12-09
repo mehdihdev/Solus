@@ -1,6 +1,6 @@
 // SOLUSDEV-319 slice 4 (docs/architecture/sol-drive.md §2.2 "Main: summon
 // snapshot and relay"): on every pill summon main runs ONE identify through the
-// drive transport before the pill takes focus, waits at most 250 ms, and keeps
+// drive transport before the pill takes focus, waits at most 600 ms, and keeps
 // the reply's front as the snapshot — kept over Solus itself, cleared on drive
 // off / project switch / companion restart or exit, null when unavailable.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -153,8 +153,18 @@ describe('createFrontAppTracker — the summon snapshot', () => {
   })
 })
 
-describe('createFrontAppTracker — the 250 ms wait', () => {
-  it('resolves after 250 ms when identify has not answered, aborts it and discards a late reply', async () => {
+describe('createFrontAppTracker — the summon wait', () => {
+  it('keeps a cold helper\'s identify that answers after 400 ms (SOLUSDEV-331)', async () => {
+    let answer: (v: Record<string, unknown>) => void = () => undefined
+    const h = harness({ transport: { request: () => new Promise((r) => (answer = r)) } })
+    const summon = h.tracker.beforeSummon()
+    await vi.advanceTimersByTimeAsync(400)
+    answer(identifyReply(FREECAD))
+    await summon
+    expect(h.tracker.snapshot()).toEqual(expect.objectContaining({ pid: 4242 }))
+  })
+
+  it('resolves after the wait when identify has not answered, aborts it and discards a late reply', async () => {
     let resolveLate: (v: Record<string, unknown>) => void = () => undefined
     let signal: AbortSignal | null = null
     const transport: DriveTransport = {

@@ -7,25 +7,31 @@ and a failing probe reads as "not installed".
 """
 
 import os
+import re
 import shutil
 import sys
 from collections.abc import Callable
 from typing import TypedDict
 
-TOOLS: tuple[str, ...] = ("kicad", "altium", "vscode")
+TOOLS: tuple[str, ...] = ("kicad", "altium", "vscode", "freecad")
 
 #: macOS: `open -a <name>` targets, with the bundle paths that prove them.
 _DARWIN_APPS: dict[str, tuple[str, tuple[str, ...]]] = {
     "kicad": ("KiCad", ("/Applications/KiCad/KiCad.app", "/Applications/KiCad.app")),
     "vscode": ("Visual Studio Code", ("/Applications/Visual Studio Code.app",)),
+    "freecad": ("FreeCAD", ("/Applications/FreeCAD.app",)),
 }
-_LINUX_BINARIES: dict[str, str] = {"kicad": "kicad", "vscode": "code"}
+_LINUX_BINARIES: dict[str, str] = {"kicad": "kicad", "vscode": "code", "freecad": "freecad"}
 
 #: Windows documented roots. KiCad installs one versioned directory per
 #: release under Program Files; Altium Designer as `AD<yy>`; VS Code either
 #: system-wide or per-user under AppData.
 _WIN_KICAD_ROOTS = ("C:\\Program Files\\KiCad", "C:\\Program Files (x86)\\KiCad")
 _WIN_ALTIUM_ROOT = "C:\\Program Files\\Altium"
+_WIN_PROGRAM_FILES = "C:\\Program Files"
+#: FreeCAD installs one `FreeCAD <major>.<minor>` directory per release; only that exact shape is
+#: trusted, so a look-alike directory name is never probed.
+_WIN_FREECAD_DIR = re.compile(r"FreeCAD \d+(\.\d+)*")
 _WIN_VSCODE_SYSTEM = "C:\\Program Files\\Microsoft VS Code\\Code.exe"
 _WIN_VSCODE_USER_SUFFIX = "AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe"
 
@@ -38,6 +44,7 @@ class ToolsInstalled(TypedDict):
     kicad: bool
     altium: bool
     vscode: bool
+    freecad: bool
 
 
 def _default_listdir(path: str) -> list[str]:
@@ -73,6 +80,12 @@ def _find_windows(tool: str, exists: Exists, listdir: ListDir, home: str) -> str
             f"{_WIN_ALTIUM_ROOT}\\{name}\\X2.EXE"
             for name in sorted(listdir(_WIN_ALTIUM_ROOT), reverse=True)
             if name.upper().startswith("AD")
+        ]
+    elif tool == "freecad":
+        candidates = [
+            f"{_WIN_PROGRAM_FILES}\\{name}\\bin\\FreeCAD.exe"
+            for name in sorted(listdir(_WIN_PROGRAM_FILES), reverse=True)
+            if _WIN_FREECAD_DIR.fullmatch(name)
         ]
     elif tool == "vscode":
         candidates = [_WIN_VSCODE_SYSTEM]
@@ -117,7 +130,7 @@ def tools_installed(
     listdir: ListDir = _default_listdir,
     home: str | None = None,
 ) -> ToolsInstalled:
-    """`{kicad, altium, vscode}` → bool, probed per platform. Never raises."""
+    """`{kicad, altium, vscode, freecad}` → bool, probed per platform. Never raises."""
     found = {
         tool: find_tool(
             tool, platform=platform, exists=exists, which=which, listdir=listdir, home=home
@@ -125,4 +138,9 @@ def tools_installed(
         is not None
         for tool in TOOLS
     }
-    return {"kicad": found["kicad"], "altium": found["altium"], "vscode": found["vscode"]}
+    return {
+        "kicad": found["kicad"],
+        "altium": found["altium"],
+        "vscode": found["vscode"],
+        "freecad": found["freecad"],
+    }

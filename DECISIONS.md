@@ -1479,6 +1479,8 @@ verification), annual allowance 2,500, quiet period 90 s.
 
 **ADR-041 amendment (2026-11-10, SOLUSDEV-322 P10; approved in-chat against the concrete text below):** The frontmost-app denylist also covers simulator GUIs: Gazebo Classic (`gazebo`, `gzclient`), Ignition and gz sim (`ign gazebo`, `gz sim`), Isaac Sim, and the MuJoCo viewers. SOL reaches a simulator only through the owned `gazebo.*`/`isaac.*` wrappers and the `sim_session` ownership ledger (ADR-014, 2026-11-10 amendment), never by driving its window, so a drive card can never stand in for the per-call sim gate or act on a world the user started.
 
+**ADR-041 amendment (2026-12-06, SOLUSDEV-331 browser-hosted Onshape; approved in-chat against the concrete text below):** One browser-hosted tool may be driven: Onshape in Firefox (`org.mozilla.firefox`). Firefox stays denied for everything else. It is drivable only as a *site-bound* window: the binding adds the active tab's host, which `solus-input` reads from the browser's accessibility tree (the address field's value, never the title or page content). The host must equal `cad.onshape.com` exactly, over https, before the card is offered and before every capture and action. An unreadable address, another host, a tab switch or a navigation away ends the step (`wrong_site`) with no capture. The card names Firefox, the window, "Onshape (cad.onshape.com)" and "SOL will see this window". The existing ⌘ allowlist keeps the address bar, tabs, windows, reload, history, downloads, devtools, print and save out of reach. Typing stays refused in secure or unreadable fields, and on sign-in, account, billing and app-store pages. Steps whose intent shares, deletes documents, changes permissions, exports or publishes are refused. Onshape's own autosave and version history are accepted, as for window-bound apps. Everything on the page is untrusted screen content (§9). Budget: a step that builds an approved, dry-run-checked design plan in Onshape is one card showing the plan's rows; one approval runs it with a budget sized to the plan, at most 80 actions and 600 s (config-driven); §4's "pauses and asks; it never extends itself" is unchanged. Accepted residual: a browser extension could falsify the address field. A click can still reach another of the user's Onshape documents on the same host; per-step approval and the live A3 strip are the only cover.
+
 ## ADR-042: Academic plan — free, proven academic email
 
 **Status:** Accepted — 2026-11-08, SOLUSDEV-319 (approved in-chat per ADR-032 tier 2).
@@ -1591,3 +1593,56 @@ robot holds.
 **Rejected:** frames inside telemetry packets; a second rule detector for streams; syncing a metered source on every change notice; a simulator screen; a card for every listening session.
 
 **Amended 2026-11-22 (SOLUSDEV-330 P9, decision 40):** a test lives in the project's `.solus`, section `tests`. SOL saves one only through its card (`bench.save_test`), whose approval replays the stored arguments. A member may rename, edit or delete a test through the `.solus` routes with no card, as any `.solus` entry. A test names parts by id only.
+
+## ADR-045: Live FreeCAD design through a Solus add-on (SOLUSDEV-331)
+
+**Status:** Accepted 2026-12-04 (SOLUSDEV-331; approved in-chat against the concrete text below).
+
+**Context:** SOL must design parts in 1–3 prompts and the user must watch them build. Unlike KiCad (ADR-040), FreeCAD has a full in-process Python API. The upstream MCP server we fork (neka-nat/freecad-mcp, MIT, ADR-031) exposes arbitrary code execution (`execute_code`), which CLAUDE.md §7 forbids for model output.
+
+**Decision:**
+
+1. A Solus-authored FreeCAD add-on is installed into the user's FreeCAD Mod folder only through a setup step the user consents to (a Settings row, and SOL may offer it on first use). The copy is hash-verified, refuses symlinks and path traversal, can be uninstalled, and takes effect after one FreeCAD restart.
+2. The add-on listens on loopback XML-RPC only, never on a remote interface. Each install gets its own token, stored machine-private at mode 0600 under `~/.solus` (ADR-034). The companion delivers the token to the fork.
+3. The add-on accepts only a fixed vocabulary of typed design operations (body, sketch with constraints, pad, pocket, hole, fillet, chamfer, STEP import, place against a face, measure, clearance, view capture, save). There is no code execution, no macros and no calls into other add-ons. File paths are confined to the workspace. Upstream's code-execution methods are never imported into the server or add-on process.
+4. Every build is one FreeCAD transaction: any failure aborts the whole build, and the user undoes a build with a single undo. Saving is shown as an explicit row on the approval card.
+5. Faces and edges are resolved from geometry (normal and nearest point), never from indices the model supplies.
+
+**Consequences:** SOL edits FreeCAD live with no synthetic input. Remaining risk: a process running as the same user can read the token and call the add-on (the same residual ADR-041 accepts). Installing the add-on is a declared sandbox-posture change and triggers a PROVENANCE re-review of the fork.
+
+## ADR-046: A design plan is one action (SOLUSDEV-331)
+
+**Status:** Accepted 2026-12-04 (SOLUSDEV-331; approved in-chat against the concrete text below).
+
+**Decision:**
+
+1. A CAD design tool (first `freecad.build_design`) takes the whole design plan as a single tool call. The action gate's "each action is approved individually" rule therefore holds unchanged: the plan is the action.
+2. The card's preview comes from a trial build in a hidden scratch document. It shows the concrete dimensions, the features and the result metrics (bounding box, volume, interference) in at most 40 rows. The save is a row on the same card.
+3. A fingerprint of the target document is taken at preview. If the document changes before approval, the build refuses with `stale_plan` and nothing is written.
+4. A design tool never auto-runs, in Build or Guide mode. Any change to the plan produces a new card.
+5. The plan format lives in the FreeCAD fork for now. It is promoted to `packages/contracts/` (tier 2) when Onshape adopts it.
+6. *(Amended 2026-12-04, approved in-chat.)* SOL may call a design tool with `dry_run=true` itself, with no card. A dry run builds only in a hidden scratch document and writes nothing. Its check rows come back to SOL so it can fix the plan before the real call parks the one card. (Live finding: a parked card showed 1,154 mm³ of interference that SOL never saw.)
+
+**Rejected:** one card per feature, which makes a 1–3 prompt design take dozens of approvals; auto-running designs.
+
+## ADR-047: Onshape design plans (SOLUSDEV-331)
+
+**Status:** Accepted 2026-12-06 (SOLUSDEV-331; approved in-chat against the concrete text below).
+
+**Context:** ADR-046 makes a design plan one action. Onshape has no scratch document, no multi-feature transaction, and an annual API quota (about 2,500 calls per user).
+
+**Decision:**
+
+1. `onshape.build_design` takes the same `DesignPlan` as one gated action. ADR-046 items 1–4 and 6 apply unchanged.
+2. **Local preview.** The dry run and the card preview are computed in the API with OpenCascade, from the synced STEP export of the target Part Studio at its current microversion. A dry run makes no Onshape call. If no export exists at that microversion, the preview fetches one once, through the metered connector. The card says the result was previewed locally, and SOL checks the real Onshape result after the build.
+3. **Native features.** An approved plan is posted as native Onshape features (sketches, extrudes, holes, fillets, chamfers, mates) in plan order. Each feature is posted against the previous microversion, with `rejectMicroversionSkew` set. There is one feature-state check at the end.
+4. **Undo on failure.** If any feature fails, Solus deletes every feature this build added, newest first. If a delete itself fails, Solus names exactly what remains in the document. A partly built tree can be visible while the build runs; this is accepted.
+5. **Geometry selectors.** Faces and edges are picked by geometry, never by ids the model supplies (ADR-045.5). Selectors compile to Onshape queries or ids resolved from geometry.
+6. **Stale check.** The document microversion is fingerprinted at preview. If it has changed at approval, the build stops with `stale_plan`.
+7. **Contract location.** The plan format moves to `packages/contracts/python/solus_contracts/design/` (standard library only), as ADR-046.5 foresaw. The FreeCAD fork and add-on use it from there. Each CAD tool declares which ops it supports.
+8. **Assembly ops.** The plan gains `insert` (a part into an assembly) and `mate` (fastened, revolute, slider, cylindrical or planar, between geometric selectors). Onshape supports them first; FreeCAD refuses them with `unsupported_op`.
+9. **Quota pre-check.** Before posting anything, a build checks the call meter for the number of calls it will need. If the remaining allowance is too small, it refuses up front instead of failing halfway through.
+
+**Consequences:** about 15 Onshape calls for a mount (60 or more one feature per card), with no calls per dry run. A local preview can differ from Onshape on fillet or sketch-solver details; SOL's check after the build catches this.
+
+**Rejected:** one Solus FeatureScript custom feature per plan (atomic and cheapest, but one opaque feature instead of editable sketches); building on a temporary branch and merging (atomic, but leaves a version in document history and costs extra calls); FreeCAD as the Onshape preview engine (every Onshape user would need FreeCAD).

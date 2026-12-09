@@ -35,7 +35,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from typing import Final, Self
+from typing import Any, Final, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select
@@ -153,9 +153,8 @@ class BridgeExportAcquirer:
             # to a user — no live acquisition is possible for this run.
             self._decline("no acting user resolved for this sync")
             return None
-        project_path = ctx.config.get(PROJECT_PATH_CONFIG_KEY)
-        if not isinstance(project_path, str) or not project_path:
-            self._decline("no project_path configured")
+        arguments = self._arguments(ctx)
+        if arguments is None:
             return None
         session = self._sessions.get(self._acting_user_id, self._team_id, self._project_id)
         if session is None:
@@ -173,7 +172,7 @@ class BridgeExportAcquirer:
                 result = await dispatch(
                     session,
                     self._tool_name,
-                    {"project_path": project_path},
+                    arguments,
                     call_cap_bytes=self._call_cap_bytes,
                 )
         except TimeoutError:
@@ -187,6 +186,23 @@ class BridgeExportAcquirer:
             self._decline(f"companion reported failure: {code}")
             return None
         return await self._extract_export(result)
+
+    def _arguments(self, ctx: SyncContext) -> dict[str, Any] | None:
+        """The export tool's arguments for this source, or None (declined, with the reason
+        logged). A protocol that differs from KiCad's overrides this and `_decode`."""
+        project_path = ctx.config.get(PROJECT_PATH_CONFIG_KEY)
+        if not isinstance(project_path, str) or not project_path:
+            self._decline("no project_path configured")
+            return None
+        return {"project_path": project_path}
+
+    def _rebound[T: BridgeExportAcquirer](self, cls: type[T]) -> T:
+        """The same scope (user, team, project, caps, tool) speaking another export protocol.
+        Registry factories hand out a plain acquirer; a provider with its own arguments or
+        payload decoding takes it over here without a second construction path."""
+        clone = cls.__new__(cls)
+        clone.__dict__.update(self.__dict__)
+        return clone
 
     async def _acting_user_has_project_access(self, session: AsyncSession) -> bool:
         """Phase 4 M4: the acting user (resolved once, at the START of this
@@ -260,6 +276,10 @@ class BridgeExportAcquirer:
                     "artifact not found, expired, replayed, or failed an anti-forgery check"
                 )
                 return None
+        return self._decode(data)
+
+    def _decode(self, data: bytes) -> str | None:
+        """The artifact's bytes as the export text the connector reads, or None."""
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError:

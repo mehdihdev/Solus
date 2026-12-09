@@ -236,3 +236,61 @@ def test_stable_geometry_drops_last_bit_float_noise_but_keeps_real_differences()
     assert stable_geometry(a) != stable_geometry(c)
     assert stable_geometry(a)["faces"][0]["n"] == 3
     assert stable_geometry(a)["faces"][0]["ok"] is True
+
+
+# SOLUSDEV-331 (ADR-047.2): a design build's dry run is a local preview that writes nothing, so
+# `design.dry_run` may invoke it with no card; every other call still needs the approved ticket.
+
+
+def _dry_run_tool(harness: Any, monkeypatch: pytest.MonkeyPatch, *, tag: bool) -> Any:
+    seen: list[dict[str, Any]] = []
+
+    async def run(_connector: Any, _client: Any, args: dict[str, Any]) -> Any:
+        seen.append(args)
+        return {"dry_run": args.get("dry_run") is True}
+
+    tags = ("write", "local_dry_run") if tag else ("write",)
+    operation = replace(
+        CUT_OPERATIONS[0], name="onshape.build_design", run=run, preview=None, tags=tags
+    )
+    tool = onshape_tools._build_tool(
+        operation, async_sessionmaker(), uuid.uuid4(), InMemorySecretStore(), ConnectorRegistry()
+    )
+    harness.seen = seen
+    return tool
+
+
+async def test_a_local_dry_run_needs_no_preview_ticket(harness: Any, monkeypatch: Any) -> None:
+    tool = _dry_run_tool(harness, monkeypatch, tag=True)
+
+    out = await tool.invoke({**ARGS, "dry_run": True})
+
+    assert out == {"dry_run": True} and len(harness.seen) == 1
+
+
+async def test_the_real_build_still_needs_the_ticket(harness: Any, monkeypatch: Any) -> None:
+    tool = _dry_run_tool(harness, monkeypatch, tag=True)
+
+    for args in ({**ARGS, "dry_run": False}, ARGS, {**ARGS, "dry_run": "true"}):
+        with pytest.raises(ToolException):
+            await tool.invoke(args)
+    assert harness.seen == []
+
+
+async def test_only_tagged_operations_skip_the_ticket(harness: Any, monkeypatch: Any) -> None:
+    tool = _dry_run_tool(harness, monkeypatch, tag=False)
+
+    with pytest.raises(ToolException):
+        await tool.invoke({**ARGS, "dry_run": True})
+    assert harness.seen == []
+
+
+def test_the_onshape_build_is_a_confirmed_tool_that_never_auto_runs(
+    harness: Any, monkeypatch: Any
+) -> None:
+    from solus_api.agent import execution_policy
+    from solus_api.connectors.onshape_confirmation import ConfirmedOnshapeTool
+
+    assert type(_dry_run_tool(harness, monkeypatch, tag=True)) is ConfirmedOnshapeTool
+    assert "onshape.build_design" in execution_policy._NEVER_AUTO_RUN
+    assert "onshape.build_design" not in execution_policy._ONSHAPE

@@ -264,11 +264,31 @@ def safe_relative_display_path(value: object) -> str | None:
     return value
 
 
+#: SOLUSDEV-331: a design plan's own workspace paths (its `import_step` and `save` ops) are what
+#: the person approves on the card, so they are call-bound display paths too.
+_DESIGN_PLAN_TOOLS: Final = frozenset({"freecad.build_design", "design.dry_run"})
+_MAX_PLAN_OPS: Final = 60
+
+
+def _design_plan_paths(plan: object) -> frozenset[str]:
+    ops = plan.get("ops") if isinstance(plan, dict) else None
+    if not isinstance(ops, list):
+        return frozenset()
+    found = (
+        safe_relative_display_path(op.get("path"))
+        for op in ops[:_MAX_PLAN_OPS]
+        if isinstance(op, dict)
+    )
+    return frozenset(path for path in found if path is not None)
+
+
 def call_display_paths(tool_name: object, args: object) -> frozenset[str]:
     """Exact path arguments for known capabilities; never grants file access."""
     if not isinstance(args, dict) or not isinstance(tool_name, str):
         return frozenset()
-    if tool_name in {"machine.read_file", "machine.write_file"}:
+    if tool_name in _DESIGN_PLAN_TOOLS:
+        return _design_plan_paths(args.get("plan"))
+    if tool_name in {"machine.read_file", "machine.write_file", "freecad.save_document"}:
         key = "path"
     elif tool_name in {
         "kicad.create_schematic",

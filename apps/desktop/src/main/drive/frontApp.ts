@@ -2,14 +2,16 @@
 // snapshot and relay"; ADR-041 2026-10-31): the front-app snapshot. On every
 // pill summon, while driving is on and available, main sends ONE `identify`
 // through the drive transport (XPC packaged, debug helper in dev) BEFORE the
-// pill takes focus, and lets the pill show when it answers or after 250 ms; a
+// pill takes focus, and lets the pill show when it answers or after 600 ms; a
 // later reply is discarded. The snapshot is what a window-bound step may be
 // aimed at (driveRelay checks every capture/act against it) and what the turn's
 // `front_app` is built from. Nothing is captured — identity and title only.
 import { frontFromIdentify, isSolusFront, type SolFrontApp } from './frontAppShape'
 import type { DriveTransport } from './driveTransport'
 
-export const FRONT_APP_SUMMON_WAIT_MS = 250
+/** A warm helper answers in ~110-190 ms; a cold one (first runs after an install or
+ *  update, or a busy machine) can pass 250 ms, which lost the snapshot (SOLUSDEV-331). */
+export const FRONT_APP_SUMMON_WAIT_MS = 600
 
 /** The drive child's context: driving is on and available, with or without a
  *  linked workspace (window-bound apps need none). */

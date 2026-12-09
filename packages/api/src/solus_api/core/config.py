@@ -410,6 +410,11 @@ class Settings(BaseSettings):
     drive_max_seconds: float = Field(default=120.0, ge=10.0, le=600.0)
     # Cost ceiling per step: screenshots are never pruned, so input grows each round.
     drive_max_input_tokens: int = Field(default=400_000, ge=20_000, le=2_000_000)
+    # ADR-041 amendment 2026-12-06: one approved, dry-run-checked plan built in Onshape's UI
+    # grows its step budget with the plan, up to these caps.
+    drive_plan_max_actions: int = Field(default=80, ge=1, le=80)
+    drive_plan_max_seconds: float = Field(default=600.0, ge=10.0, le=600.0)
+    drive_plan_max_input_tokens: int = Field(default=1_500_000, ge=20_000, le=3_000_000)
 
     # --- Artifacts (SOLUSDEV-100 T4c / docs/api/artifacts.md) ---
     # Hard upload cap (§4.4) — over → 413, enforced against Content-Length

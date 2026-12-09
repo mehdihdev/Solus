@@ -21,7 +21,7 @@ from .workspace import resolve_inside
 
 logger = logging.getLogger("solus.local.launch")
 
-SUPPORTED_TOOLS: frozenset[str] = frozenset({"kicad", "altium", "vscode", "system"})
+SUPPORTED_TOOLS: frozenset[str] = frozenset({"kicad", "altium", "vscode", "freecad", "system"})
 OUTSIDE_REASON = "path is outside the linked folder"
 LAUNCH_FAILED_REASON = "launch failed"
 
@@ -29,6 +29,7 @@ _NOT_INSTALLED: dict[str, str] = {
     "kicad": "KiCad is not installed on this machine",
     "altium": "Altium Designer is not installed on this machine",
     "vscode": "Visual Studio Code is not installed on this machine",
+    "freecad": "FreeCAD is not installed on this machine",
 }
 _MAC_OPEN = "/usr/bin/open"
 _LINUX_XDG_OPEN = "/usr/bin/xdg-open"

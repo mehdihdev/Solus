@@ -151,6 +151,8 @@ async def test_read_tools_are_not_confirmation_gated(
         "onshape.rename_feature",
         "onshape.delete_feature",
         "onshape.delete_instance",
+        # SOLUSDEV-331 (ADR-047): one DesignPlan, one card.
+        "onshape.build_design",
     }
 
 
@@ -189,6 +191,8 @@ async def test_removal_tools_bind_the_approved_preview(
         "onshape.rename_feature",
         "onshape.delete_feature",
         "onshape.delete_instance",
+        # SOLUSDEV-331: the design build's real run calls require_matching_preview.
+        "onshape.build_design",
         # SOLUSDEV-330 live run: without the binding every approved move refused as stale.
         "onshape.move_instance",
         # SOLUSDEV-330: these runners call require_matching_preview too.
@@ -1174,3 +1178,24 @@ async def test_compact_assembly_inspection_refuses_untracked_root_before_http(ma
     assert not result.ok
     assert result.error is not None
     assert result.error.code == ToolErrorCode.NOT_FOUND
+
+
+async def test_the_design_dry_run_wraps_the_onshape_build(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """SOLUSDEV-331: with Onshape connected, SOL gets the card-free dry run over the Onshape
+    design build, while the build itself stays gated."""
+    project_id, _ref = await _seed(maker)
+
+    from solus_api.agent.runtime import build_sol_registry
+
+    registry = build_sol_registry(
+        maker, project_id, secret_store=InMemorySecretStore(), connectors=_connectors()
+    )
+    by_name = {d.name: d for d in registry.list()}
+
+    dry_run = by_name["design.dry_run"]
+    assert dry_run.requires_confirmation is False
+    assert dry_run.params["properties"]["cad"]["enum"] == ["onshape"]
+    assert by_name["onshape.inspect_part_studio"].requires_confirmation is False
+    assert by_name["onshape.build_design"].requires_confirmation is True

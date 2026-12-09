@@ -183,10 +183,11 @@ class RenderView:
 _LOOKS: Final[OrderedDict[_LookKey, RenderView]] = OrderedDict()
 
 
-def choose_view(question: str, *, sheets: bool) -> ViewSpec:
-    """The one view a question asks for (module docstring)."""
+def choose_view(question: str, *, sheets: bool, cameras: bool = False) -> ViewSpec:
+    """The one view a question asks for (module docstring). A renderer that draws `cameras` as
+    well as sheets gets the camera the question names, never a sheet or a board."""
     words = re.findall(r"[a-z0-9]+", question.casefold())
-    if sheets:
+    if sheets and not cameras:
         if not _BOARD_WORDS.intersection(words):
             return ViewSpec("sheet")
         return ViewSpec("board3d") if _BOARD_3D_WORDS.intersection(words) else ViewSpec("board")
@@ -221,8 +222,9 @@ class _RenderViewTool:
         subject, plan = await self._subject_and_plan(args["entity_id"])
         if plan is None:
             return {"rendered": False, "reason": NOTHING_DRAWS}
-        view = choose_view(str(args["question"]), sheets=plan.sheets)
-        # P5 fix 1 (M5): a companion draws its own person's working copy, so that look is theirs.
+        view = choose_view(str(args["question"]), sheets=plan.sheets, cameras=plan.cameras)
+        # P5 fix 1 (M5): a companion draws its own person's working copy, so that look is theirs
+        # (a camera-drawn view included: `sheets` is true for every companion-drawn plan).
         asker = self._renderers.user_id if plan.sheets else None
         key = (self._renderers.project_id, asker, subject.id, change_signal(plan), view.view_id)
         looked = _LOOKS.get(key)

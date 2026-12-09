@@ -22,6 +22,7 @@ const DOMAIN_BY_PROVIDER: Readonly<Record<string, AccountDomain>> = {
   fusion: 'mechanical',
   solidworks: 'mechanical',
   autocad: 'mechanical',
+  freecad: 'mechanical',
   kicad: 'electrical',
   altium: 'electrical',
   mujoco: 'simulation',

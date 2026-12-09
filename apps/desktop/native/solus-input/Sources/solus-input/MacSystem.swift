@@ -26,6 +26,11 @@ let defaultTitleBarHeight = 28.0
 /// Room below the traffic-light buttons that still belongs to the title bar.
 let titleBarMargin = 4.0
 
+/// Private HIServices call: the CG window id of an AX window element (the long-standing way to
+/// tie the two together; there is no public API).
+@_silgen_name("_AXUIElementGetWindow")
+private func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
+
 struct MacSystem: SystemPort {
     private let source = CGEventSource(stateID: .privateState)
 
@@ -117,9 +122,120 @@ struct MacSystem: SystemPort {
         }
     }
 
+    // MARK: browser page (ADR-041 amendment 2026-12-06)
+
+    /// Firefox's URL bar: the toolbar text field whose DOM id is `urlbar-input`. Without
+    /// any such id the window's only toolbar text field counts; two candidates, an
+    /// unreadable value or a field being edited (focused) all read as nil. The title,
+    /// the localized description and the page's content are never used.
+    func addressFieldText(window: WindowInfo) -> String? {
+        guard let ax = axWindow(for: window) else { return nil }
+        var tagged: [AXUIElement] = [], toolbar: [AXUIElement] = []
+        collect(ax, depth: 0, inToolbar: false, tagged: &tagged, toolbar: &toolbar)
+        let candidates = tagged.isEmpty ? toolbar : tagged
+        guard candidates.count == 1, let field = candidates.first,
+              boolAttribute(field, kAXFocusedAttribute) != true else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(field, kAXValueAttribute as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    func pageBounds(window: WindowInfo) -> Rect? {
+        guard let area = singleWebArea(window) else { return nil }
+        var parent: CFTypeRef?
+        let parentElement: AXUIElement? =
+            AXUIElementCopyAttributeValue(area, kAXParentAttribute as CFString, &parent) == .success
+            && parent.map({ CFGetTypeID($0) == AXUIElementGetTypeID() }) == true
+            ? (parent as! AXUIElement) : nil // type id checked above
+        func rect(_ element: AXUIElement?) -> Rect? {
+            element.flatMap(frame).map { Rect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
+        }
+        return PageFrame.resolve(webArea: rect(area),
+                                 parentRole: parentElement.flatMap { stringAttribute($0, kAXRoleAttribute) },
+                                 parent: rect(parentElement))
+    }
+
+    /// `AXURL` of the page; an `AXURL` (CFURL) or string value both read.
+    func pageURL(window: WindowInfo) -> String? {
+        guard let area = singleWebArea(window) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(area, kAXURLAttribute as CFString, &value) == .success else { return nil }
+        if let url = value as? URL { return url.absoluteString }
+        return value as? String
+    }
+
+    /// The app's focused element has the window's single `AXWebArea` among its ancestors (or is it).
+    func focusInsidePage(window: WindowInfo) -> Bool? {
+        guard let area = singleWebArea(window) else { return nil }
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid_t(window.ownerPid)),
+                                            kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let element = focused, CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
+        var current = element as! AXUIElement // type id checked above
+        for _ in 0..<Self.maxAxDepth * 3 {
+            if CFEqual(current, area) { return true }
+            var parent: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parent) == .success,
+                  let next = parent, CFGetTypeID(next) == AXUIElementGetTypeID() else { return false }
+            current = next as! AXUIElement
+        }
+        return false
+    }
+
+    private func singleWebArea(_ window: WindowInfo) -> AXUIElement? {
+        guard let ax = axWindow(for: window) else { return nil }
+        var areas: [AXUIElement] = []
+        collectWebAreas(ax, depth: 0, into: &areas)
+        return areas.count == 1 ? areas.first : nil
+    }
+
+    private static let urlbarDomId = "urlbar-input"
+    private static let maxAxDepth = 14
+    private static let maxAxNodes = 4000
+
+    private func stringAttribute(_ element: AXUIElement, _ name: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    private func boolAttribute(_ element: AXUIElement, _ name: String) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value as? Bool
+    }
+
+    private func children(_ element: AXUIElement) -> [AXUIElement] {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
+        return value as? [AXUIElement] ?? []
+    }
+
+    /// Chrome only: the walk never descends into the page (`AXWebArea`).
+    private func collect(_ element: AXUIElement, depth: Int, inToolbar: Bool,
+                         tagged: inout [AXUIElement], toolbar: inout [AXUIElement]) {
+        guard depth <= Self.maxAxDepth, tagged.count + toolbar.count < 8 else { return }
+        let role = stringAttribute(element, kAXRoleAttribute)
+        if role == "AXWebArea" { return }
+        if role == "AXTextField" || role == "AXComboBox" {
+            let id = stringAttribute(element, "AXDOMIdentifier") ?? stringAttribute(element, "AXIdentifier")
+            if id == Self.urlbarDomId { tagged.append(element) } else if inToolbar { toolbar.append(element) }
+        }
+        let nested = inToolbar || role == "AXToolbar"
+        for child in children(element) {
+            collect(child, depth: depth + 1, inToolbar: nested, tagged: &tagged, toolbar: &toolbar)
+        }
+    }
+
+    private func collectWebAreas(_ element: AXUIElement, depth: Int, into areas: inout [AXUIElement]) {
+        guard depth <= Self.maxAxDepth, areas.count < 2 else { return }
+        if stringAttribute(element, kAXRoleAttribute) == "AXWebArea" { areas.append(element); return }
+        for child in children(element) { collectWebAreas(child, depth: depth + 1, into: &areas) }
+    }
+
     /// The matching AX window's `AXDocument` (a file URL string) as a POSIX path.
     func documentPath(window: WindowInfo) -> String? {
-        guard let ax = axWindow(pid: window.ownerPid, bounds: window.bounds) else { return nil }
+        guard let ax = axWindow(for: window) else { return nil }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(ax, kAXDocumentAttribute as CFString, &value) == .success,
               let text = value as? String, let url = URL(string: text), url.isFileURL else { return nil }
@@ -129,24 +245,27 @@ struct MacSystem: SystemPort {
 
     /// From the window's real close button when AX can find it; else 28 pt.
     func titleBarHeight(window: WindowInfo) -> Double {
-        guard let pid = windowList([.optionIncludingWindow], CGWindowID(window.id)).first?[kCGWindowOwnerPID as String]
-            as? pid_t else { return defaultTitleBarHeight }
-        let app = AXUIElementCreateApplication(pid)
-        var windows: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) == .success,
-              let list = windows as? [AXUIElement] else { return defaultTitleBarHeight }
-        for candidate in list where frame(candidate).map({ near($0.origin, window.bounds) }) == true {
+        if let candidate = axWindow(for: window) {
             var button: CFTypeRef?
             guard AXUIElementCopyAttributeValue(candidate, kAXCloseButtonAttribute as CFString, &button) == .success,
                   let close = button, CFGetTypeID(close) == AXUIElementGetTypeID(),
                   let closeFrame = frame(close as! AXUIElement) // type id checked above
-            else { continue }
+            else { return defaultTitleBarHeight }
             return max(defaultTitleBarHeight, closeFrame.maxY - window.bounds.y + titleBarMargin)
         }
         return defaultTitleBarHeight
     }
 
     func capture(window: WindowInfo, maxEdge: Int) throws -> CapturedImage {
+        try capture(window: window, crop: nil, maxEdge: maxEdge)
+    }
+
+    func capturePage(window: WindowInfo, page: Rect, maxEdge: Int) throws -> CapturedImage {
+        try capture(window: window, crop: page, maxEdge: maxEdge)
+    }
+
+    /// `crop` is in global points; the stream's `sourceRect` is relative to the window's top-left.
+    private func capture(window: WindowInfo, crop: Rect?, maxEdge: Int) throws -> CapturedImage {
         let done = DispatchSemaphore(value: 0)
         var outcome: Result<CGImage, Error> = .failure(CaptureError("capture timed out"))
         Task {
@@ -157,12 +276,15 @@ struct MacSystem: SystemPort {
                 }
                 let filter = SCContentFilter(desktopIndependentWindow: target)
                 let scale = Double(filter.pointPixelScale)
-                let width = Double(target.frame.width) * scale
-                let height = Double(target.frame.height) * scale
+                let area = crop.map { CGRect(x: $0.x - window.bounds.x, y: $0.y - window.bounds.y,
+                                             width: $0.width, height: $0.height) }
+                let width = Double(area?.width ?? target.frame.width) * scale
+                let height = Double(area?.height ?? target.frame.height) * scale
                 let fit = min(1, Double(maxEdge) / max(width, height, 1))
                 let config = SCStreamConfiguration()
                 config.width = max(1, Int(width * fit))
                 config.height = max(1, Int(height * fit))
+                if let area { config.sourceRect = area }
                 config.showsCursor = false
                 config.ignoreShadowsSingleWindow = true // the image must be exactly the window
                 outcome = .success(try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config))
@@ -179,14 +301,19 @@ struct MacSystem: SystemPort {
     func topWindow(at point: Point) -> UInt32? {
         // Front-to-back, every layer (menus, floating panels, Solus's own
         // windows): the first visible window containing the point is the one a
-        // click would hit. Fully transparent windows are not hit.
+        // click would hit. Fully transparent windows and the software cursor are not hit.
         let probe = CGPoint(x: point.x, y: point.y)
         return windowList([.optionOnScreenOnly], kCGNullWindowID).first { entry in
-            guard (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  let dict = entry[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: dict as CFDictionary)
+            guard let dict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  rect.contains(probe),
+                  HitTest.takesClicks(owner: entry[kCGWindowOwnerName as String] as? String,
+                                      name: entry[kCGWindowName as String] as? String,
+                                      alpha: entry[kCGWindowAlpha as String] as? Double,
+                                      ownedByWindowServer: isWindowServer(entry[kCGWindowOwnerPID as String] as? Int32),
+                                      size: (Double(rect.width), Double(rect.height)))
             else { return false }
-            return rect.contains(probe)
+            return true
         }.flatMap { $0[kCGWindowNumber as String] as? UInt32 }
     }
 
@@ -310,17 +437,18 @@ struct MacSystem: SystemPort {
         return CGRect(origin: origin, size: extent)
     }
 
-    /// The process's AX window whose origin matches `bounds` (CG and AX share global top-left points).
-    private func axWindow(pid: Int, bounds: Rect) -> AXUIElement? {
+    /// The process's AX window whose private window id equals the CG window id exactly. Two windows
+    /// at the same spot are never confused; no exact match (or an unreadable id) is nil.
+    private func axWindow(for window: WindowInfo) -> AXUIElement? {
         var windows: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid_t(pid)), kAXWindowsAttribute as CFString,
-                                            &windows) == .success,
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid_t(window.ownerPid)),
+                                            kAXWindowsAttribute as CFString, &windows) == .success,
               let list = windows as? [AXUIElement] else { return nil }
-        return list.first { frame($0).map { near($0.origin, bounds) } == true }
-    }
-
-    private func near(_ origin: CGPoint, _ bounds: Rect) -> Bool {
-        abs(origin.x - bounds.x) < 2 && abs(origin.y - bounds.y) < 2
+        let matches = list.filter { element in
+            var id: CGWindowID = 0
+            return _AXUIElementGetWindow(element, &id) == .success && id == window.id
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
     private func png(_ image: CGImage) throws -> Data {
@@ -331,4 +459,16 @@ struct MacSystem: SystemPort {
         guard CGImageDestinationFinalize(destination) else { throw CaptureError("png encoding failed") }
         return data as Data
     }
+}
+
+/// The window server's own binary: a window's owner name is the app's to choose, its pid is not.
+/// (`Resources` is a symlink into `Versions/A`, which is what the kernel reports.)
+private let windowServerPath = URL(fileURLWithPath: "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer")
+    .resolvingSymlinksInPath().path
+
+private func isWindowServer(_ pid: Int32?) -> Bool {
+    guard let pid else { return false }
+    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+    guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return false }
+    return String(cString: buffer) == windowServerPath
 }

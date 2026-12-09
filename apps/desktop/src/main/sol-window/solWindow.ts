@@ -169,7 +169,7 @@ export interface SolWindowManager {
   /** True for the live SOL window's webContents — the IPC sender gate. */
   isSender(sender: unknown): boolean
   /** SOLUSDEV-319 slice 4: run before every summon shows or focuses the pill
-   *  (the front-app identify, ≤ 250 ms). Null: summon synchronously. */
+   *  (the front-app identify, ≤ 600 ms). Null: summon synchronously. */
   setSummonGate(gate: (() => Promise<void>) | null): void
   /** SOLUSDEV-324: take the summon picture before the pill shows — skipped when
    *  the pill is already on screen, waited on at most SUMMON_CAPTURE_WAIT_MS —

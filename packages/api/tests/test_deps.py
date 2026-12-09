@@ -132,3 +132,8 @@ async def test_the_routes_registry_offers_render_view_with_the_upload_cap(
     tools = {tool["name"]: tool for tool in listing.json()["data"]}
     assert tools["render_view"]["requires_confirmation"] is False
     assert seen and seen[-1]["artifact_max_bytes"] == settings.artifact_max_bytes
+    # SOLUSDEV-331: the person's own SOL mode reaches the registry (design.brief's explain_as),
+    # from the user row, never from a model.
+    from solus_api.models import SolMode
+
+    assert seen[-1]["sol_mode"] is SolMode.GUIDE

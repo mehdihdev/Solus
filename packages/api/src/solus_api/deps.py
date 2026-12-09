@@ -493,6 +493,9 @@ def _drive_budget(settings: Settings) -> "Budget":
         max_actions=settings.drive_max_actions,
         max_seconds=settings.drive_max_seconds,
         max_input_tokens=settings.drive_max_input_tokens,
+        plan_max_actions=settings.drive_plan_max_actions,
+        plan_max_seconds=settings.drive_plan_max_seconds,
+        plan_max_input_tokens=settings.drive_plan_max_input_tokens,
     )
 
 
@@ -588,6 +591,7 @@ async def get_sol_registry(
         bridge=bridge_sessions,
         user_id=ctx.user.id,
         team_id=ctx.team.id,
+        sol_mode=ctx.user.sol_mode,
         bridge_call_cap_bytes=settings.bridge_tool_call_max_bytes,
         secret_store=secret_store,
         connectors=connectors,

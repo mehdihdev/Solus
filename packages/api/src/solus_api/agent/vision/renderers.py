@@ -22,7 +22,7 @@ import importlib
 import importlib.util
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -84,6 +84,7 @@ REASON_CHARS: Final = 200
 #: A joint name the offscreen renderer takes as a target; any other falls back to the name match.
 _TARGET_JOINT: Final = re.compile(r"[A-Za-z0-9_\-]{1,128}")
 
+type RenderArguments = Callable[[Mapping[str, Any], str, str | None], dict[str, Any] | None]
 type ViewKind = Literal["face", "bounds", "iso", "sheet", "board", "board3d"]
 
 #: A folder scan's tool-project kinds, by the source type of the same tool, whose `project_path`
@@ -93,6 +94,10 @@ _SCANNED_PROJECTS: Final[Mapping[str, SourceType]] = {
     for tool, kind in PROJECT_KINDS.items()
     if tool in {member.value for member in SourceType}
 }
+
+
+#: View kinds that look at the model in space rather than at a sheet or a board.
+_CAMERA_KINDS: Final = frozenset({"face", "bounds", "iso"})
 
 
 class RenderRefusedError(Exception):
@@ -126,11 +131,21 @@ class RenderPlan:
     source_id: uuid.UUID | None = None
     #: SOLUSDEV-330: the companion export of this source's 3D model, when its connector names one.
     model_tool: str | None = None
+    #: How this source's connector builds the companion call for a view, when it is not the default
+    #: `{project_path}` (a source may name an open document and a camera): `(source config, view
+    #: kind, side) -> arguments`, None when the source cannot be drawn.
+    arguments: RenderArguments | None = None
 
     @property
     def sheets(self) -> bool:
         """Whether this renderer draws sheets and boards rather than the model in space."""
         return bool(self.tools)
+
+    @property
+    def cameras(self) -> bool:
+        """Whether this renderer also draws the model from a camera (a face, its bounds or an
+        isometric view), so a question's camera is honoured rather than a sheet's default."""
+        return bool(_CAMERA_KINDS.intersection(self.tools))
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +187,7 @@ class Renderers:
             tool = plan.tools.get(view.kind)
             if tool is None:
                 raise RenderRefusedError(f"this source draws {' and '.join(plan.tools)} views")
-            return await self._exported_picture(plan, tool)
+            return await self._exported_picture(plan, tool, view)
         return await self._connector_picture(plan, view)
 
     async def _scene_plan(self, session: AsyncSession, subject: EntityRead) -> RenderPlan | None:
@@ -229,6 +244,7 @@ class Renderers:
         connector = self.connectors.create(provider)
         tools = getattr(connector, "render_tools", None)
         model_tool = getattr(connector, "model_tool", None)
+        arguments = getattr(connector, "render_arguments", None)
         return RenderPlan(
             renderer=provider,
             revision=f"{provider}:{digest(source.cursor)}",
@@ -236,6 +252,7 @@ class Renderers:
             tools=dict(tools) if isinstance(tools, Mapping) else {},
             source_id=source.id,
             model_tool=model_tool if isinstance(model_tool, str) else None,
+            arguments=arguments if callable(arguments) else None,
         )
 
     async def _drawing_source(self, session: AsyncSession, subject: EntityRead) -> Source | None:
@@ -336,7 +353,7 @@ class Renderers:
         except UnicodeDecodeError:
             raise RenderRefusedError("the scene model's file is not text") from None
 
-    async def _exported_picture(self, plan: RenderPlan, tool: str) -> Render:
+    async def _exported_picture(self, plan: RenderPlan, tool: str, view: ViewSpec) -> Render:
         """The person's companion exports the subject's source; its one artifact is read once."""
         cap = self.artifact_max_bytes
         if cap is not None and cap < MAX_TOOL_IMAGE_BYTES:
@@ -350,10 +367,8 @@ class Renderers:
         if spec is None or not spec.returns_image:
             raise RenderRefusedError(f"the connected companion does not offer {tool}")
         source, _ = await self._loaded_source(plan.source_id)
-        path = source.config.get("project_path") if isinstance(source.config, dict) else None
-        if not isinstance(path, str) or not path:
-            raise RenderRefusedError("this source names no project path to export")
-        result = await self._export(live, tool, path)
+        arguments = _export_arguments(plan, source, view)
+        result = await self._export(live, tool, arguments)
         async with self.sessions() as db:
             image = await consume_tool_image(
                 db,
@@ -390,7 +405,7 @@ class Renderers:
         path = source.config.get("project_path") if isinstance(source.config, dict) else None
         if not isinstance(path, str) or not path:
             raise RenderRefusedError("this source names no project path to export")
-        result = await self._export(live, plan.model_tool, path)
+        result = await self._export(live, plan.model_tool, {"project_path": path})
         async with self.sessions() as db:
             model = await consume_tool_model(
                 db,
@@ -406,12 +421,12 @@ class Renderers:
             raise RenderRefusedError("the companion's export was not a usable 3D model")
         return model
 
-    async def _export(self, live: BridgeSession, tool: str, path: str) -> ToolResult:
+    async def _export(
+        self, live: BridgeSession, tool: str, arguments: dict[str, Any]
+    ) -> ToolResult:
         try:
             async with asyncio.timeout(EXPORT_TIMEOUT_SECONDS):
-                result = await dispatch(
-                    live, tool, {"project_path": path}, call_cap_bytes=self.call_cap_bytes
-                )
+                result = await dispatch(live, tool, arguments, call_cap_bytes=self.call_cap_bytes)
         except (ToolException, TimeoutError):
             raise RenderRefusedError("the companion did not finish the export") from None
         value = result.value if result.ok else None
@@ -464,6 +479,20 @@ class Renderers:
         if source is None:
             raise RenderRefusedError("the entity's source is no longer connected")
         return source, account
+
+
+def _export_arguments(plan: RenderPlan, source: Source, view: ViewSpec) -> dict[str, Any]:
+    """The companion call that draws `view` of `source`, or a refusal saying what is missing."""
+    config = source.config if isinstance(source.config, dict) else {}
+    if plan.arguments is not None:
+        built = plan.arguments(config, view.kind, view.side)
+        if built is None:
+            raise RenderRefusedError("this source names no usable document to draw")
+        return built
+    path = config.get("project_path")
+    if not isinstance(path, str) or not path:
+        raise RenderRefusedError("this source names no project path to export")
+    return {"project_path": path}
 
 
 def _offscreen() -> ModuleType | None:

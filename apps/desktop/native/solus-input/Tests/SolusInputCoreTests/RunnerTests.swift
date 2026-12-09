@@ -21,6 +21,8 @@ final class FakePort: SystemPort {
     var windowAt: (Point) -> UInt32? = { _ in nil }
     /// Called after each post — lets a test change the world mid-verb.
     var afterPost: (FakePort) -> Void = { _ in }
+    /// Called on every clock read: lets a test move time on after a post has returned.
+    var onNow: (FakePort) -> Void = { _ in }
     var image = CapturedImage(png: Data([0x89, 0x50]), imageWidth: 1568, imageHeight: 1176)
     /// Each process's working directory (already resolved); KiCad's is its project folder.
     var cwd: [Int: String] = [42: "/work/board"]
@@ -33,6 +35,17 @@ final class FakePort: SystemPort {
     var home: String? = "/Users/me"
     /// Each window's AXDocument path (unresolved); absent = the app exposes none.
     var documents: [UInt32: String] = [:]
+    /// The bound window's address-field text (browser-hosted Onshape); nil = unreadable.
+    var address: String?
+    /// The page's AXWebArea bounds; nil = unreadable.
+    var page: Rect?
+    /// The AXWebArea's AXURL; nil = unreadable (the address text decides).
+    var pageURLText: String?
+    /// Whether keyboard focus is inside the page; nil = unreadable. Called once per read.
+    var focusInPage: () -> Bool? = { true }
+    /// The crops `capturePage` was asked for; `onCapture` lets a test change the world mid-capture.
+    var crops: [Rect] = []
+    var onCapture: (FakePort) -> Void = { _ in }
     static let team = "ABCDE12345"
 
     static let kicadWindow = WindowInfo(
@@ -55,12 +68,21 @@ final class FakePort: SystemPort {
     func titleBarHeight(window: WindowInfo) -> Double { titleBar }
     func stopRequested() -> Bool { stop }
     func secondsSinceLastPhysicalInput() -> Double { idle }
-    func now() -> Double { clock }
+    func now() -> Double { onNow(self); return clock }
     func capture(window: WindowInfo, maxEdge: Int) throws -> CapturedImage { image }
     func topWindow(at point: Point) -> UInt32? { windowAt(point) ?? front?.window?.id }
     func workingDirectory(pid: Int) -> String? { cwd[pid] }
     func resolvedPath(_ path: String) -> String? { resolve(path) }
     func documentPath(window: WindowInfo) -> String? { documents[window.id] }
+    func pageURL(window: WindowInfo) -> String? { pageURLText }
+    func focusInsidePage(window: WindowInfo) -> Bool? { focusInPage() }
+    func capturePage(window: WindowInfo, page: Rect, maxEdge: Int) throws -> CapturedImage {
+        crops.append(page)
+        onCapture(self)
+        return image
+    }
+    func addressFieldText(window: WindowInfo) -> String? { address }
+    func pageBounds(window: WindowInfo) -> Rect? { page }
     func ownCodeSatisfies(requirement: String) -> Bool { ownRequirements.contains(requirement) }
     func homeDirectory() -> String? { home }
     func requestTrust() { trustPrompts += 1 }
@@ -68,6 +90,25 @@ final class FakePort: SystemPort {
         posted.append(event)
         postedPids.append(pid)
         afterPost(self)
+    }
+}
+
+/// After the first post returns (its stamp is the next clock read), time moves on:
+/// the user's input lands `at` seconds later and the helper's next check reads the
+/// clock `checkedAt` seconds later.
+func handAfterFirstPost(_ port: FakePort, at hand: Double, checkedAt: Double) {
+    var stage = 0
+    port.afterPost = { _ in if stage == 0 { stage = 1 } }
+    port.onNow = { p in
+        switch stage {
+        case 1: stage = 2 // the stamp taken as the post returned
+        case 2:
+            let returned = p.clock
+            p.clock = returned + checkedAt
+            p.idle = checkedAt - hand
+            stage = 3
+        default: break
+        }
     }
 }
 
@@ -260,11 +301,108 @@ final class ActGuardTests: XCTestCase {
 
     func testPhysicalInputMidVerbStopsAtTheNextEvent() {
         let port = FakePort()
-        port.afterPost = { p in p.idle = 0 } // the user grabbed the mouse right after our first event
         port.clock = 1_000
+        handAfterFirstPost(port, at: 0.2, checkedAt: 0.2) // the user grabbed the mouse after our first event
+        let r = act(port, ["drag", "--x", "1", "--y", "40", "--to-x", "100", "--to-y", "40"])
+        XCTAssertEqual(code(r), "user_active")
+        XCTAssertEqual(r["postedEvents"] as? Int, 1)
+    }
+
+    func testOurOwnEventRegisteringAFewMillisecondsLateIsNotTheUser() {
+        // SOLUSDEV-331: measured on a real Mac, the HID system stamps our own posted
+        // event up to ~4 ms after the post; a 3 ms allowance paused real drives.
+        let port = FakePort()
         var tick = 1_000.0
-        let original = port.afterPost
-        port.afterPost = { p in original(p); tick += 0.2; p.clock = tick }
+        port.clock = tick
+        port.afterPost = { p in
+            let posted = tick
+            tick += 0.010
+            p.clock = tick
+            p.idle = tick - (posted + 0.006) // the HID system saw our event 6 ms after the post
+        }
+        let r = act(port, ["drag", "--x", "1", "--y", "40", "--to-x", "100", "--to-y", "40"])
+        XCTAssertNil(code(r), "\(r)")
+    }
+
+    func testASlowPostIsTimedFromWhenItReturned() {
+        // SOLUSDEV-331: each act is a fresh process, and its first post can take tens
+        // of ms; our event lands as the post returns, not when it was started.
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        port.afterPost = { p in
+            tick += 0.040 // the post call itself took 40 ms
+            p.clock = tick
+            p.idle = 0 // our event registered as the post returned
+        }
+        let r = act(port, ["click", "--x", "10", "--y", "40"])
+        XCTAssertNil(code(r), "\(r)")
+        XCTAssertEqual(port.posted.count, 3)
+    }
+
+    func testAPostTooSlowToTellOurEventFromTheUsersFailsClosed() {
+        // Input during a post cannot be told from ours, so a post longer than the bound
+        // stops the verb and releases the button (Phase 4 review, SOLUSDEV-331).
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        var posts = 0
+        port.afterPost = { p in
+            posts += 1
+            tick += posts == 2 ? Runner.maxPostSeconds + 0.01 : 0.001
+            p.clock = tick
+            p.idle = 0
+        }
+        let r = act(port, ["drag", "--x", "1", "--y", "40", "--to-x", "100", "--to-y", "40"])
+        XCTAssertEqual(code(r), "user_active")
+        XCTAssertEqual(r["postedEvents"] as? Int, 2)
+        guard case .mouseUp(.left, _, clicks: 1) = port.posted.last else { return XCTFail("button left held") }
+    }
+
+    func testAWaitIsNotASlowPost() {
+        // A pause posts nothing to the OS, so it is never timed as one (SOLUSDEV-331 live run).
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        port.afterPost = { p in tick += 0.5; p.clock = tick }
+        let r = act(port, ["wait", "--ms", "500"])
+        XCTAssertNil(code(r), "\(r)")
+    }
+
+    func testAWaitEndsAtOurLastEventSoInputDuringItStopsTheNextAct() {
+        // finishedAt is the next act's --since: input during a wait must still be newer than it.
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        port.afterPost = { p in tick += 0.5; p.clock = tick }
+        let r = act(port, ["wait", "--ms", "500"])
+        XCTAssertLessThan(r["finishedAt"] as? Double ?? .infinity, 1_000.5)
+    }
+
+    func testLongTextIsTypedInChunksWithTheChecksBetweenThem() {
+        // Each post is one short chunk, so a 200-character type is never one slow post and
+        // input between chunks stops it.
+        let port = FakePort()
+        var tick = 1_000.0
+        port.clock = tick
+        port.afterPost = { p in tick += 0.016; p.clock = tick; p.idle = 0 }
+        let r = act(port, ["type", "--text", String(repeating: "a", count: 200)])
+        XCTAssertNil(code(r), "\(r)")
+        XCTAssertEqual(port.posted.count, 13)
+        XCTAssertTrue(port.posted.allSatisfy { if case .text(let t) = $0 { return t.utf16.count <= 16 } else { return false } })
+    }
+
+    func testTextChunksNeverSplitACharacter() {
+        let text = String(repeating: "a", count: 15) + "👍🏽" + "Ω"
+        let chunks = Runner.textChunks(text)
+        XCTAssertEqual(chunks.joined(), text)
+        XCTAssertEqual(chunks, [String(repeating: "a", count: 15), "👍🏽Ω"])
+    }
+
+    func testInputWellAfterOurPostStillStopsTheVerb() {
+        let port = FakePort()
+        port.clock = 1_000
+        handAfterFirstPost(port, at: 0.1, checkedAt: 0.2) // a real hand, 100 ms after our post returned
         let r = act(port, ["drag", "--x", "1", "--y", "40", "--to-x", "100", "--to-y", "40"])
         XCTAssertEqual(code(r), "user_active")
         XCTAssertEqual(r["postedEvents"] as? Int, 1)

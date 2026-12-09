@@ -45,7 +45,7 @@ def root(tmp_path: Path) -> Path:
 def _open(
     root: Path, path: str, tool: str, *, platform: str, rec: Recorder, installed: dict[str, str]
 ) -> dict[str, Any]:
-    return launch.open_in_tool(
+    result: dict[str, Any] = launch.open_in_tool(
         root,
         path,
         tool,
@@ -54,6 +54,7 @@ def _open(
         startfile=rec.startfile,
         find=_find(installed),
     )
+    return result
 
 
 def test_macos_kicad_argv(root: Path) -> None:
@@ -263,3 +264,22 @@ def test_default_runner_spawns_detached_argv(monkeypatch: pytest.MonkeyPatch) ->
     assert captured["kwargs"]["stdin"] == launch.subprocess.DEVNULL
     assert captured["kwargs"]["stdout"] == launch.subprocess.DEVNULL
     assert captured["kwargs"]["stderr"] == launch.subprocess.DEVNULL
+
+
+def test_macos_freecad_argv(root: Path) -> None:
+    (root / "part.FCStd").write_text("x")
+    rec = Recorder()
+    result = _open(
+        root, "part.FCStd", "freecad", platform="darwin", rec=rec, installed={"freecad": "FreeCAD"}
+    )
+    assert result == {"launched": True, "tool": "freecad", "reason": None}
+    target = str((root / "part.FCStd").resolve())
+    assert rec.calls == [["/usr/bin/open", "-a", "FreeCAD", "--", target]]
+
+
+def test_freecad_not_installed_is_reported(root: Path) -> None:
+    (root / "part.FCStd").write_text("x")
+    rec = Recorder()
+    result = _open(root, "part.FCStd", "freecad", platform="darwin", rec=rec, installed={})
+    assert result["launched"] is False and "FreeCAD is not installed" in result["reason"]
+    assert rec.calls == []

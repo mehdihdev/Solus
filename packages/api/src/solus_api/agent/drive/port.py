@@ -15,7 +15,13 @@ from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
 from solus_api.agent.drive.actions import ActRequest, Frame
-from solus_api.agent.drive.binding import BUNDLE_ID_PATTERN, PID_MAX, WINDOW_ID_MAX
+from solus_api.agent.drive.binding import (
+    BUNDLE_ID_PATTERN,
+    PID_MAX,
+    SITE_BUNDLE,
+    SITE_HOST,
+    WINDOW_ID_MAX,
+)
 from solus_api.agent.tools.tool import Tool, ToolException
 
 PNG_MAGIC: Final = b"\x89PNG\r\n\x1a\n"
@@ -65,8 +71,8 @@ KNOWN_CODES: Final = frozenset(
 #: the registry's own timeout.
 CALL_TIMEOUT_SECONDS: Final = 30.0
 _BUNDLE_ID: Final = re.compile(BUNDLE_ID_PATTERN)
-_BINDINGS: Final = frozenset({"project", "window"})
-_REASONS: Final = frozenset({"denied", "no_workspace", "outside_workspace"})
+_BINDINGS: Final = frozenset({"project", "window", "site"})
+_REASONS: Final = frozenset({"denied", "no_workspace", "outside_workspace", "wrong_site"})
 
 
 class DriveRefusal(Exception):  # noqa: N818 — a refusal, not a bug
@@ -97,8 +103,11 @@ class Identity:
     pid: int | None = None
     #: `project` (KiCad) or `window` (any other drivable app).
     binding: str | None = None
-    #: Why the app in front is not drivable: denied / no_workspace / outside_workspace.
+    #: Why the app in front is not drivable: denied / no_workspace / outside_workspace /
+    #: wrong_site (Firefox not on Onshape).
     reason: str | None = None
+    #: The site a site-bound app is on (the helper checked its host): `cad.onshape.com` only.
+    site: str | None = None
 
 
 @dataclass(frozen=True)
@@ -170,7 +179,10 @@ def parse_identity(value: Any) -> Identity:
     pid = _bounded_int(front.get("pid"), PID_MAX)
     window_id = _bounded_int(front.get("windowId"), WINDOW_ID_MAX)
     drivable = front.get("drivable") is True and bundle_id is not None and binding is not None
-    if binding == "window" and pid is None:
+    site = front.get("site") if front.get("site") == SITE_HOST else None
+    if binding in ("window", "site") and pid is None:
+        drivable = False
+    if binding == "site" and (site is None or bundle_id != SITE_BUNDLE):
         drivable = False
     return Identity(
         allowed=drivable,
@@ -185,6 +197,7 @@ def parse_identity(value: Any) -> Identity:
         pid=pid if drivable else None,
         binding=binding,
         reason=None if drivable else reason,
+        site=site if drivable else None,
     )
 
 

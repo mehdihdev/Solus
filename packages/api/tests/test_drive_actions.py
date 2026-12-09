@@ -22,6 +22,7 @@ from solus_api.agent.drive.actions import (
     map_action,
     ok_result,
     one_per_turn_result,
+    recent_images,
 )
 
 # A 1280x800 capture of a 640x400-point window (a 2x Retina window, downscaled 1:1
@@ -95,6 +96,10 @@ def test_key_names_become_helper_chords(text: str, chord: str) -> None:
 
 def test_typing_and_waiting() -> None:
     assert map_action("type", {"text": "10k"}, FRAME) == ActRequest(verb="type", text="10k")
+    assert map_action("type", {"text": "Ø 3.4 mm"}, FRAME) == ActRequest(
+        verb="type", text="Ø 3.4 mm"
+    )
+    assert map_action("type", {"text": "x" * 200}, FRAME) == ActRequest(verb="type", text="x" * 200)
     assert map_action("wait", {"duration": 1.5}, FRAME) == ActRequest(verb="wait", ms=1500)
 
 
@@ -115,6 +120,12 @@ def test_typing_and_waiting() -> None:
         ("wait", {"duration": 5}),
         ("type", {"text": ""}),
         ("type", {"text": 7}),
+        # The helper refuses these (bad_text), which would end the step: answer
+        # them as errors so the model can retype or press Return as a key.
+        ("type", {"text": "WristCameraMount\n"}),
+        ("type", {"text": "a\tb"}),
+        ("type", {"text": "x" * 201}),
+        ("type", {"text": "\u200bhidden"}),
         ("left_click", {"coordinate": [1.5, 2]}),
         ("left_click", {"coordinate": [1, 2, 3]}),
         ("left_click", {"coordinate": "1,2"}),
@@ -187,3 +198,55 @@ def test_results_echo_the_toolset_name() -> None:
 )
 def test_malformed_arguments_are_unsupported_never_raised(member: str, args: Any) -> None:
     assert isinstance(map_action(member, args, FRAME), Unsupported)
+
+
+def _screens(count: int) -> list[dict[str, Any]]:
+    intro = {
+        "role": "user",
+        "content": [{"type": "text", "text": "goal"}, image_result("", b"0")["content"][0]],
+    }
+    turns: list[dict[str, Any]] = [intro]
+    for n in range(1, count):
+        turns.append({"role": "assistant", "content": [{"type": "tool_use", "id": f"t{n}"}]})
+        turns.append({"role": "user", "content": [image_result(f"t{n}", str(n).encode())]})
+    return turns
+
+
+def _images(messages: list[dict[str, Any]]) -> list[str]:
+    found = []
+    for message in messages:
+        for block in message["content"]:
+            parts = block.get("content") if block.get("type") == "tool_result" else [block]
+            found += [
+                p["source"]["data"]
+                for p in parts
+                if isinstance(p, dict) and p.get("type") == "image"
+            ]
+    return found
+
+
+def test_only_the_latest_screenshots_are_resent() -> None:
+    messages = _screens(6)
+    kept = recent_images(messages, keep=3)
+    assert _images(kept) == _images(messages)[-3:]
+    assert len(kept) == len(messages)
+
+
+def test_a_dropped_screenshot_leaves_a_note_and_its_tool_result() -> None:
+    kept = recent_images(_screens(5), keep=2)
+    first = kept[2]["content"][0]
+    assert first["type"] == "tool_result" and first["tool_use_id"] == "t1"
+    assert first["content"] == [{"type": "text", "text": "[earlier screenshot omitted]"}]
+    assert kept[0]["content"][1] == {"type": "text", "text": "[earlier screenshot omitted]"}
+
+
+def test_trimming_never_changes_the_history_it_was_given() -> None:
+    messages = _screens(5)
+    before = _images(messages)
+    recent_images(messages, keep=1)
+    assert _images(messages) == before
+
+
+def test_a_short_history_is_sent_whole() -> None:
+    messages = _screens(3)
+    assert recent_images(messages, keep=3) == messages

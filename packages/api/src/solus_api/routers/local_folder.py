@@ -50,7 +50,11 @@ logger = logging.getLogger("solus.routers.local_folder")
 router = APIRouter(prefix="/api/v1/projects/{project_id}/local-folder")
 
 #: Which detected-project kinds a given tool can open (`docs/api/local-folder.md` §3).
-_TOOL_FOR_KIND: Final = {PROJECT_KINDS["kicad"]: "kicad", PROJECT_KINDS["altium"]: "altium"}
+_TOOL_FOR_KIND: Final = {
+    PROJECT_KINDS["kicad"]: "kicad",
+    PROJECT_KINDS["altium"]: "altium",
+    PROJECT_KINDS["freecad"]: "freecad",
+}
 _OPEN_TIMEOUT_SECONDS: Final = 15.0
 
 

@@ -527,7 +527,8 @@ describe('SOLUSDEV-319 slice 4 front_app', () => {
     pid: 4242,
     window_id: 77,
     drivable: true,
-    binding: 'window'
+    binding: 'window',
+    site: null
   }
 
   async function bodyOf(
@@ -560,7 +561,8 @@ describe('SOLUSDEV-319 slice 4 front_app', () => {
       pid: null,
       window_id: null,
       drivable: false,
-      binding: null
+      binding: null,
+      site: null
     })
   })
 

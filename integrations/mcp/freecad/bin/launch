@@ -1,0 +1,58 @@
+#!/bin/sh
+# integrations/mcp/freecad/bin/launch — Solus-authored ADR-031 entrypoint for the vendored
+# neka-nat/freecad-mcp fork. This is the ONLY way the companion may start this server
+# (integrations/mcp/README.md; MCPServerSpec.command).
+#
+# PENDING human security review (both devs) — see SECURITY_REVIEW.md. New fork (SOLUSDEV-331).
+#
+# Guarantees (locked by ../tests/test_launch_entrypoint.py):
+#   * fixed argv — no caller-argument passthrough;
+#   * scrubbed child environment — env -i plus the declared allowlist below;
+#   * zero network I/O and zero installs at launch (ADR-031). Dependencies are materialized at
+#     setup time from requirements.lock.txt (hash-verified) into a per-user app-data env
+#     (mcp-envs/freecad/, ADR-031 amendment 2026-11-19); the companion validates that env's
+#     interpreter and hands it over as an absolute path in SOLUS_MCP_PYTHON. Nothing here
+#     resolves from PATH;
+#   * the entry is Solus-authored (solus/server/__main__.py). Upstream's own server module is
+#     never executed: it registers arbitrary code execution when imported (ADR-045).
+set -eu
+
+BIN_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+FORK_DIR=$(CDPATH= cd -- "$BIN_DIR/.." && pwd)
+
+# The interpreter comes ONLY from SOLUS_MCP_PYTHON, set by the companion after it validated the
+# app-data env. Unset, empty, relative or non-executable -> EX_CONFIG (78): never a PATH lookup,
+# never an in-tree fallback.
+PYTHON="${SOLUS_MCP_PYTHON:-}"
+case "$PYTHON" in
+  /*) ;;
+  *) PYTHON="" ;;
+esac
+if [ -z "$PYTHON" ] || [ ! -x "$PYTHON" ]; then
+  echo "launch: SOLUS_MCP_PYTHON must be an absolute, executable interpreter set up by Solus" >&2
+  exit 78
+fi
+
+# The companion passes the project workspace via SOLUS_MCP_WORKSPACE. cwd falls back to the fork
+# dir, but the child variable is passed through EMPTY when the companion did not provide it:
+# every path-confined tool then refuses instead of silently anchoring to the install dir.
+WORKSPACE="${SOLUS_MCP_WORKSPACE:-$FORK_DIR}"
+cd -- "$WORKSPACE"
+
+# Declared child-environment allowlist — everything else is dropped by env -i. The written
+# declaration lives in ../solus/env_allowlist.py; this block must match it exactly (pinned by
+# ../tests/test_launch_entrypoint.py). PATH is a fixed constant, never inherited. The two
+# SOLUS_FREECAD_RPC_* values are delivered by the companion from ~/.solus/freecad/ (the add-on's
+# loopback port and per-install token, ADR-045) and are never logged. Changing this set is a
+# PROVENANCE re-review trigger.
+exec /usr/bin/env -i \
+  HOME="${HOME:-}" \
+  USER="${USER:-}" \
+  LANG="${LANG:-}" \
+  LC_ALL="${LC_ALL:-}" \
+  TMPDIR="${TMPDIR:-}" \
+  PATH="/usr/bin:/bin" \
+  SOLUS_MCP_WORKSPACE="${SOLUS_MCP_WORKSPACE:-}" \
+  SOLUS_FREECAD_RPC_PORT="${SOLUS_FREECAD_RPC_PORT:-}" \
+  SOLUS_FREECAD_RPC_TOKEN="${SOLUS_FREECAD_RPC_TOKEN:-}" \
+  "$PYTHON" "$FORK_DIR/solus/server/__main__.py"

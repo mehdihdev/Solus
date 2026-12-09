@@ -110,8 +110,14 @@ Checks before ANY event is posted (each failure is a refusal with a code; nothin
 
 While posting, before EVERY event: a SIGTERM (the companion stopping the step) ends the verb with
 `stopped`; the bound app and window must still be in front (`focus_lost`); there must be no input since
-our previous post, allowing 3 ms for our own event to land (`user_active` — fails closed if delivery is
-slower); and a pointer event is hit-tested again (`occluded` — a menu or dialog may have opened). Every
+our previous post, timed from when that post returned (a fresh helper's first post can take tens of
+ms; input while a post is in flight cannot be told from ours, so a post taking over 100 ms itself ends
+the verb `user_active`, bounding that blind window to 125 ms; a pause posts nothing, so it is neither
+timed nor stamped, `type` posts its text in chunks of at most 16 UTF-16 units with these checks
+between them, and `finishedAt` — the next act's `since` — is the time of the verb's last real event,
+so input during a trailing `wait` stops the next act), allowing 25 ms for our own event to land (measured up to ~4 ms; 3 ms paused real
+drives, SOLUSDEV-331) (`user_active` — fails closed if delivery is
+slower); and a pointer event is hit-tested again (`occluded` — a menu or dialog may have opened; the window server's software `Cursor` window, present while the screen is recorded, is not a hit, SOLUSDEV-331). Every
 mid-verb stop reports `postedEvents`. A button still held when a verb stops is released globally while
 the press point is still over `W` (where the window server tracks it), otherwise to the bound process
 only (a global release over a popup menu would choose an item). Keyboard and text events go to the bound
@@ -123,7 +129,8 @@ chord policy (check 6) already means SOL never posts a `ctrl` key.
 Refusal codes: `usage`, `app_not_allowed`, `not_trusted`, `screen_recording_denied`, `not_frontmost`,
 `window_mismatch`, `window_not_found`, `window_resized`, `window_chrome`, `out_of_bounds`, `occluded`,
 `bad_chord`, `chord_denied`, `bad_text`, `secure_field`, `user_active`, `focus_lost`, `stopped`,
-`capture_failed`, `outside_workspace`, `caller_untrusted`.
+`capture_failed`, `outside_workspace`, `caller_untrusted`; site-bound only (§2.2): `wrong_site`,
+`outside_page`, `sensitive_page`, `focus_outside_page`.
 
 Known limits (documented, not hidden): letter keys map to ANSI virtual keycodes (non-US layouts may
 differ); effects outside the app are blocked structurally — plot, export, print and close-confirm all
@@ -193,13 +200,14 @@ disagree, this section wins**; the earlier sections describe slices 1–3b. Unch
 only, §4 budget, §5 vocabulary and checks (secure-field refusal included), §7 kill switch, §9, the team
 policy flag, the XPC transport (§2.1) and main as the agent's only client.
 
-**Three classes of app**, decided by the helper from the window owner's bundle id (never the title):
+**Four classes of app**, decided by the helper from the window owner's bundle id (never the title):
 
-| Class             | Members                                        | Binding                                                                                | Workspace                                                    |
-| ----------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| **Denied**        | the denylist below, Solus itself, no bundle id | none — never captured, never driven                                                    | —                                                            |
-| **Project-bound** | `org.kicad.kicad`, `org.kicad.eeschema`        | M2: the window's process works at or below `--within` (unchanged §2 check 0)           | **required** (no linked folder ⇒ KiCad is not drivable)      |
-| **Window-bound**  | every other app with a bundle id               | the summon snapshot `{bundleId, pid, windowId}`, re-verified before every `drive.step` | **not required**; when present it only scopes the save watch |
+| Class             | Members                                               | Binding                                                                                    | Workspace                                                    |
+| ----------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| **Denied**        | the denylist below, Solus itself, no bundle id        | none — never captured, never driven                                                        | —                                                            |
+| **Project-bound** | `org.kicad.kicad`, `org.kicad.eeschema`               | M2: the window's process works at or below `--within` (unchanged §2 check 0)               | **required** (no linked folder ⇒ KiCad is not drivable)      |
+| **Site-bound**    | `org.mozilla.firefox` (exact), host `cad.onshape.com` | the summon snapshot plus the address host, re-read before every capture and action (below) | **not required**; same as window-bound                       |
+| **Window-bound**  | every other app with a bundle id                      | the summon snapshot `{bundleId, pid, windowId}`, re-verified before every `drive.step`     | **not required**; when present it only scopes the save watch |
 
 **The denylist** (compiled into `solus-input` as `DeniedApps`; widening or narrowing it is an ADR-041
 amendment; the API and main never decide denial themselves). Matching: the window owner's
@@ -248,7 +256,8 @@ family matches `com.google.Chrome.canary`, `com.google.Chrome.beta` and Chrome's
   `com.apple.FaceTime`, `com.tinyspeck.slackmacgap`, `com.hnc.Discord`, `com.microsoft.teams2`,
   `com.microsoft.teams`, `net.whatsapp.WhatsApp`, `ru.keepcoder.Telegram`, `org.telegram.desktop`,
   `org.whispersystems.signal-desktop`, `us.zoom.xos`.
-- **Web browsers** (browser-hosted tools such as Onshape come later, each by amendment): `com.apple.Safari`,
+- **Web browsers** (the one carve-out is Firefox, site-bound to Onshape below; every other browser, and Firefox
+  Developer Edition and Nightly, stay denied; further browser-hosted tools come by amendment): `com.apple.Safari`,
   `com.apple.SafariTechnologyPreview`, `com.google.Chrome` _(family)_, `org.chromium.Chromium`,
   `org.mozilla.firefox`, `org.mozilla.firefoxdeveloperedition`, `org.mozilla.nightly`,
   `company.thebrowser.Browser` (Arc), `company.thebrowser.dia`, `com.microsoft.edgemac` _(family: Beta, Dev,
@@ -260,6 +269,55 @@ family matches `com.google.Chrome.canary`, `com.google.Chrome.beta` and Chrome's
   the drive agent `com.solusforge.solus.input`, the companion `com.solusforge.solus.companion`)_ — the app
   id is electron-builder's `appId`; and the dev shell `com.github.Electron` _(family)_, which is what an
   unpackaged Solus runs as (this also denies any other unpackaged Electron app — accepted).
+
+**Site-bound: Firefox on cad.onshape.com** (ADR-041 amendment 2026-12-06, SOLUSDEV-331). `AppPolicy.classify`
+returns `siteBound(host: "cad.onshape.com")` for the exact bundle id `org.mozilla.firefox` and for nothing
+else (it is checked before the denylist; the denylist still lists Firefox, so any other path to it is
+denied). The host is a compiled-in constant (`SiteBoundApps`), never an argument.
+
+_Window identity._ The AX window is tied to the CG window id exactly (`_AXUIElementGetWindow`); two windows
+at the same spot are never confused, and no exact match reads as unreadable (fail closed).
+
+_Page rectangle._ The page bounds are the `AXWebArea` frame. Firefox can report that frame as zero-sized; then the frame of its direct
+`AXScrollArea` parent is used, and anything else (empty, unreadable, another parent role) is unreadable (fail closed).
+
+_Which URL._ The helper reads the `AXURL` of the window's single `AXWebArea`. When it is readable it decides:
+it must be `https://` with the host exactly `cad.onshape.com` (no userinfo, port, trailing dot, subdomain,
+lookalike or punycode form), and display text is ignored. Only when `AXURL` is unreadable does the trimmed
+address-field text stand in (the toolbar text field whose DOM id is `urlbar-input`; if none carries it, the
+single toolbar text field; two candidates, an unreadable value or a field being edited read as unreadable);
+`SiteAddress.parse` then accepts only `[https://]cad.onshape.com[/path]`, case-insensitive, with a bare host
+taken as https because Firefox hides `https://` in display text. **Accepted residual:** on that fallback path
+the visible text, not the page's real scheme, establishes https. The title, the localized field description
+and page content are never used.
+
+- `identify`: `front` is `{"drivable": true, "binding": "site", "site": "cad.onshape.com", bundleId, name,
+pid, windowId, title, bounds, documentDir}` when the host passes; otherwise
+  `{"drivable": false, "binding": "site", "reason": "wrong_site", bundleId, name}` (no pid, window or title).
+- `capture` and `act` need `--pid` (as window-bound). Before **every capture and every action** the site is
+  re-read; a mismatch or unreadable site refuses `wrong_site` with nothing captured or posted. Mid-verb it is
+  re-read before each effective event (move, press, scroll, key down, text; never before a release, drag
+  step or pause, so a held button or key always lands its release), stopping with `wrong_site` and
+  `postedEvents`.
+- **Capture is cropped to the page** (`AXWebArea` rectangle, via the stream's `sourceRect`), so SOL never
+  sees tabs or the address bar. The reply's `bounds`, `pointsWidth` and `pointsHeight` describe the **page**,
+  and `act` coordinates (`--x/--y`, `--to-x/--to-y`, `--expect-width/--expect-height`) for a site-bound step
+  are **relative to the page's top-left**, so a point in the cropped image maps straight to a screen point.
+  An unreadable page area, or one that moved during the capture, is `capture_failed`. After the image is
+  taken the site is re-read; if it changed the image is discarded (`wrong_site`).
+- Every pointer target (click, move, drag start and end, scroll) must lie inside the page bounds, else
+  `outside_page`; an unreadable page area refuses every pointer target. The address bar, tabs and toolbar
+  are therefore unreachable by pointer.
+- `key` and `type` are refused with `sensitive_page` when the path (query and fragment ignored,
+  percent-decoded, dot-segments resolved) starts with `/signin`, `/signup`, `/user`, `/account`, `/billing`,
+  `/appstore` or `/oauth`, and with `focus_outside_page` unless keyboard focus is inside the page (the
+  focused element's `AXParent` chain reaches the window's single `AXWebArea`; unreadable counts as outside).
+  Focus is re-checked before each key down and text event. The secure-field refusal is unchanged.
+- The chord allowlist is unchanged, so ⌘L, ⌘T, ⌘N, ⌘W, ⌘R, ⌘Y, ⌘J, ⌘D, ⌘P, ⌘S, ⌥⌘I and the rest of the
+  browser's chrome shortcuts are `chord_denied`; tests pin each.
+- Accepted residual: a browser extension could falsify the address field and, we assume, AX attributes; the
+  check shows what the browser reports and cannot prove the page behind it. Another Onshape document on the
+  same host is reachable by a click.
 
 **Project-bound list** (`ProjectBoundApps`, compiled in; replaces `DrivableApps`): `org.kicad.kicad`,
 `org.kicad.eeschema`. These keep every M2/M3 rule in §2–§4 and still need a linked workspace.
@@ -334,7 +392,8 @@ claiming SOL saved it.
 
 - **Snapshot.** On every summon of the pill (any path), while driving is available and the setting is on,
   main sends `identify` (with `--within` when the drive child has a workspace) through the agent and
-  shows the pill when it answers or after **250 ms**, whichever is first; a reply arriving after the pill
+  shows the pill when it answers or after **600 ms** (a warm helper answers in ~110–190 ms; a cold one
+  passed 250 ms, SOLUSDEV-331), whichever is first; a reply arriving after the pill
   took focus is discarded. The reply's `front` becomes the **front snapshot**, unless it is denied as
   Solus itself (then the previous snapshot is kept). The snapshot is cleared on drive off, project
   switch, companion restart and child exit. Main gives the renderer only
@@ -504,18 +563,51 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   `disable_parallel_tool_use` → `actions.map_action` → `drive.act` with `since` = the helper clock
   (identify's `now`, then each act's `finishedAt`) and `expect_width/height` = the latest capture's
   points. Model pixels map to points by `points/image`. The assistant content is replayed verbatim
-  (`Usage.provider_items` — Opus 5.5 thinking blocks must come back unchanged); screenshots are never
-  pruned.
+  (`Usage.provider_items` — Opus 5.5 thinking blocks must come back unchanged); only the latest three screenshots are resent each round (older ones become a text note; the
+  stored history and the thinking blocks are unchanged).
+- **Onshape in Firefox (ADR-041 amendment 2026-12-06, SOLUSDEV-331).** With a site-bound turn
+  `front_app` (§2.2), `drive.step` offers `app: "onshape"` (and not `front`), with an optional `plan`
+  (a DesignPlan; only with `onshape`). Solus code stamps the site-bound `window` and, for a plan, the
+  dry-run `checks` into the stored arguments. A plan must pass `parse_plan` and
+  `check_supported(plan, "onshape")`, and must have been checked by `design.dry_run` for this user
+  within 30 min (`design/checked_plans.py`: keyed on the plan's build ops, so `import_step`, `place`,
+  `save`, title and document are ignored; process-local, bounded); otherwise `invalid_args`
+  (`plan_not_checked` sentence) and no card. The card: App `Onshape (cad.onshape.com) in Firefox`,
+  Window, What SOL will do, one `Plan n` row per card row of the plan, Dry run (`checked locally`,
+  with any warnings), Screen, Budget, Heads up. The loop adds `SITE_RULES` to the system prompt and
+  runs the plan as one segment per op, each with a fresh history (intro: the fenced goal plus the op
+  as `<step>` — its card text and exact values, `<`/`>` replaced so it cannot close the fence);
+  actions, time, tokens and rounds are shared across segments (each round resends only the latest
+  three screenshots, older ones replaced by a note, so a step's tokens grow linearly), and any non-done segment ends the
+  plan there. Each step asks SOL to finish with `STEP DONE: ` (`STEP DONE: already there, …` for a step it finds
+  already built, which it must not rebuild, so a continuation can run the whole checked plan) or
+  `STEP BLOCKED: `; a segment whose
+  reply does not start with `STEP DONE:` ends the plan `error/step_not_done` ("Step n of m not
+  done: …"), so a plan is `built` only when every step said done. The bind needs `binding: "site"` with `site` equal to the stored site; Firefox on
+  another page keeps the focus wait going (activating Firefox shows its last key window first
+  while the person switches to Onshape; nothing is captured or posted), and if it is still on
+  another page when the wait runs out the step ends `refused/wrong_site` (SOLUSDEV-331).
+  The step keeps only the ops Onshape builds: the dry run's local staging ops (`import_step`,
+  `place`, `save`) are dropped before the card, the stored plan and the loop (the checked-plan
+  key already ignores them); a plan with nothing left to build is `invalid_args`. Sentences: `wrong_site`,
+  `outside_page`, `sensitive_page`, `focus_outside_page`. An onshape intent that shares, changes permissions, exports, downloads, publishes or deletes a document (`refused_site_intent`; deleting a feature is an ordinary edit) is `invalid_args` before any card, and the loop refuses it again before binding (`intent_refused`). Events carry `app: "onshape"`,
+  `binding: "site"`.
+- **Plan budget**: `Budget.for_plan(n)` adds 6 actions, 40 s and 150k input tokens per op to the
+  ordinary budget, capped by `Settings.drive_plan_max_actions` (80), `drive_plan_max_seconds` (600)
+  and `drive_plan_max_input_tokens` (1.5M).
 - **Budget**: N = 15 actions, T = 120 s wall-clock from bind, model time included, and a 400k
   input-token ceiling (`Settings.drive_max_*`). Every identify, capture and model round is cut at the time
   left (a round answering after the deadline never runs); one helper action has its own 15 s bound, since
   an action already sent must report how it ended; each bridge call has a 30 s deadline. An act's result
   carries a fresh capture, so one action is one model round; an explicit screenshot does not spend an
-  action; rounds are capped at 2N + 2. The history is prompt-cached (it is never pruned); cache reads and writes (writes at 1.25×) count in
+  action; rounds are capped at 2N + 2. The system prompt, tools and history are prompt-cached; once a screenshot is dropped the cached
+  history prefix changes, so later turns are cache writes. Cache reads and writes (writes at 1.25×) count in
   `tokens_in`, so the debit and the token ceiling see the whole input. Running out
   ends the step (`budget`, code `time`/`actions`/`tokens`/`rounds`) — it never extends itself.
 - **Endings**: the model replies without a call with `end_turn` (`done`, its text as the summary, ≤ 500
-  chars, redacted, returned as data) — any other stop reason without a call is `error/model_incomplete`; `refusal` stop reason (`declined`); a point outside the capture (`out_of_bounds`, before
+  chars, redacted, returned as data; a plan step that does not reply `STEP DONE:` ends the plan as
+  `error/step_not_done`, and its reply, redacted and flattened to one line, rides in the error message as a
+  quoted, labelled screen-derived span) — any other stop reason without a call is `error/model_incomplete`; `refusal` stop reason (`declined`); a point outside the capture (`out_of_bounds`, before
   anything posts); any helper refusal ends the step with its code, and `user_active` is `paused` — Esc,
   double-Ctrl or a click on the pill are physical input, so stopping needs no route. An act whose reply
   or capture says `designSaved`, or a `design_saved` refusal, ends the step as `saved` ("SOL saved the

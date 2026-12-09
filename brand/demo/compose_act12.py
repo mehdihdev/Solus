@@ -2,13 +2,14 @@
 """Solus demo, Acts 1-2 (SO-101) as one story: "Installing a Camera on the SO-101 using Solus."
 
 Solus already holds the whole robot as one graph; from one request SOL designs the
-camera mount in Onshape, wires the sensors in KiCad and writes the drivers. One card
-stays on screen and crossfades between steps; a tracker shows CAD -> Electronics -> Code.
+camera mount by driving Onshape, lays out the camera adapter board in KiCad and writes
+the drivers. One card stays on screen and crossfades between steps; a tracker shows
+CAD -> Electronics -> Code.
 Same house style and primitives as compose.py.
 
 Sources (raw/, git-ignored, 1920x1080 @ 60 fps, made from act1/raw and act2/raw):
-  a1-screen-graph.mov, a2-screen-onshape.mov, a2-screen-kicad.mov, a2-screen-code.mov
-Usage: FONTS=<dir with plex-*.ttf> python compose_act12.py   -> demo-acts1-2.mp4
+  a1-screen-graph.mov, a2-screen-onshape-ui.mov, a2-screen-pcb.mov, a2-screen-code.mov
+Usage: FONTS=<dir with plex-*.ttf> python compose_act12.py   -> demo-acts1-2-onshape.mp4
 """
 
 from __future__ import annotations
@@ -246,122 +247,157 @@ class ProjectGraph(Step):
     ]
 
 
+#: a2-screen-onshape-ui.mov = SOL driving Onshape's own UI to build the wrist camera mount,
+#: cut from act2/raw/act2_onshape_raw_v4_1080.mp4: these windows of it, joined in order, at
+#: 60 fps, with Firefox's tab and bookmark bars blurred. ui() maps a time in that mp4 into it.
+UI_WINDOWS = [(3, 10), (624, 747), (2178, 2304), (2398, 2405), (2720, 3047), (4438, 4522),
+              (4588, 4644), (4678, 4686), (6096, 6182)]
+
+
+def ui(t: float) -> float:
+    at = 0.0
+    for a, b in UI_WINDOWS:
+        if a <= t <= b:
+            return at + t - a
+        at += b - a
+    raise ValueError(t)
+
+
+CAD_PIECES, U, CAD_END = timeline(
+    [
+        (ui(5.0), ui(8.0), 1.0),  # 0: SOL's plan for the mount, Run pressed
+        (ui(626.0), ui(742.0), 24.0),  # 1: SOL drives Onshape: sketch, extrude
+        (ui(742.0), ui(745.0), 1.0),  # 2: the 3 mm backplate
+        (ui(2180.0), ui(2302.0), 30.0),  # 3: the standoff circles, dimensioned
+        (ui(2400.0), ui(2402.5), 1.0),  # 4: the dimensioned sketch
+        (ui(2722.0), ui(2790.0), 12.0),  # 5: the standoffs extruded
+        (ui(2800.0), ui(3045.0), 50.0),  # 6: the M2 holes
+        (ui(4440.0), ui(4520.0), 20.0),  # 7: SOL fixes the displaced standoff
+        (ui(4590.0), ui(4642.0), 13.0),  # 8: the two M3 holes
+        (ui(4680.0), ui(4683.0), 1.0),  # 9: "completed all 10 planned operations"
+        (ui(6098.0), ui(6180.0), 12.0),  # 10: the finished part, isometric
+    ],
+    [],
+)
+
+
 class CadBuilding(Step):
-    dur = 39.3
-    title = [(0.75, "SOL designs the camera mount"), (14.4, "SOL fastens it to the wrist")]
+    dur = CAD_END + 0.4
+    title = [(0.75, "SOL designs the camera mount"), (U[10] - 0.2, "Built in Onshape, by SOL")]
     index, active, done = "2 / 4", 0, 0
-    # part studio half 0-165.5 (shown through the chat only), assembly half from 165.5
-    take = "a2-screen-onshape.mov"
-    pieces = [
-        Piece(0.0, 165.5, 3.0),  # before: the gripper assembly orbit
-        Piece(4.0, 17.5, 1.0),  # the request arrives
-        Piece(6.5, 20.0, 13.0),  # SOL plans
-        Piece(9.3, 57.0, 3.0),  # the first review card
-        Piece(11.8, 95.0, 1.0),  # straight to the result: the Wrist Sensor Bracket is created
-        Piece(14.3, 181.5, 1.0),  # second request: into the assembly
-        Piece(16.3, 183.5, 16.5),
-        Piece(18.8, 224.0, 1.5),  # the insert lands
-        Piece(21.8, 231.0, 1.0),  # aligned where it was designed
-        Piece(24.3, 236.0, 26.0),  # hole connectors on bracket and wrist block
-        Piece(27.3, 315.0, 1.0),  # the fastened mate lands
-        Piece(31.8, 320.0, 1.0),  # the clearance result
-        Piece(34.3, 357.0, 2.0),  # after: the assembly orbit
-    ]
-    MODEL: Rect = (1150, 250, 760, 600)
-    CHAT = view(540, 430, 620)  # the chat and Onshape's feature list, never the Part Studio model
+    take = "a2-screen-onshape-ui.mov"
+    pieces = CAD_PIECES
+    PLAN_VIEW = view(540, 450, 380)
+    ONSHAPE = view(1340, 596, 650)  # Onshape only, below Firefox's bars
+    DONE_VIEW = view(530, 560, 380)
+    FINAL_VIEW = view(1370, 500, 440)
     moves = [
-        (0.2, 1.4, view(1500, 610, 720)),
-        (3.8, 5.0, CHAT),
-        (18.4, 19.4, view(1450, 620, 720)),
-        (27.0, 28.0, view(1300, 700, 700)),
-        (31.6, 32.6, view(450, 760, 380)),
-        (34.1, 35.1, view(1500, 610, 720)),
+        (0.2, 1.3, PLAN_VIEW),
+        (U[1] - 0.3, U[1] + 0.7, ONSHAPE),
+        (U[9] - 0.3, U[9] + 0.7, DONE_VIEW),
+        (U[10] - 0.3, U[10] + 0.7, FINAL_VIEW),
     ]
     beats = [
-        Beat(1.2, 3.6, MODEL, "Before: the bare wrist"),
-        Beat(4.8, 9.0, (322, 125, 272, 130), "One request to SOL"),
+        Beat(0.6, U[1] - 0.3, (345, 290, 390, 320), "SOL plans the mount, then drives Onshape"),
+        Beat(U[2] + 0.4, U[3] - 0.2, (1380, 420, 260, 320), "36 × 36 × 3 mm backplate"),
         Beat(
-            12.1,
-            14.0,
-            (265, 480, 340, 130),
-            "SOL designs the bracket",
-            (((930, 403, 145, 26), None),),
+            U[4] + 0.2, U[5] - 0.2, (1180, 330, 560, 480), "Four Ø7 mm standoffs on a 27 mm square"
         ),
-        Beat(14.8, 16.2, (322, 125, 272, 130), "Into the gripper assembly"),
-        Beat(19.4, 21.6, (1170, 680, 580, 250), "Inserted"),
         Beat(
-            28.4,
-            31.4,
-            (1080, 430, 340, 250),
-            "Placed where it was designed",
-            (((1300, 685, 75, 72), None), ((940, 883, 135, 24), "Fastened to the wrist block")),
+            U[6] + 0.3,
+            U[7] - 0.2,
+            (1180, 330, 560, 480),
+            "M2 holes for the 32 × 32 mm camera board",
         ),
-        Beat(32.4, 34.0, (268, 770, 320, 70), "Clears both fingers"),
-        Beat(35.4, 38.4, (1150, 380, 760, 560), "After: fastened on the wrist"),
+        Beat(
+            U[7] + 0.3,
+            U[8] - 0.2,
+            (1140, 420, 660, 480),
+            "SOL spots a displaced standoff and fixes it",
+        ),
+        Beat(
+            U[8] + 0.3, U[9] - 0.2, (1335, 520, 195, 195), "Two M3 holes to mount it on the wrist"
+        ),
+        Beat(U[9] + 0.4, U[10] - 0.3, (330, 515, 380, 70), "All 10 operations done"),
     ]
 
 
-#: Source spans where KiCad reloads after a write, found frame by frame; the revert
-#: dialog shows ~1.5 s before each. Each new part or label is in place when its span ends.
-KICAD_BLIPS = [
-    (60.4, 61.2),
-    (114.0, 114.8),
-    (167.8, 168.4),
-    (230.0, 230.6),
-    (263.2, 264.0),
-    (296.8, 297.4),
-    (330.2, 330.8),
-    (363.8, 364.4),
-    (397.0, 397.8),
-    (430.4, 431.2),
-    (467.8, 468.4),
-    (501.2, 502.0),
-    (534.6, 535.4),
-    (576.2, 577.0),
-    (609.6, 610.4),
-]
-#: a2-screen-kicad.mov = the wiring take to 612.5, then the ERC clip.
-ERC_CLIP = 612.5
-KICAD_PIECES, K, KICAD_END = timeline(
+#: a2-screen-pcb.mov = one live take in KiCad's PCB Editor (act2/raw/pcb/act2_pcb_raw_1.mov):
+#: SOL lays out, routes and pours the camera adapter board, then shows it in 3D in the chat.
+#: Each write lands right after KiCad's revert prompt; the cuts step over those prompts.
+PCB_PIECES, K, PCB_END = timeline(
     [
-        (3.6, 6.0, 0.5),  # 0: "Add three 4-pin connectors ..."
-        (6.5, 58.0, 15.0),  # 1: SOL plans the parts
-        (59.0, 166.0, 16.0),  # 2: J1 and J2 land
-        (168.6, 171.6, 1.0),  # 3: J3 lands, held so it reads
-        (192.0, 194.6, 1.0),  # 4: "Wire each J1 pin straight across ..."
-        (195.5, 609.4, 80.0),  # 5: four wires, then eight labels land
-        (610.6, 612.4, 1.0),  # 6: the finished harness
-        (ERC_CLIP + 11.5, ERC_CLIP + 16.5, 1.0),  # 7: "Run ERC on ..." and the pass
+        (4.4, 7.3, 0.8),  # 0: "Lay out camera-adapter ... from its schematic ..."
+        (8.0, 45.0, 16.0),  # 1: SOL plans; the sync card
+        (49.8, 51.5, 1.0),  # 2: the footprints arrive from the schematic
+        (51.5, 84.0, 16.0),  # 3: the outline card
+        (87.5, 89.5, 1.0),  # 4: 32 x 32 mm outline and M2 holes, zoomed to the board
+        (89.5, 122.5, 16.0),  # 5: the placement card
+        (126.0, 129.0, 1.0),  # 6: placed, J1 on the back
+        (151.6, 154.0, 0.8),  # 7: "Now route it with 0.15 mm tracks ..."
+        (154.5, 182.0, 14.0),  # 8: SOL plans 15 routes
+        (413.5, 416.0, 1.0),  # 9: the routes land, with their vias
+        (416.0, 452.0, 12.0),  # 10: the front GND pour lands
+        (461.0, 464.0, 1.0),  # 11: both GND pours
+        (480.0, 482.8, 1.0),  # 12: DRC: 0 errors, 0 warnings
+        (822.5, 825.0, 0.8),  # 13: "Show me the camera-adapter board as a 3D render."
+        (825.5, 845.5, 10.0),  # 14: SOL renders it
+        (846.0, 849.0, 1.0),  # 15: the render, in the chat
+        (866.0, 875.0, 3.0),  # 16: a click exports KiCad's 3D model
+        (910.0, 921.0, 2.2),  # 17: the first turn of the board
     ],
-    KICAD_BLIPS,
+    [],
 )
 
 
 class ElectricalBuilding(Step):
-    dur = KICAD_END + 0.4
-    title = [(0.75, "SOL wires the sensors to the Jetson")]
+    dur = PCB_END + 0.4
+    title = [
+        (0.75, "SOL lays out the camera adapter board"),
+        (K[7] + 0.2, "SOL routes and pours it"),
+        (K[13] + 0.2, "Turn it in 3D, right in the chat"),
+    ]
     index, active, done = "3 / 4", 1, 1
-    take = "a2-screen-kicad.mov"
-    pieces = KICAD_PIECES
-    PROMPT_VIEW = view(470, 810, 420)
-    KICAD_VIEW = view(1450, 545, 1000)
-    HARNESS: Rect = (1150, 310, 470, 200)
+    take = "a2-screen-pcb.mov"
+    pieces = PCB_PIECES
+    PROMPT: Rect = (478, 930, 255, 140)
+    PROMPT_VIEW = view(610, 865, 430)
+    BOARD_VIEW = view(1180, 540, 960)  # SOL's chat beside the whole board
+    CHAT_TOP = view(612, 330, 520)
+    VIEWER_VIEW = view(570, 555, 660)
     moves = [
         (0.2, 1.3, PROMPT_VIEW),
-        (K[1], K[1] + 1.0, view(470, 560, 800)),
-        (K[2] - 0.2, K[2] + 1.0, KICAD_VIEW),
-        (K[4] - 0.3, K[4] + 0.7, PROMPT_VIEW),
-        (K[5], K[5] + 1.0, KICAD_VIEW),
-        (K[7] - 0.3, K[7] + 0.7, view(460, 845, 300)),
+        (K[1], K[1] + 1.0, FULL_SRC),
+        (K[4] - 0.2, K[4] + 0.8, BOARD_VIEW),
+        (K[7] - 0.3, K[7] + 0.7, PROMPT_VIEW),
+        (K[8], K[8] + 1.0, BOARD_VIEW),
+        (K[12] - 0.3, K[12] + 0.7, CHAT_TOP),
+        (K[13] - 0.3, K[13] + 0.7, PROMPT_VIEW),
+        (K[15] - 0.3, K[15] + 0.7, CHAT_TOP),
+        (K[16] + 0.3, K[16] + 1.3, VIEWER_VIEW),
     ]
     beats = [
-        Beat(0.6, K[1] - 0.3, (250, 930, 430, 75), "Adding electrical wiring for connectors"),
-        Beat(K[1] + 0.6, K[2] - 0.4, (265, 100, 420, 800), "SOL plans the parts"),
-        Beat(K[3] + 0.3, K[4] - 0.5, (1000, 230, 900, 700), "Connectors placed"),
-        Beat(K[4] + 0.4, K[5] - 0.2, (250, 930, 430, 75), "Wire and label the I2C bus"),
-        Beat(K[6] - 0.2, K[7] - 0.4, HARNESS, "Wired and labelled"),
-        Beat(K[7] + 0.8, K[7] + 2.2, (418, 700, 252, 30), "Run ERC"),
-        Beat(K[7] + 2.6, KICAD_END - 0.3, (270, 790, 380, 115), "Checked: ERC passes"),
+        Beat(0.6, K[1] - 0.3, PROMPT, "Lay out the board from its schematic"),
+        Beat(K[4] + 0.7, K[5] - 0.1, (790, 60, 970, 980), "32 × 32 mm outline, M2 holes"),
+        Beat(
+            K[6] + 0.5,
+            K[7] - 0.4,
+            (1000, 90, 470, 240),
+            "J1 on the back, J2 on the front",
+        ),
+        Beat(K[7] + 0.4, K[8] - 0.2, PROMPT, "Route it, pour GND, run DRC"),
+        Beat(K[9] + 0.2, K[10] - 0.1, (1020, 300, 640, 440), "15 routes, 12 vias"),
+        Beat(K[11] + 0.3, K[12] - 0.3, (790, 60, 970, 980), "GND poured on both layers"),
+        Beat(K[12] + 0.3, K[13] - 0.3, (476, 244, 262, 42), "DRC: 0 errors, 0 warnings"),
+        Beat(K[13] + 0.4, K[14] - 0.2, PROMPT, "Show it in 3D"),
+        Beat(K[15] + 0.6, K[16] - 0.1, (490, 222, 222, 176), "KiCad's render, in the chat"),
+        Beat(
+            K[16] + 2.2,
+            PCB_END - 0.3,
+            (10, 262, 722, 590),
+            "SOL generates a detailed 3D Model to seamlessly integrate into CAD & simulation "
+            "domains",
+        ),
     ]
 
 
@@ -461,7 +497,7 @@ def main() -> None:
         f"[m]atrim=0:{total},asetpts=PTS-STARTPTS,volume={c.MUSIC_DB}dB,"
         f"afade=t=in:d=1.5,afade=t=out:st={total - 3.0}:d=3[a]"
     )
-    out = os.path.join(c.HERE, "demo-acts1-2.mp4")
+    out = os.path.join(c.HERE, "demo-acts1-2-onshape.mp4")
     audio = ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out]
     subprocess.run(  # noqa: S603 - fixed argv, no shell
         ffmpeg(
@@ -473,7 +509,7 @@ def main() -> None:
         ),
         check=True,
     )
-    print(f"demo-acts1-2.mp4  {total:.1f}s")
+    print(f"demo-acts1-2-onshape.mp4  {total:.1f}s")
 
 
 if __name__ == "__main__":

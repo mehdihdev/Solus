@@ -12,6 +12,7 @@ ADR-035 (hosting patterns), ADR-033 (tool knowledge is global and tenant-free).
 | **Onshape** (REST, customer OAuth; `connectors/onshape_ops.py`)                            | `list_documents`, `list_elements`, `get_feature_tree`, `get_variables`, … | `get_mass_properties`, `get_body_details`      | `set_variable` (read-merge-write of the WHOLE table), `add_feature`, `update_feature` | the operation's own `preview`                                          |
 | **KiCad** (owned fork over the bridge; `integrations/mcp/kicad`)                           | `extract_project_netlist`, `get_project_structure`                        | `analyze_schematic_connections`, `analyze_bom` | `set_symbol_property` (byte splice, workspace-confined, atomic)                       | `bridge/previews.py` reads the netlist first: `R1 · Value: 4.7k → 4k7` |
 | **Fusion** (Autodesk's own loopback server, ADR-031 vendor-run; `integrations/mcp/fusion`) | —                                                                         | —                                              | —                                                                                     | —                                                                      |
+| **FreeCAD** (owned fork plus a Solus add-on inside FreeCAD, ADR-045; `integrations/mcp/freecad`) | `list_documents`, `inspect_document`, `inspect_step`, `get_view` | `measure`, `check_clearance`, `export_document` | `build_design` (the whole design plan is one action, ADR-046), `save_document` | the dry-run rows: concrete dimensions, bounding box, volume, interference, save row (at most 40) |
 
 Every write reaches the tool only through `confirmations.decide_confirmation`, which re-runs
 the preview at approve time and refuses on divergence; `requires_confirmation` comes from the
@@ -86,3 +87,16 @@ WM_CLASS allowlist, exactly one matching window, and positive bounded on-display
 Scope generations invalidate late lookups across account/project changes. Missing tools,
 unsupported platforms or ambiguous windows fall back to the side panel. Renderer text cannot
 select arbitrary processes, commands or target geometry; discovery does not capture pixels.
+
+## SOLUSDEV-331 — FreeCAD, designing live
+
+FreeCAD has a full in-process Python API, so SOL edits it through a Solus-authored add-on over
+a loopback, token-authenticated, typed RPC instead of synthetic input (ADR-045). The write tool
+`freecad.build_design` takes a whole design plan as ONE action (ADR-046): the card previews a
+trial build from a hidden scratch document (at most 40 rows plus the save row), the build is a
+single transaction (one undo), a changed document refuses with `stale_plan`, and a design never
+auto-runs in Build or Guide mode. Tool and plan contract: `docs/api/freecad-development.md`;
+architecture and install flow: `docs/architecture/freecad-live-design.md`. Upstream's
+`execute_code`, `execute_code_async`, `run_fem_analysis` and `insert_part_from_library` are not
+exposed. Live verification is recorded by T11; until then the honest status is "contract
+frozen, not yet verified against a live FreeCAD".

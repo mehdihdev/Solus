@@ -14,6 +14,7 @@ export type SectionId =
   | 'team'
   | 'privacy'
   | 'python'
+  | 'freecad'
   | 'developer'
   | 'about'
 
@@ -73,6 +74,21 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
     title: 'Python for local tools',
     group: 'System',
     keywords: ['python', 'interpreter', 'kicad', 'local tools', 'setup', 'repair', 'venv']
+  },
+  {
+    id: 'freecad',
+    title: 'FreeCAD add-on',
+    group: 'System',
+    keywords: [
+      'freecad',
+      'add-on',
+      'addon',
+      'cad',
+      'mod folder',
+      'restart',
+      'uninstall',
+      'reinstall'
+    ]
   },
   {
     id: 'developer',

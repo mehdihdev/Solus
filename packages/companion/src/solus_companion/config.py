@@ -19,6 +19,7 @@ workspace should not silently let a fork guess one.
 """
 
 import asyncio
+import functools
 import ipaddress
 import json
 import logging
@@ -36,6 +37,7 @@ from solus_contracts import SOLUS_HOME_DIRNAME
 
 from solus_companion import __version__
 from solus_companion.credentials import CredentialRelay
+from solus_companion.freecad_addon import read_rpc_port, read_rpc_token, register_workspace
 from solus_companion.kicad_discovery import KICAD_CLI_ENV, find_kicad_cli
 from solus_companion.platforms import unavailable_reason
 from solus_companion.runtime.forks import LOCK_NAME, fork_lock
@@ -156,6 +158,10 @@ class ServerLaunch:
     #: companion's, which the launch contract forbids.
     cwd: Path | None = None
     unavailable_reason: str | None = None
+    #: Values re-read from machine state at EVERY spawn (layered over `env`). The freecad add-on's
+    #: token is rotated by `freecad addon install`, which runs out of process, so it cannot be
+    #: frozen at discovery; the supervisor also respawns the fork when this changes.
+    env_provider: Callable[[], Mapping[str, str]] | None = None
 
 
 class DriveReplySink(Protocol):
@@ -492,10 +498,35 @@ def _env_passthrough(server_dir: Path, name: str) -> tuple[str, ...]:
     return tuple(names)
 
 
+FREECAD_SERVER = "freecad"
+FREECAD_TOKEN_ENV = "SOLUS_FREECAD_RPC_TOKEN"  # noqa: S105 - an env var name, not a secret
+FREECAD_PORT_ENV = "SOLUS_FREECAD_RPC_PORT"
+
+
+def _freecad_rpc_env(workspace: str | None = None) -> dict[str, str]:
+    """The add-on's loopback RPC token and port (ADR-045), read from machine state, and the
+    fork's workspace registered as a root the add-on may work in.
+
+    Without a valid token file (add-on not installed, or the file is loose/malformed) nothing
+    is delivered or registered and the fork reports the add-on unavailable. The token is never
+    logged."""
+    token = read_rpc_token()
+    if token is None:
+        logger.info(
+            "no FreeCAD add-on token on this machine; freecad tools will report setup needed"
+        )
+        return {}
+    if workspace:
+        register_workspace(workspace)
+    return {FREECAD_TOKEN_ENV: token, FREECAD_PORT_ENV: str(read_rpc_port())}
+
+
 def _host_discovered_env(name: str) -> dict[str, str]:
     """Values only the companion can discover about this machine, by server.
 
     The kicad fork cannot find a GUI install under its pinned PATH; we can."""
+    if name == FREECAD_SERVER:
+        return {}  # delivered per spawn through `ServerLaunch.env_provider`, never frozen here
     cli = find_kicad_cli() if name == "kicad" else None
     if name == "kicad" and cli is None:
         logger.info("no KiCad install found in the standard locations; kicad exports will degrade")
@@ -578,6 +609,11 @@ def discover_servers(
                 command=command,
                 url=url,
                 env=env,
+                env_provider=(
+                    functools.partial(_freecad_rpc_env, workspace)
+                    if name == FREECAD_SERVER
+                    else None
+                ),
                 env_passthrough=_env_passthrough(server_dir, name),
                 cwd=server_dir.resolve(),
             )

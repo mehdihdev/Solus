@@ -69,7 +69,7 @@ def test_unconfigured_workspace_yields_the_empty_shapes(monkeypatch: pytest.Monk
     assert scan["files"] == [] and scan["truncated"] is False and scan["git"] is None
     assert scan["root_name"] == ""
     assert scan["digest"] == EMPTY_DIGEST
-    assert set(scan["tools_installed"]) == {"kicad", "altium", "vscode"}
+    assert set(scan["tools_installed"]) == {"kicad", "altium", "vscode", "freecad"}
     assert server.tool_folder_digest() == {"digest": EMPTY_DIGEST, "truncated": False}
     opened = server.tool_open_in_tool("a.py", "kicad")
     assert opened["launched"] is False and opened["tool"] == "kicad" and opened["reason"]
@@ -96,7 +96,12 @@ def test_never_raises_when_every_internal_step_explodes(
     assert scan["schema_version"] == 1
     assert scan["files"] == [] and scan["git"] is None and scan["truncated"] is False
     assert scan["digest"] == EMPTY_DIGEST
-    assert scan["tools_installed"] == {"kicad": False, "altium": False, "vscode": False}
+    assert scan["tools_installed"] == {
+        "kicad": False,
+        "altium": False,
+        "vscode": False,
+        "freecad": False,
+    }
     assert "reason" not in scan
     assert server.tool_folder_digest() == {"digest": EMPTY_DIGEST, "truncated": False}
     opened = server.tool_open_in_tool("a.py", "kicad")

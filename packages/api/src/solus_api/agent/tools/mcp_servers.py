@@ -82,6 +82,13 @@ WEB_SEARCH = MCPServerSpec(
 # string, so a spawn can never depend on the process's ambient working directory.
 KICAD = MCPServerSpec(name="kicad", command=_fork_launcher("integrations/mcp/kicad/bin/launch"))
 
+# SOLUSDEV-331 (ADR-045/046): the vendored FreeCAD fork, launched by the COMPANION on the user's
+# own machine (its allowlist says `launched_by: companion`), against the user's own FreeCAD and
+# the Solus add-on. Free tier like KiCad: nothing to license.
+FREECAD = MCPServerSpec(
+    name="freecad", command=_fork_launcher("integrations/mcp/freecad/bin/launch")
+)
+
 # FUSION IS NOT A FORK (CAD-02). Autodesk ships its own MCP server, and it runs
 # on the CUSTOMER's machine — Preferences → General → API → "Fusion MCP Server
 # (Runs locally on this device)", default port 27182, available on the free
@@ -134,7 +141,7 @@ AUTOCAD = MCPServerSpec(
 )
 
 MCP_SERVER_CATALOG: dict[str, MCPServerSpec] = {
-    spec.name: spec for spec in (WEB_SEARCH, KICAD, FUSION, ALTIUM, SOLIDWORKS, AUTOCAD)
+    spec.name: spec for spec in (WEB_SEARCH, KICAD, FREECAD, FUSION, ALTIUM, SOLIDWORKS, AUTOCAD)
 }
 
 

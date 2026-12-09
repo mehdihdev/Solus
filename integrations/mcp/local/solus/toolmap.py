@@ -37,6 +37,7 @@ TOOL_SUFFIXES: dict[str, frozenset[str]] = {
     "kicad": frozenset({".kicad_pro", ".kicad_sch", ".kicad_pcb"}),
     "altium": frozenset({".prjpcb", ".schdoc", ".pcbdoc"}),
     "cad": frozenset({".step", ".stp", ".sldprt", ".sldasm", ".iges", ".igs", ".f3d"}),
+    "freecad": frozenset({".fcstd"}),
     "arduino": frozenset({".ino"}),
     "python": frozenset({".py"}),
 }

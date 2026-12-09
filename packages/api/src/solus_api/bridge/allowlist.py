@@ -53,6 +53,10 @@ _COMPLETE_PREVIEW_TOOLS: Final = frozenset(
         "kicad.place_footprints",
         "kicad.add_tracks",
         "kicad.add_zone",
+        # SOLUSDEV-331 (ADR-045): FreeCAD's two writes are built from the add-on's own dry run:
+        # the whole design plan, never argument rows.
+        "freecad.build_design",
+        "freecad.save_document",
         "code.git_commit",
         "code.git_push",
         "code.arduino_prepare",
@@ -85,6 +89,20 @@ _COMPLETE_PREVIEW_TOOLS: Final = frozenset(
 _DRY_RUN_TOOLS: Final = _COMPLETE_PREVIEW_TOOLS | frozenset(
     {"machine.run_command", "machine.install_package", "machine.create_environment"}
 )
+
+
+#: Per-tool ceilings on what a bridge read returns to SOL (the default is
+#: `prompt.TOOL_RESULT_CAP`). Code-owned like the sets above, never the yaml's: SOLUSDEV-331 found
+#: inspect_step's recognised mounting features cut away by the default cap.
+_RESULT_CAPS: Final = {
+    "freecad.inspect_step": 16_000,
+    "freecad.inspect_document": 16_000,
+}
+
+
+def result_cap(composed_name: str) -> int | None:
+    """The tool's own result ceiling, or None for the default."""
+    return _RESULT_CAPS.get(composed_name)
 
 
 def requires_complete_preview(composed_name: str) -> bool:
@@ -303,6 +321,7 @@ def validate_inventory(hello: HelloData, allowlist: BridgeAllowlist) -> tuple[Br
                 timeout_seconds=allowed.timeout_seconds,  # None: the registry default
                 requires_confirmation=allowed.requires_confirmation,
                 files_errors=allowed.files_errors,
+                result_cap=result_cap(f"{advertised.server}.{tool.name}"),
             )
             specs.append(
                 BridgeToolSpec(

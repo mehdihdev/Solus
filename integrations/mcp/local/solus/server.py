@@ -45,7 +45,9 @@ except ImportError:  # pragma: no cover - script mode under bin/launch
         tools_installed,
     )
     from solus.launch import open_in_tool  # type: ignore[import-not-found, no-redef, unused-ignore]
-    from solus.roster import TOOL_ROSTER  # type: ignore[import-not-found, no-redef, unused-ignore]
+    from solus.roster import (  # type: ignore[import-not-found, no-redef, attr-defined, unused-ignore]
+        TOOL_ROSTER,
+    )
     from solus.scan import (  # type: ignore[import-not-found, no-redef, unused-ignore]
         SCHEMA_VERSION,
         folder_digest,
@@ -61,7 +63,12 @@ SERVER_NAME = "Solus Local"
 #: The `tool` a refusal echoes back is caller input: bound it.
 MAX_TOOL_NAME_ECHO = 64
 
-_NO_TOOLS: dict[str, bool] = {"kicad": False, "altium": False, "vscode": False}
+_NO_TOOLS: dict[str, bool] = {
+    "kicad": False,
+    "altium": False,
+    "vscode": False,
+    "freecad": False,
+}
 
 
 def _empty_digest() -> str:

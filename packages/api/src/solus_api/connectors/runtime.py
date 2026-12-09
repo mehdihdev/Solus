@@ -810,6 +810,7 @@ _SYNC_DOMAIN: dict[SourceType, str] = {
     SourceType.KICAD: Domain.ELECTRICAL.value,
     SourceType.ALTIUM: Domain.ELECTRICAL.value,
     SourceType.ONSHAPE: Domain.MECHANICAL.value,
+    SourceType.FREECAD: Domain.MECHANICAL.value,
 }
 #: The one entity a sync "is about" when the graph has such a root (a repo, a clone, a
 #: folder, a CAD document, an export); else the history row names nothing.

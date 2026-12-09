@@ -9,7 +9,7 @@ tools), `apps/desktop/docs/companion-packaging.md`.
 
 ## 1. Purpose
 
-The vendored Python MCP forks (`integrations/mcp/{kicad,code,local,altium,gazebo,isaac}`) need a
+The vendored Python MCP forks (`integrations/mcp/{kicad,code,local,altium,gazebo,isaac,freecad}`) need a
 CPython interpreter with their locked dependencies. A packaged Solus cannot create that inside the
 signed, read-only app bundle, and a customer machine may have no usable Python. This document fixes
 where each fork's environment lives, how it is built, when the companion trusts it, and the
@@ -381,3 +381,26 @@ JSON-strict (integers are integers).
   Windows.
 - **Help link.** Guide-mode "Learn more" is in-app text. A docs page needs `docs.solusforge.com`
   (not yet built) or a path under the marketing site.
+
+## 13. Host-side add-on (FreeCAD, SOLUSDEV-331)
+
+A fork may drive an application that needs a Solus component installed **inside** that
+application. The `freecad` fork is the first (ADR-045). This is separate from the fork's Python
+environment (§3 to §5), which holds only the MCP SDK and Solus code and is built, stamped and
+trusted exactly like every other fork's `mcp-envs/<fork>/`.
+
+- **Source and integrity.** The add-on source is `integrations/mcp/freecad/solus/addon/SolusFreeCAD/`.
+  The companion ships it with a committed hash manifest and refuses to install a file whose hash
+  differs. Changing the add-on is a PROVENANCE re-review trigger for the fork.
+- **Install.** `solus-companion freecad addon install` copies it into the user's FreeCAD `Mod`
+  directory, refusing symlinks and path traversal, after the user consented in Settings (or in
+  SOL's first-use offer). `uninstall` removes it. Effective after one FreeCAD restart. Details:
+  `docs/architecture/freecad-live-design.md` §2.
+- **Machine state.** The per-install token lives at `~/.solus/freecad/rpc-token`, mode 0600, and the
+  bound port at `~/.solus/freecad/rpc-port` (ADR-034). It is not in `config.json` and not in
+  `mcp-envs/`. `uninstall` deletes it.
+- **Delivery.** The companion passes `SOLUS_FREECAD_RPC_PORT` and `SOLUS_FREECAD_RPC_TOKEN` to the
+  fork (`config.py::_host_discovered_env`), after the env allowlist like every other applied value.
+  The token is never logged and never in model context.
+- **Residual risk.** A process running as the same user can read the token and call the add-on's
+  typed methods (ADR-045 consequences).

@@ -114,6 +114,19 @@ public protocol SystemPort {
     /// The window's `AXDocument` as an absolute POSIX path (unresolved); nil when
     /// the app exposes none or it is not a file URL (sol-drive.md §2.2 documentDir).
     func documentPath(window: WindowInfo) -> String?
+    /// The text of the browser window's address field, read from its accessibility
+    /// tree (never the title or page content); nil when unreadable, ambiguous or
+    /// being edited.
+    func addressFieldText(window: WindowInfo) -> String?
+    /// The window's page URL (`AXURL` of its single `AXWebArea`); nil when unreadable.
+    func pageURL(window: WindowInfo) -> String?
+    /// Whether the app's keyboard focus is inside the window's page (the focused element's
+    /// `AXParent` chain reaches the single `AXWebArea`); nil when it cannot be read.
+    func focusInsidePage(window: WindowInfo) -> Bool?
+    /// Capture of only `page` (global points, inside the window): browser chrome is never in the image.
+    func capturePage(window: WindowInfo, page: Rect, maxEdge: Int) throws -> CapturedImage
+    /// The bounds of the window's page area (`AXWebArea`); nil when unreadable.
+    func pageBounds(window: WindowInfo) -> Rect?
     /// `realpath`; nil when the path does not resolve.
     func resolvedPath(_ path: String) -> String?
     /// The helper's own code is valid and satisfies `requirement`.

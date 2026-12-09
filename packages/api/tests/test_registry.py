@@ -4,6 +4,7 @@ import pytest
 from solus_api.connectors.contracts import (
     AccountInfo,
     AuthKind,
+    Capability,
     Connector,
     Credentials,
     SyncContext,
@@ -82,7 +83,15 @@ def test_build_registry_ships_the_roster() -> None:
     from solus_api.connectors.registry import build_registry
 
     registry = build_registry(settings)
-    assert registry.providers() == ["altium", "github", "gitlab", "kicad", "local", "onshape"]
+    assert registry.providers() == [
+        "altium",
+        "freecad",
+        "github",
+        "gitlab",
+        "kicad",
+        "local",
+        "onshape",
+    ]
     assert isinstance(registry.create("github"), GitHubConnector)
     gitlab = registry.create("gitlab")
     assert isinstance(gitlab, GitLabConnector)
@@ -130,7 +139,8 @@ def test_providers_of_asks_capabilities_not_names() -> None:
     assert registry.providers_of(Capability.WEBHOOK) == ["onshape"]
     # SOLUSDEV-321 P5 (R104): the two connectors that draw a view declare it, and say how — KiCad
     # through the companion's flagged PDF exports, Onshape through its own API.
-    assert registry.providers_of(Capability.RENDER) == ["kicad", "onshape"]
+    # SOLUSDEV-331 T7a: and FreeCAD, through the companion's flagged `get_view` image.
+    assert registry.providers_of(Capability.RENDER) == ["freecad", "kicad", "onshape"]
     assert dict(getattr(registry.create("kicad"), "render_tools", {})) == {
         "sheet": "kicad.export_schematic_pdf",
         "board": "kicad.export_board_pdf",
@@ -143,3 +153,57 @@ def test_providers_of_asks_capabilities_not_names() -> None:
         assert "change_signal" in catalog[provider]["capabilities"]
     assert catalog["kicad"]["capabilities"] == ["change_signal", "netlist", "render", "structure"]
     assert catalog["altium"]["capabilities"] == ["change_signal", "structure"]
+
+
+def test_the_scoped_freecad_factory_uses_the_freecad_acquirer_in_the_same_scope() -> None:
+    """SOLUSDEV-331 T7a: `freecad.export_document` takes `{document, format}`, so the scoped
+    factory must not hand the connector the KiCad-protocol acquirer."""
+    import uuid
+    from typing import Any, cast
+
+    from solus_api.connectors.freecad_acquire import (
+        FreecadExportAcquirer,
+        RenderingFreecadConnector,
+    )
+    from solus_api.connectors.mcp_acquire import BridgeExportAcquirer
+    from solus_api.connectors.registry import ConnectorContext, build_registry
+    from solus_api.core.config import Settings
+
+    asked: list[str] = []
+    project, team, user = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+
+    def factory(ctx: ConnectorContext, tool_name: str) -> BridgeExportAcquirer:
+        asked.append(tool_name)
+        return BridgeExportAcquirer(
+            sessions=cast(Any, None),
+            sessionmaker=cast(Any, None),
+            store=cast(Any, None),
+            project_id=cast(uuid.UUID, ctx.project_id),
+            team_id=cast(uuid.UUID, ctx.team_id),
+            acting_user_id=ctx.acting_user_id,
+            tool_name=tool_name,
+            call_cap_bytes=1,
+            artifact_ttl_seconds=1,
+            inline_max_bytes=1,
+        )
+
+    registry = build_registry(
+        Settings(supabase_jwt_secret="dummy-value-tests-only", database_url="sqlite+aiosqlite://"),
+        acquirer_factory=factory,
+    )
+    scoped = registry.create_scoped(
+        "freecad", ConnectorContext(project_id=project, team_id=team, acting_user_id=user)
+    )
+
+    assert isinstance(scoped, RenderingFreecadConnector)
+    acquirer: Any = scoped._acquirer
+    assert isinstance(acquirer, FreecadExportAcquirer)
+    assert asked == ["freecad.export_document"]
+    assert (acquirer._project_id, acquirer._team_id, acquirer._acting_user_id) == (  # noqa: SLF001
+        project,
+        team,
+        user,
+    )
+    assert isinstance(registry.create("freecad"), RenderingFreecadConnector)  # worker: no acquirer
+    assert registry.create("freecad")._acquirer is None  # type: ignore[attr-defined]
+    assert registry.providers_of(Capability.RENDER).count("freecad") == 1

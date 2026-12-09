@@ -40,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 #: SOLUS-ONS-A1 removed `onshape`: it was an API-KEY-PAIR spec, a credential
 #: that authenticates the developer rather than the customer. Onshape is now
 #: reached through the customer OAuth grant as in-process tools, not MCP.
-FREE_SERVERS = {"brave", "kicad", "fusion"}
+FREE_SERVERS = {"brave", "kicad", "fusion", "freecad"}
 BYO_SERVERS = {"altium", "solidworks", "autocad"}
 
 

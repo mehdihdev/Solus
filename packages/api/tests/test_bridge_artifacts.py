@@ -223,3 +223,25 @@ async def test_the_fetch_map_is_cleaned_up_on_every_path() -> None:
     await task
 
     assert session.artifact_fetches == {}
+
+
+def test_a_full_size_chunk_frame_rides_the_tool_result_cap_not_the_control_cap() -> None:
+    # SOLUSDEV-331: a drive capture is the first live artifact pull; its 512 KiB chunk
+    # (~700 KB once base64 inflates it) was held to the 16 KiB control cap and closed 4413.
+    from solus_api.bridge.frames import FrameViolation, InboundFrame, parse_frame
+
+    raw = json.dumps(
+        {
+            "type": "artifact_chunk",
+            "data": {
+                "fetch_id": uuid.uuid4().hex,
+                "data": base64.b64encode(b"\0" * 512 * 1024).decode(),
+                "final": True,
+                "error": None,
+            },
+        }
+    )
+    frame = parse_frame(raw, control_cap=16 * 1024, tool_result_cap=1024 * 1024)
+    assert isinstance(frame, InboundFrame) and isinstance(frame.payload, ArtifactChunkData)
+    too_big = parse_frame(raw, control_cap=16 * 1024, tool_result_cap=512 * 1024)
+    assert isinstance(too_big, FrameViolation) and too_big.kind == "oversize"

@@ -308,3 +308,41 @@ async def test_health_pass_never_restarts_a_server_busy_with_a_call(tmp_path: Pa
         assert handle.state is ServerState.READY
     finally:
         await sup.stop_all()
+
+
+async def test_changed_dynamic_env_restarts_the_fork_with_the_new_value(tmp_path: Path) -> None:
+    """freecad add-on install/uninstall run out of process: the live companion notices the new
+    token on its health pass and respawns the fork with it, without a companion restart."""
+    pid_file = tmp_path / "pid"
+    current = {"SOLUS_FREECAD_RPC_TOKEN": "first"}
+    launch = ServerLaunch(
+        name="mock",
+        command=LAUNCH,
+        env={**INTERPRETER, "MCP_MOCK_PID_FILE": str(pid_file)},
+        env_provider=lambda: dict(current),
+    )
+    sup = Supervisor((launch,), ping_timeout=2.0)
+    await sup.start_all()
+    try:
+        first_pid = int(pid_file.read_text())
+        await sup.ensure_healthy()  # unchanged: the same process keeps running
+        assert int(pid_file.read_text()) == first_pid
+        current["SOLUS_FREECAD_RPC_TOKEN"] = "second"
+        await sup.ensure_healthy()
+        assert int(pid_file.read_text()) != first_pid
+        assert sup.handles["mock"].state is ServerState.READY
+        current.clear()  # uninstall: the token vanishes, the fork is respawned without it
+        await sup.ensure_healthy()
+        assert sup.handles["mock"].spawn_env == {}
+    finally:
+        await sup.stop_all()
+
+
+def test_spawn_env_layers_the_provider_over_the_static_env() -> None:
+    from solus_companion.supervisor import ServerHandle
+
+    launch = ServerLaunch(
+        name="x", env={"A": "1", "B": "old"}, env_provider=lambda: {"B": "new", "C": "3"}
+    )
+    handle = ServerHandle(launch, lambda: None)
+    assert handle.current_env() == {"A": "1", "B": "new", "C": "3"}

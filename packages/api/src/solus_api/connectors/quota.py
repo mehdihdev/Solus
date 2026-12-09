@@ -24,6 +24,7 @@ logged, and it is why the API warns at startup when Redis is absent.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import logging
 from dataclasses import dataclass, field
@@ -222,6 +223,13 @@ class CallMeter:
         self._account_scope = (
             account_scope if account_scope and account_scope != account_ref else None
         )
+
+    def for_purpose(self, purpose: Purpose) -> CallMeter:
+        """This ledger, admitting as `purpose` (SOLUSDEV-331: a design build's rollback deletes
+        admit as the user's own action, so the degrade band never strands posted features)."""
+        clone = copy.copy(self)
+        clone._purpose = purpose
+        return clone
 
     async def admit(self) -> None:
         """Raise `QuotaBlockedError` if this call must not be made."""

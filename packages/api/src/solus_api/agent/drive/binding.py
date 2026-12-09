@@ -23,6 +23,10 @@ _HIDDEN: Final = frozenset({"Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp"})
 #: Solus itself as the helper denies it (sol-drive.md §2.2 "Solus itself"):
 #: while one of these is in front the pill still has focus, so a bind waits.
 _SOLUS_FAMILIES: Final = ("com.solusforge.solus", "com.github.Electron")
+#: ADR-041 amendment 2026-12-06: the one site-bound app and the one site it may drive.
+SITE_HOST: Final = "cad.onshape.com"
+SITE_BUNDLE: Final = "org.mozilla.firefox"
+Site = Literal["cad.onshape.com"]
 
 
 def is_solus(bundle_id: str) -> bool:
@@ -50,8 +54,16 @@ class WindowBinding(BaseModel):
     title: str | None = Field(max_length=TITLE_MAX)
     pid: int = Field(ge=1, le=PID_MAX)
     window_id: int = Field(ge=1, le=WINDOW_ID_MAX)
+    #: Set for Onshape in Firefox only (site-bound); the helper re-checks the host.
+    site: Site | None = None
 
     _visible_text = field_validator("name", "title")(_visible)
+
+    @model_validator(mode="after")
+    def _site_in_firefox(self) -> Self:
+        if self.site is not None and self.bundle_id != SITE_BUNDLE:
+            raise ValueError("only Firefox is site-bound")
+        return self
 
 
 class FrontAppBinding(BaseModel):
@@ -66,7 +78,9 @@ class FrontAppBinding(BaseModel):
     pid: int | None = Field(ge=1, le=PID_MAX)
     window_id: int | None = Field(ge=1, le=WINDOW_ID_MAX)
     drivable: bool
-    binding: Literal["project", "window"] | None
+    binding: Literal["project", "window", "site"] | None
+    #: Optional for clients older than the site binding; required with `binding: "site"`.
+    site: Site | None = None
 
     _visible_text = field_validator("name", "title")(_visible)
 
@@ -79,7 +93,7 @@ class FrontAppBinding(BaseModel):
         if not (
             isinstance(data, dict)
             and data.get("drivable") is True
-            and data.get("binding") == "window"
+            and data.get("binding") in ("window", "site")
             and "window_id" in data
             and _no_window(data["window_id"])
         ):
@@ -91,6 +105,7 @@ class FrontAppBinding(BaseModel):
             "title": None,
             "pid": None,
             "window_id": None,
+            "site": None,
         }
 
     @model_validator(mode="after")
@@ -98,19 +113,23 @@ class FrontAppBinding(BaseModel):
         if not self.drivable:
             if (self.title, self.pid, self.window_id) != (None, None, None):
                 raise ValueError("a non-drivable app carries no title, pid or window id")
-            if self.binding == "window":
-                raise ValueError("a non-drivable app is never window-bound")
+            if self.binding in ("window", "site") or self.site is not None:
+                raise ValueError("a non-drivable app is never window- or site-bound")
             return self
         if self.binding is None:
             raise ValueError("a drivable app has a binding")
-        if self.binding == "window" and (self.pid is None or self.window_id is None):
-            raise ValueError("a window-bound app has a pid and a window id")
+        if (self.binding == "site") != (self.site is not None):
+            raise ValueError("a site belongs to a site-bound app, and only there")
+        if self.binding == "site" and self.bundle_id != SITE_BUNDLE:
+            raise ValueError("only Firefox is site-bound")
+        if self.binding in ("window", "site") and (self.pid is None or self.window_id is None):
+            raise ValueError("a window- or site-bound app has a pid and a window id")
         return self
 
     def window(self) -> WindowBinding | None:
-        """The window `drive.step {app: "front"}` binds to, or None when the
-        front app is not drivable and window-bound (then `front` is not offered)."""
-        if not (self.drivable and self.binding == "window"):
+        """The window `drive.step {app: "front"}` (window-bound) or `{app: "onshape"}`
+        (site-bound) binds to, or None when there is none (then neither is offered)."""
+        if not (self.drivable and self.binding in ("window", "site")):
             return None
         assert self.pid is not None and self.window_id is not None
         return WindowBinding(
@@ -119,4 +138,5 @@ class FrontAppBinding(BaseModel):
             title=self.title,
             pid=self.pid,
             window_id=self.window_id,
+            site=self.site,
         )

@@ -240,7 +240,9 @@ class SolusEntryPayloadPatch(StrictModel):
     payload: dict[str, Any]
 
 
-SourceTypeLiteral = Literal["github", "gitlab", "kicad", "onshape", "ros", "altium", "local"]
+SourceTypeLiteral = Literal[
+    "github", "gitlab", "kicad", "onshape", "ros", "altium", "local", "freecad"
+]
 
 
 #: Bulk config keys (committed-export scaffold content, up to 8MB of untrusted
@@ -308,7 +310,7 @@ class LocalFolderOpen(StrictModel):
     """Open one detected project in a tool on the source's machine (SOLUSDEV-249)."""
 
     entity_id: uuid.UUID
-    tool: Literal["kicad", "altium", "vscode", "system"]
+    tool: Literal["kicad", "altium", "freecad", "vscode", "system"]
 
 
 class SourceUpdate(StrictModel):

@@ -71,6 +71,12 @@ _BRIDGE_SCHEMAS = {
     "kicad.add_zone": "8bab677cec25ea7c288952161a64dbf71743ff768bbd1b0873895d289ebe7e2f",
     "code.git_commit": "4e10d162cd7921a0ea88d7b2440421d2818da182c2d82cc0b07ad863d4195665",
 }
+#: SOLUSDEV-331 (ADR-045, ADR-047): the design writes ALWAYS park for the user's card, in Build
+#: mode as in Guide. Code-owned and checked before any schema match, so a later edit to the table
+#: above cannot quietly hand them Build authority.
+_NEVER_AUTO_RUN = frozenset(
+    {"freecad.build_design", "freecad.save_document", "onshape.build_design"}
+)
 #: Reviewed KiCad writes whose fork commits nothing when `dry_run` is true
 #: (`development/common.finish`); their schemas are pinned above. Only these may run
 #: the model's own dry run without the card their live preview asks for.
@@ -97,6 +103,8 @@ def register_owned_routine(tool: Tool, *, family: str) -> None:
         # (`auto_judge`; program_scope for exec, a waiting process for input).
         or (family == "command" and type(tool) is PlannedTool and name in AUTO_TOOLS)
     )
+    if name in _NEVER_AUTO_RUN:
+        return
     if family == "bridge" and type(tool) is BridgeTool and name in _BRIDGE_SCHEMAS:
         digest = hashlib.sha256(_canonical(tool.descriptor.params).encode()).hexdigest()
         eligible = digest == _BRIDGE_SCHEMAS[name]

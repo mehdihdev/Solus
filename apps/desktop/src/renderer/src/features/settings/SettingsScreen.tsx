@@ -44,6 +44,12 @@ import { PrivacySection } from './sections/PrivacySection'
 import { DeveloperSection } from './sections/DeveloperSection'
 import { AboutSection } from './sections/AboutSection'
 import { PythonToolsSection } from './pythonTools/PythonToolsSection'
+import { FreecadAddonSection } from './freecadAddon/FreecadAddonSection'
+import {
+  getFreecadAddonBridge,
+  useFreecadAddon,
+  type FreecadAddon
+} from './freecadAddon/useFreecadAddon'
 import { getMcpRuntimeBridge, usePythonTools, type PythonTools } from './pythonTools/usePythonTools'
 
 function OfflineNotice(): React.JSX.Element {
@@ -71,6 +77,7 @@ interface PageContext {
   drive: DriveSettings
   credits: CreditsView
   python: PythonTools
+  freecad: FreecadAddon
   navigate: (screen: MainScreen) => void
   openHome: (view: HomePaneView) => void
 }
@@ -112,6 +119,7 @@ const SECTION_RENDERERS: Readonly<Record<SectionId, (ctx: PageContext) => React.
   team: (ctx) => <TeamSection team={ctx.team} onOpenTeam={() => ctx.openHome('members')} />,
   privacy: (ctx) => <PrivacySection data={ctx.settings} />,
   python: (ctx) => <PythonToolsSection tools={ctx.python} />,
+  freecad: (ctx) => <FreecadAddonSection addon={ctx.freecad} />,
   developer: () => <DeveloperSection />,
   about: () => <AboutSection />
 }
@@ -128,6 +136,8 @@ function applicableSections(ctx: PageContext, desktop: boolean): ReadonlySet<Sec
   if (desktop) ids.push('developer')
   // SOLUSDEV-329: the fork runtime lives in main — desktop app only.
   if (ctx.python.available) ids.push('python')
+  // SOLUSDEV-331: the add-on is installed through main too — desktop app only.
+  if (ctx.freecad.available) ids.push('freecad')
   return new Set(ids)
 }
 
@@ -164,6 +174,8 @@ function useSettingsPage(onNavigate?: (screen: MainScreen) => void): {
   const credits = useCredits(online)
   const [runtimeBridge] = useState(getMcpRuntimeBridge)
   const python = usePythonTools(runtimeBridge)
+  const [freecadBridge] = useState(getFreecadAddonBridge)
+  const freecad = useFreecadAddon(freecadBridge)
   const navigate = (screen: MainScreen): void => onNavigate?.(screen)
   const openHome = (view: HomePaneView): void => {
     useShellStore.getState().requestHomeView(view)
@@ -192,7 +204,7 @@ function useSettingsPage(onNavigate?: (screen: MainScreen) => void): {
     ]
   )
   return {
-    ctx: { settings, team, accounts, sol, drive, credits, python, navigate, openHome },
+    ctx: { settings, team, accounts, sol, drive, credits, python, freecad, navigate, openHome },
     items
   }
 }

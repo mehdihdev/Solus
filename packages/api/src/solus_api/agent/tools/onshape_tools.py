@@ -163,6 +163,7 @@ _CONSENT_SUMMARIES: dict[str, str] = {
     "onshape.rename_feature": "Rename a feature in an Onshape Part Studio",
     "onshape.delete_feature": "Delete a feature from an Onshape Part Studio",
     "onshape.delete_instance": "Remove a part from an Onshape assembly",
+    "onshape.build_design": "Build a design in an Onshape Part Studio as native features",
 }
 
 _WRITE_ACCESS = "write"
@@ -430,7 +431,11 @@ async def _invoke_bound(
     binding: PreviewBinding,
     args: dict[str, Any],
     invoke: Callable[[], Awaitable[dict[str, Any]]],
+    *,
+    unbound: bool = False,
 ) -> dict[str, Any]:
+    if unbound:
+        return await invoke()
     try:
         with binding.execution(args):
             return await invoke()
@@ -489,6 +494,12 @@ async def _known_document_name(
     )
 
 
+def _is_local_dry_run(operation: OnshapeOperation, args: dict[str, Any]) -> bool:
+    """SOLUSDEV-331 (ADR-047.2): a tagged operation's dry run only previews locally and writes
+    nothing, so `design.dry_run` reaches it with no approved ticket. Only a literal `true`."""
+    return "local_dry_run" in operation.tags and args.get("dry_run") is True
+
+
 def _build_tool(
     operation: OnshapeOperation,
     session_factory: async_sessionmaker[AsyncSession],
@@ -524,6 +535,7 @@ def _build_tool(
             "onshape.rename_feature",
             "onshape.delete_feature",
             "onshape.delete_instance",
+            "onshape.build_design",
         }
     )
 
@@ -569,7 +581,10 @@ def _build_tool(
             _retire_probes(memo, args, retire=is_write and not preview_only)
 
     async def handler(args: dict[str, Any]) -> dict[str, Any]:
-        return await _invoke_bound(binding, args, lambda: _call(args, operation.run))
+        local = _is_local_dry_run(operation, args)
+        return await _invoke_bound(
+            binding, args, lambda: _call(args, operation.run, preview_only=local), unbound=local
+        )
 
     async def preview(args: dict[str, Any]) -> list[dict[str, Any]]:
         assert operation.preview is not None

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>SolusFreeCAD</name>
+  <description>The Solus add-on: a loopback-only, token-authenticated RPC with a fixed set of typed design operations. It has no code execution, no macros and no calls into other add-ons.</description>
+  <version>0.1.0</version>
+  <date>2026-12-04</date>
+  <maintainer email="support@solusforge.com">Solus</maintainer>
+  <license>Proprietary</license>
+  <content>
+    <workbench>
+      <classname>SolusWorkbench</classname>
+      <name>Solus</name>
+      <!-- InitGui.py lives at the package root; without an explicit subdirectory FreeCAD's
+           package loader looks elsewhere and silently loads nothing. -->
+      <subdirectory>./</subdirectory>
+    </workbench>
+  </content>
+</package>
