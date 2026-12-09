@@ -17,6 +17,9 @@ const EDGE_SLACK_PX = 1
 /** Fire every 1% so an edge of a tall region is noticed soon after it enters the view. */
 const THRESHOLDS = Array.from({ length: 101 }, (_, i) => i / 100)
 
+/** Watch an element; report whether it is in view. Returns the disconnect. */
+export type ObserveInView = (element: Element, onChange: (inView: boolean) => void) => () => void
+
 /** The real observer. Without IntersectionObserver nothing is ever reported in
  *  view, so the shortcut fails closed (the Approve button still works). */
 export const observeInView: ObserveInView = (element, onChange) => {

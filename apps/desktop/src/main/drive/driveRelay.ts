@@ -58,6 +58,14 @@ function withinRefusal(argv: readonly string[], workspace: string | null): Relay
   return null
 }
 
+/** The summon snapshot is a drivable window (or site) with a window in front. */
+function isBoundWindow(
+  front: SolFrontApp | null
+): front is SolFrontApp & { drivable: true; windowId: number } {
+  if (front === null || !front.drivable) return false
+  return (front.binding === 'window' || front.binding === 'site') && front.windowId !== null
+}
+
 /** A window-bound capture/act must aim at exactly the summoned window. */
 function windowRefusal(
   argv: readonly string[],
@@ -68,14 +76,7 @@ function windowRefusal(
   if (window === undefined) return usage('--window must appear exactly once')
   const pid = positions(argv, '--pid')
   if (pid.length !== 1) return mismatch('a window-bound call needs exactly one --pid')
-  if (
-    front === null ||
-    !front.drivable ||
-    (front.binding !== 'window' && front.binding !== 'site') ||
-    front.windowId === null
-  ) {
-    return mismatch('SOL was not summoned over a drivable window')
-  }
+  if (!isBoundWindow(front)) return mismatch('SOL was not summoned over a drivable window')
   const same =
     bundle === front.bundleId &&
     argv[pid[0] + 1] === String(front.pid) &&

@@ -98,6 +98,12 @@ function windowIdFrom(v: unknown): number | null | undefined {
   return isWindowId(v) ? v : undefined
 }
 
+/** A window-bound app needs a window in front; a site-bound one the Onshape site. */
+function canBind(binding: string, windowId: number | null, site: unknown, bundleId: string): boolean {
+  if ((binding === 'window' || binding === 'site') && windowId === null) return false
+  return binding !== 'site' || isOnshapeSite(site, bundleId)
+}
+
 /** A drivable front's fields, or undefined when any is malformed. A window-bound
  *  app with no window in front has nothing to bind, so it is not drivable. */
 function drivableFrom(
@@ -109,9 +115,7 @@ function drivableFrom(
   const windowId = windowIdFrom(front.windowId)
   if (!isBinding(binding) || !isPid(pid) || windowId === undefined) return undefined
   if (title !== null && typeof title !== 'string') return undefined
-  const needsWindow = binding === 'window' || binding === 'site'
-  if (needsWindow && windowId === null) return { drivable: false, binding: null, bundleId, name }
-  if (binding === 'site' && !isOnshapeSite(front.site, bundleId)) {
+  if (!canBind(binding, windowId, front.site, bundleId)) {
     return { drivable: false, binding: null, bundleId, name }
   }
   const cleanTitle = title === null ? null : clean(title, FRONT_TITLE_MAX)
@@ -132,10 +136,19 @@ export function frontFromIdentify(front: unknown): SolFrontApp | null | undefine
   const name = clean(front.name, FRONT_NAME_MAX) || bundleId
   if (front.drivable === true) return drivableFrom(front, bundleId, name)
   if (front.drivable !== false) return undefined
+  return notDrivableFrom(front.binding, bundleId, name)
+}
+
+/** A not-drivable front's snapshot, or undefined when its binding is malformed. */
+function notDrivableFrom(
+  binding: unknown,
+  bundleId: string,
+  name: string
+): SolFrontApp | undefined {
   // A site-bound front that cannot drive (wrong_site) is just not drivable.
-  if (front.binding === 'site') return { drivable: false, binding: null, bundleId, name }
-  if (front.binding !== null && front.binding !== 'project') return undefined
-  return { drivable: false, binding: front.binding, bundleId, name }
+  if (binding === 'site') return { drivable: false, binding: null, bundleId, name }
+  if (binding !== null && binding !== 'project') return undefined
+  return { drivable: false, binding, bundleId, name }
 }
 
 const isCleanText = (v: unknown, max: number): v is string =>

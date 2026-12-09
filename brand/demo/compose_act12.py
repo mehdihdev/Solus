@@ -2,8 +2,9 @@
 """Solus demo, Acts 1-2 (SO-101) as one story: "Installing a Camera on the SO-101 using Solus."
 
 Solus already holds the whole robot as one graph; from one request SOL designs the
-camera mount by driving Onshape, lays out the camera adapter board in KiCad and writes the drivers. One card
-stays on screen and crossfades between steps; a tracker shows CAD -> Electronics -> Code.
+camera mount by driving Onshape, lays out the camera adapter board in KiCad and writes
+the drivers. One card stays on screen and crossfades between steps; a tracker shows
+CAD -> Electronics -> Code.
 Same house style and primitives as compose.py.
 
 Sources (raw/, git-ignored, 1920x1080 @ 60 fps, made from act1/raw and act2/raw):
@@ -299,10 +300,24 @@ class CadBuilding(Step):
     beats = [
         Beat(0.6, U[1] - 0.3, (345, 290, 390, 320), "SOL plans the mount, then drives Onshape"),
         Beat(U[2] + 0.4, U[3] - 0.2, (1380, 420, 260, 320), "36 × 36 × 3 mm backplate"),
-        Beat(U[4] + 0.2, U[5] - 0.2, (1180, 330, 560, 480), "Four Ø7 mm standoffs on a 27 mm square"),
-        Beat(U[6] + 0.3, U[7] - 0.2, (1180, 330, 560, 480), "M2 holes for the 32 × 32 mm camera board"),
-        Beat(U[7] + 0.3, U[8] - 0.2, (1140, 420, 660, 480), "SOL spots a displaced standoff and fixes it"),
-        Beat(U[8] + 0.3, U[9] - 0.2, (1335, 520, 195, 195), "Two M3 holes to mount it on the wrist"),
+        Beat(
+            U[4] + 0.2, U[5] - 0.2, (1180, 330, 560, 480), "Four Ø7 mm standoffs on a 27 mm square"
+        ),
+        Beat(
+            U[6] + 0.3,
+            U[7] - 0.2,
+            (1180, 330, 560, 480),
+            "M2 holes for the 32 × 32 mm camera board",
+        ),
+        Beat(
+            U[7] + 0.3,
+            U[8] - 0.2,
+            (1140, 420, 660, 480),
+            "SOL spots a displaced standoff and fixes it",
+        ),
+        Beat(
+            U[8] + 0.3, U[9] - 0.2, (1335, 520, 195, 195), "Two M3 holes to mount it on the wrist"
+        ),
         Beat(U[9] + 0.4, U[10] - 0.3, (330, 515, 380, 70), "All 10 operations done"),
     ]
 
@@ -380,7 +395,8 @@ class ElectricalBuilding(Step):
             K[16] + 2.2,
             PCB_END - 0.3,
             (10, 262, 722, 590),
-            "SOL generates a detailed 3D Model to seamlessly integrate into CAD & simulation domains",
+            "SOL generates a detailed 3D Model to seamlessly integrate into CAD & simulation "
+            "domains",
         ),
     ]
 

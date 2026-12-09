@@ -117,19 +117,36 @@ function RowActions({
   return null
 }
 
+function Controls({
+  addon,
+  mode,
+  state
+}: {
+  addon: FreecadAddon
+  mode: SolMode
+  state: ReturnType<typeof addonRowState>
+}): React.JSX.Element {
+  if (addon.consentOpen) return <Consent addon={addon} mode={mode} />
+  return (
+    <div style={BUTTONS}>
+      <RowActions addon={addon} state={state} />
+    </div>
+  )
+}
+
 function Body({ addon, mode }: { addon: FreecadAddon; mode: SolMode }): React.JSX.Element {
   const { snapshot, busy } = addon
   if (!snapshot) return <div />
   const state = addonRowState(snapshot)
   const copyKey = busy === 'install' ? 'installing' : busy === 'uninstall' ? 'removing' : state
-  const version = snapshot.freecad.version
+  const version = snapshot.freecad.found ? snapshot.freecad.version : null
   return (
     <div style={{ display: 'grid', gap: 10 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
         <ProviderMark entry={{ id: 'freecad', mark: 'FC' }} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 12.5, fontWeight: 500 }}>
-            FreeCAD{snapshot.freecad.found && version ? ` ${version}` : ''}
+            FreeCAD{version ? ` ${version}` : ''}
           </div>
           <div style={NOTE} data-testid="freecad-status">
             {STATE_COPY[copyKey][mode]}
@@ -137,12 +154,7 @@ function Body({ addon, mode }: { addon: FreecadAddon; mode: SolMode }): React.JS
         </div>
         <StatusTag tone={TAGS[state].tone}>{TAGS[state].label}</StatusTag>
       </div>
-      {addon.consentOpen && !busy && <Consent addon={addon} mode={mode} />}
-      {!addon.consentOpen && !busy && (
-        <div style={BUTTONS}>
-          <RowActions addon={addon} state={state} />
-        </div>
-      )}
+      {!busy && <Controls addon={addon} mode={mode} state={state} />}
       {state !== 'no_freecad' && <LearnMore mode={mode} />}
       <InlineError message={addon.errorCode ? errorMessage(addon.errorCode) : null} />
     </div>
