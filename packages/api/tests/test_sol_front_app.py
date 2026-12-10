@@ -415,3 +415,10 @@ def test_onshape_note_builds_onto_existing_parts_with_one_card_and_a_material() 
     assert "import_step" in note and "face" in note
     assert "material" in note
     assert "one card" in note.lower() or "the card is the confirmation" in note.lower()
+
+
+def test_onshape_note_says_a_stopped_drive_is_retried_not_blamed_on_the_api() -> None:
+    # Live 2026-12-10: after a browser step stopped, SOL told the person to wait for the API
+    # allowance to reset, though the browser route needs none.
+    note = route_note(FrontAppBinding.model_validate(ONSHAPE_FRONT))
+    assert "stops" in note and "propose it again" in note

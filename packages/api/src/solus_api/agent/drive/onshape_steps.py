@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import PurePosixPath
 from typing import Final
 
 from solus_contracts.design.models import (
@@ -64,8 +65,15 @@ def _name(text: str) -> str:
 
 
 def anchor_names(plan: DesignPlan) -> tuple[str, ...]:
-    """The existing parts a plan is built onto: its reference STEP imports, by part name."""
-    return tuple(_name(op.name) for op in plan.ops if isinstance(op, ImportStep))
+    """The existing parts a plan is built onto: its reference STEP imports, by file stem.
+
+    SOL's own op name is only a label; an imported assembly names each part after the file it
+    came from (``Wrist_Roll_Follower_SO101.step`` -> ``Wrist_Roll_Follower_SO101 v10:1``)."""
+    return tuple(
+        _name(PurePosixPath(op.path.replace("\\", "/")).stem or op.name)
+        for op in plan.ops
+        if isinstance(op, ImportStep)
+    )
 
 
 def _n(value: float) -> str:
@@ -108,8 +116,10 @@ def _onto_part(sketch: Sketch, pad: Pad, anchor: str, part: str) -> str | None:
     if profile is None:
         return None
     return (
-        f"Click the flat face of the existing part {anchor} that the goal names, on the model "
-        "(not the Top, Front or Right plane), and start a sketch on it. Draw, centred on that "
+        "Find the existing part the goal names: in the Parts list its name starts with "
+        f"{anchor} (selecting it there highlights it on the model). Click its flat face that the "
+        "goal names, on the model (not the Top, Front or Right plane), and start a sketch on it. "
+        "Draw, centred on that "
         f"face: {profile}. Finish the sketch. Then extrude the region inside the rectangle (not "
         f"the holes) {_n(pad.length_mm)} mm as a NEW part, away from {anchor} so the new part "
         f'sits on that face, and name the part "{part}" (rename it in the Parts list)'

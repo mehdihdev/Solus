@@ -232,7 +232,7 @@ def _onto_wrist(material: str | None = None) -> tuple[DriveStepTool, Runner, dic
     """SOLUSDEV-332: the mount, dry-run onto a reference STEP import, with a material."""
     plan, _ = mount_plan()
     staged = replace(
-        plan, ops=(ImportStep(id="i", path="cad/wrist.step", name="Wrist_Roll"), *plan.ops)
+        plan, ops=(ImportStep(id="i", path="cad/Wrist_Roll.step", name="wrist ref"), *plan.ops)
     )
     plans = CheckedPlans()
     plans.record(USER, staged, [])

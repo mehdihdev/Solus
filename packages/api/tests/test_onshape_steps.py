@@ -26,7 +26,13 @@ from solus_contracts.design.models import (
 def _plate(*, with_import: bool = True) -> DesignPlan:
     ops = (
         *(
-            (ImportStep(id="wrist", path="cad/so101/Wrist.step", name="Wrist_Roll_Follower"),)
+            (
+                ImportStep(
+                    id="wrist",
+                    path="cad/so101/Wrist_Roll_Follower_SO101.step",
+                    name="Wrist_Roll_Follower_Reference",
+                ),
+            )
             if with_import
             else ()
         ),  # fmt: skip
@@ -53,7 +59,9 @@ def _build(plan: DesignPlan) -> DesignPlan:
 
 
 def test_the_existing_parts_a_plan_is_built_onto_are_its_step_imports() -> None:
-    assert anchor_names(_plate()) == ("Wrist_Roll_Follower",)
+    # Live 2026-12-10: SOL's own label ("…_Reference") is not in Onshape's Parts list; the STEP
+    # file's stem is how the imported assembly names the part ("Wrist_Roll_Follower_SO101 v10…").
+    assert anchor_names(_plate()) == ("Wrist_Roll_Follower_SO101",)
     assert anchor_names(_plate(with_import=False)) == ()
 
 
@@ -67,7 +75,7 @@ def test_a_sketch_and_its_extrude_are_one_step_and_the_body_is_not_a_step() -> N
 def test_a_sketch_on_an_existing_part_names_its_face_not_a_default_plane() -> None:
     plan = _plate()
     (step,) = plan_steps(_build(plan), anchors=anchor_names(plan))
-    assert "existing part Wrist_Roll_Follower" in step
+    assert "starts with Wrist_Roll_Follower_SO101" in step
     assert "not the Top, Front or Right plane" in step
     # The local STEP frame never reaches Onshape: no plane offset, no absolute coordinates.
     assert "-35.2" not in step and "YZ" not in step and "14" not in step
@@ -128,10 +136,10 @@ def test_part_names_are_cleaned_before_they_reach_a_step(hostile: str) -> None:
         schema_version=1,
         title="P",
         document="D",
-        ops=(ImportStep(id="wrist", path="x.step", name=hostile), *plan.ops[1:]),
+        ops=(ImportStep(id="wrist", path=f"cad/{hostile}.step", name="w"), *plan.ops[1:]),
     )
     (step,) = plan_steps(_build(named), anchors=anchor_names(named))
-    assert "\n" not in step.split("existing part ", 1)[1].split(" ", 1)[0]
+    assert "\n" not in step.split("starts with ", 1)[1].split(" ", 1)[0]
     assert "</step>" not in step
 
 
@@ -139,3 +147,10 @@ def test_step_units_size_the_budget_by_work_not_by_rows() -> None:
     plan = _plate()
     assert step_units(_build(plan)) == 3
     assert step_units(_build(plan), material="PLA") == 5
+
+
+def test_the_build_finds_the_part_by_a_name_that_starts_with_the_anchor_or_on_the_model() -> None:
+    plan = _plate()
+    (step, *_) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    assert "starts with" in step and "Wrist_Roll_Follower_SO101" in step
+    assert "on the model" in step

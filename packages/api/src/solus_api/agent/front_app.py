@@ -60,7 +60,9 @@ _SITE_NOTE: Final = (
     "to sketch on that face in Onshape). When the person names a material, pass it as "
     "drive.step's material so the same run assigns it. The card is the confirmation: one card "
     "for the whole design, never a question first asking whether to go ahead, and no extra "
-    "steps. Say which route you chose and why."
+    "steps. If the browser step stops, say in one line what it reported and propose it again "
+    "with that fixed; the browser route needs no API allowance, so never tell the person to wait "
+    "for it. Say which route you chose and why."
 )
 _NOT_DRIVABLE_NOTE: Final = (
     f"{_OPENING}SOL cannot use the mouse and keyboard in that app: never call drive.step for "
