@@ -173,8 +173,14 @@ def _feature(
 
 
 def plan_names(plan: DesignPlan) -> tuple[str, ...]:
-    """Every part name a plan's steps will read out: its reference parts and new parts."""
-    return (*anchor_names(plan), *_new_parts(plan).values())
+    """Every name or label a plan's steps can read out: its reference parts, and each op's."""
+    labels = (
+        text
+        for op in plan.ops
+        for text in (getattr(op, "name", None), getattr(op, "label", None))
+        if isinstance(text, str)
+    )
+    return (*anchor_names(plan), *labels)
 
 
 def _new_parts(plan: DesignPlan) -> dict[str, str]:

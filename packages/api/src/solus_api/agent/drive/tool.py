@@ -590,6 +590,12 @@ def _onshape_plan(data: dict[str, Any]) -> DesignPlan:
     return plan
 
 
+def _as_words(name: str) -> str:
+    """`ExportAsSTL`, `share_doc.v2` → separate words, so the refusal's word match sees them."""
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", name)
+    return re.sub(r"[^0-9A-Za-z]+", " ", spaced)
+
+
 def _refuse_named_site_actions(data: dict[str, Any]) -> None:
     """Part names (STEP file stems, body names) are read into the step's text: one that asks
     for what an Onshape step may never do is refused before any card (Phase 4 security M1)."""
@@ -597,7 +603,7 @@ def _refuse_named_site_actions(data: dict[str, Any]) -> None:
         names = plan_names(parse_plan(data))
     except PlanValidationError:
         return  # _onshape_plan reports the validation error
-    if any(refused_site_intent(name.replace("_", " ")) for name in names):
+    if any(refused_site_intent(_as_words(name)) for name in names):
         raise ToolException(
             "A part name in the plan asks for something a browser step may not do (share, "
             "delete, export, publish or change permissions); rename the part or its STEP file",
