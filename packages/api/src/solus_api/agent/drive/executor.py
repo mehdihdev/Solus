@@ -190,7 +190,7 @@ _CACHE_READ_WEIGHT: Final = 0.1
 def _weighted_tokens(reply: ModelRound) -> int:
     """A round's input as the token cap sees it: what it costs, so cache reads count at
     their price (SOLUSDEV-332)."""
-    cached = min(reply.tokens_cached_in, reply.tokens_in)
+    cached = max(0, min(reply.tokens_cached_in, reply.tokens_in))
     return reply.tokens_in - cached + math.ceil(cached * _CACHE_READ_WEIGHT)
 
 

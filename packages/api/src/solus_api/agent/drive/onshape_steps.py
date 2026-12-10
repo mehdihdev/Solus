@@ -137,13 +137,13 @@ def _onto_part(sketch: Sketch, pad: Pad, anchor: str) -> str | None:
         return None
     return (
         "Find the existing part the goal names: in the Parts list its name starts with "
-        f"{anchor} (selecting it there highlights it on the model). Click its flat face that the "
+        f'"{anchor}" (selecting it there highlights it on the model). Click its flat face that the '
         "goal names, on the model (not the Top, Front or Right plane), and start a sketch on it; "
         "if no face matches exactly, use the largest flat face on that side (the new part may "
         "overhang it, so do not stop because it is smaller). "
         "Draw, centred on that "
         f"face: {profile}. Finish the sketch. Then extrude the region inside the rectangle (not "
-        f"the holes) {_n(pad.length_mm)} mm as a NEW part, away from {anchor} so the new part "
+        f'the holes) {_n(pad.length_mm)} mm as a NEW part, away from "{anchor}" so the new part '
         "sits on that face: click Extrude, choose New (not Add), keep only the sketch region in "
         "the selection box and remove every other entry with its x, type the depth with its "
         "unit, flip the direction arrow if the preview goes into the part, then click the "
@@ -152,11 +152,16 @@ def _onto_part(sketch: Sketch, pad: Pad, anchor: str) -> str | None:
 
 
 def _feature(
-    plan: DesignPlan, sketch: Sketch, consumer: Pad | Pocket, anchors: Sequence[str],
+    plan: DesignPlan,
+    sketch: Sketch,
+    consumer: Pad | Pocket,
+    anchors: Sequence[str],
     names: dict[str, str],
-) -> tuple[str, str | None]:  # fmt: skip
-    """The step, and the new part's name when the rename is left for the end."""
-    if anchors and isinstance(sketch.support, PlaneRef) and isinstance(consumer, Pad):
+) -> tuple[str, str | None]:
+    """The step, and the new part's name when the rename is left for the end. Only a plan
+    with exactly one reference part says which part to build on; with more, the sketch's
+    part is not known here, so the step gives exact values instead."""
+    if len(anchors) == 1 and isinstance(sketch.support, PlaneRef) and isinstance(consumer, Pad):
         told = _onto_part(sketch, consumer, anchors[0])
         if told is not None:
             # Live 2026-12-10: the budget ran out after the sketch; the name is the step to lose.
@@ -165,6 +170,11 @@ def _feature(
     if isinstance(consumer, Pad) and sketch.body in names:
         text += f'. Name the new part "{names[sketch.body]}"'
     return text, None
+
+
+def plan_names(plan: DesignPlan) -> tuple[str, ...]:
+    """Every part name a plan's steps will read out: its reference parts and new parts."""
+    return (*anchor_names(plan), *_new_parts(plan).values())
 
 
 def _new_parts(plan: DesignPlan) -> dict[str, str]:
@@ -203,6 +213,10 @@ def plan_steps(
         steps.append(_exact(plan, (op,)))
         index += 1
     if material is not None:
+        if not names:
+            raise ValueError(
+                "a material is assigned to a part the plan builds; this one builds none"
+            )
         named = [f'"{n}"' for n in names.values() if n not in renames]
         parts = ", ".join(named) or "the new part (the one this step built)"
         steps.append(
@@ -215,7 +229,10 @@ def plan_steps(
         "built, choose Rename, type the name and press Enter"
         for name in renames
     ]
-    return [step[:STEP_MAX] for step in steps]
+    if any(len(step) > STEP_MAX for step in steps):
+        # A cut step would drop its exact values or its last instruction: refuse instead.
+        raise ValueError("a step of this plan is too long for one browser step; split the plan")
+    return steps
 
 
 def step_units(plan: DesignPlan, *, material: str | None = None) -> int:

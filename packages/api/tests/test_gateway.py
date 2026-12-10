@@ -880,9 +880,7 @@ async def test_a_round_blocked_for_a_few_seconds_waits_and_is_admitted(
         slept.append(seconds)
 
     monkeypatch.setattr(gateway, "check_frequency_cap", _blocking([2, 3]))
-    await gateway.admit_frequency(
-        uuid.uuid4(), redis=None, limits=LimitsConfig(), session=object(), sleep=sleep
-    )  # type: ignore[arg-type]
+    await _admit(sleep)
     assert slept == [2, 3]
 
 
@@ -895,6 +893,4 @@ async def test_a_long_or_repeated_block_still_refuses(
 
     monkeypatch.setattr(gateway, "check_frequency_cap", _blocking(waits))
     with pytest.raises(FrequencyCapExceededError):
-        await gateway.admit_frequency(
-            uuid.uuid4(), redis=None, limits=LimitsConfig(), session=object(), sleep=sleep
-        )  # type: ignore[arg-type]
+        await _admit(sleep)

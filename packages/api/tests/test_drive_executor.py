@@ -417,6 +417,17 @@ async def test_cache_reads_count_at_their_price_toward_the_token_cap() -> None:
     assert len(model.calls) > 3  # 190 weighted tokens a round, not 1000
 
 
+@pytest.mark.parametrize("cached", [5000, -5000])
+async def test_an_odd_cache_count_never_makes_a_round_cheaper_or_dearer_than_its_input(
+    cached: int,
+) -> None:
+    model = FakeModel([replace(click((i, i), f"t{i}"), tokens_cached_in=cached) for i in range(10)])
+    ex, _ = executor(FakePort(), model, budget=Budget(max_input_tokens=2500))
+    await ex.run("x", KICAD)
+    # 5000 cached of 1000 in: all of it cached (100 weighted); -5000: none (1000 weighted).
+    assert (len(model.calls) > 3) if cached > 0 else (len(model.calls) == 3)
+
+
 async def test_unsupported_proposals_show_in_progress_too() -> None:
     zoom = Round(tool_calls=(ToolUse(id="z", name="zoom", args={}),))
     ex, progress = executor(FakePort(), FakeModel([zoom, click((1, 1))]))

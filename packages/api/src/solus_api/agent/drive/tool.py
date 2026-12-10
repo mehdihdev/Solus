@@ -44,7 +44,13 @@ from solus_api.agent.drive.executor import (
     refused_site_intent,
     visible_text,
 )
-from solus_api.agent.drive.onshape_steps import MATERIALS, anchor_names, plan_steps, step_units
+from solus_api.agent.drive.onshape_steps import (
+    MATERIALS,
+    anchor_names,
+    plan_names,
+    plan_steps,
+    step_units,
+)
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import ToolException
 from solus_api.agent.tools.untrusted import redact_text
@@ -123,7 +129,9 @@ class DriveStepStoredArgs(DriveStepArgs):
         if (self.plan is None) != (self.checks is None) or (
             self.anchors is not None and self.plan is None
         ):
-            raise ValueError("a plan's dry-run checks are stamped with it, and only then")
+            raise ValueError(
+                "a plan's dry-run checks and reference parts come with it, and only then"
+            )
         return self
 
 
@@ -317,6 +325,7 @@ class DriveStepTool:
         # `site` only when set: a window-bound step's stored shape is unchanged.
         stored["window"] = window.model_dump(exclude={"site"} if window.site is None else None)
         if parsed.plan is not None:
+            _refuse_named_site_actions(parsed.plan)
             plan = _onshape_plan(parsed.plan)
             stored["plan"] = plan.to_dict()
             stored["checks"] = list(self._checked_plan(plan).warnings)
@@ -395,6 +404,10 @@ class DriveStepTool:
         if parsed.plan is None:
             return self._budget
         plan = _onshape_plan(parsed.plan)
+        try:  # the card refuses a plan the loop could not be given whole
+            plan_steps(plan, anchors=parsed.anchors or (), material=parsed.material)
+        except ValueError as error:
+            raise ToolException(str(error), code=ToolErrorCode.INVALID_ARGS) from error
         return self._budget.for_plan(step_units(plan, material=parsed.material))
 
     def _onshape_rows(
@@ -575,6 +588,21 @@ def _onshape_plan(data: dict[str, Any]) -> DesignPlan:
             code=ToolErrorCode.INVALID_ARGS,
         )
     return plan
+
+
+def _refuse_named_site_actions(data: dict[str, Any]) -> None:
+    """Part names (STEP file stems, body names) are read into the step's text: one that asks
+    for what an Onshape step may never do is refused before any card (Phase 4 security M1)."""
+    try:
+        names = plan_names(parse_plan(data))
+    except PlanValidationError:
+        return  # _onshape_plan reports the validation error
+    if any(refused_site_intent(name.replace("_", " ")) for name in names):
+        raise ToolException(
+            "A part name in the plan asks for something a browser step may not do (share, "
+            "delete, export, publish or change permissions); rename the part or its STEP file",
+            code=ToolErrorCode.INVALID_ARGS,
+        )
 
 
 def _anchors(data: dict[str, Any]) -> tuple[str, ...]:

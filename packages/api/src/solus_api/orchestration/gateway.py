@@ -201,7 +201,12 @@ async def admit_frequency(
         except FrequencyCapExceededError as exc:
             if waits == SHORT_CAP_WAITS or exc.retry_after_seconds > SHORT_CAP_WAIT_SECONDS:
                 raise
-            logger.info("model round waiting %ss for the frequency cap", exc.retry_after_seconds)
+            logger.info(
+                "model round waiting %ss for the frequency cap user=%s attempt=%d",
+                exc.retry_after_seconds,
+                user_id,
+                waits + 1,
+            )
             await sleep(exc.retry_after_seconds)
 
 
