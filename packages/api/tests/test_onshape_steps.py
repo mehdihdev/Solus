@@ -145,8 +145,10 @@ def test_part_names_are_cleaned_before_they_reach_a_step(hostile: str) -> None:
 
 def test_step_units_size_the_budget_by_work_not_by_rows() -> None:
     plan = _plate()
-    assert step_units(_build(plan)) == 3
-    assert step_units(_build(plan), material="PLA") == 5
+    # Live 2026-12-10: a plate with two holes ran out at 55 actions mid-dimensioning; a sketch's
+    # work grows with what it draws (2 + one per shape), the material adds 2.
+    assert step_units(_build(plan)) == 5
+    assert step_units(_build(plan), material="PLA") == 7
 
 
 def test_the_build_finds_the_part_by_a_name_that_starts_with_the_anchor_or_on_the_model() -> None:
@@ -162,3 +164,10 @@ def test_a_part_larger_than_the_face_is_centred_on_its_largest_flat_face_not_sto
     plan = _plate()
     (step, *_) = plan_steps(_build(plan), anchors=anchor_names(plan))
     assert "overhang" in step and "largest flat face" in step
+
+
+def test_the_sketch_recipe_spends_few_dimensions_and_skips_a_refused_one() -> None:
+    plan = _plate()
+    (step, *_) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    assert "Equal" in step
+    assert "refuses a dimension" in step

@@ -56,7 +56,7 @@ STEP_MAX: Final = 1200
 _NAME_MAX: Final = 64
 #: Budget units: a sketch+extrude is drawn, dimensioned, extruded and named; a material is a
 #: menu, a search and a pick. Other ops count one each (executor `Budget.for_plan`).
-_FEATURE_UNITS: Final = 3
+_SKETCH_UNITS: Final = 2
 _MATERIAL_UNITS: Final = 2
 
 
@@ -101,7 +101,15 @@ def _relative_profile(sketch: Sketch) -> str | None:
             )
         else:
             return None  # geometry this phrasing does not cover keeps the exact values
-    return "; ".join(parts)
+    return "; ".join(parts) + _RECIPE
+
+
+#: Live 2026-12-10: a drive spent its budget re-trying a dimension Onshape refused.
+_RECIPE: Final = (
+    ". Place the rectangle on the face by eye (do not dimension where it sits); dimension its "
+    "two sides, one hole's diameter (make the other holes Equal to it) and the hole positions; "
+    "if Onshape refuses a dimension, skip it and go on"
+)
 
 
 def _exact(plan: DesignPlan, ops: Sequence[Op]) -> str:
@@ -191,7 +199,7 @@ def step_units(plan: DesignPlan, *, material: str | None = None) -> int:
         if isinstance(op, Body):
             continue
         units += (
-            _FEATURE_UNITS
+            _SKETCH_UNITS + len(op.geometry)
             if isinstance(op, Sketch)
             else (0 if isinstance(op, (Pad, Pocket)) else 1)
         )
