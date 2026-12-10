@@ -2,7 +2,8 @@
 
 import logging
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from typing import Any
 
 import pytest
 from solus_api.connectors.secrets import InMemorySecretStore
@@ -846,3 +847,54 @@ async def test_images_thread_through_to_the_adapter() -> None:
         adapters={"anthropic": mock},
     )
     assert mock.images_seen == [[image], None]
+
+
+# --- SOLUSDEV-332: a round blocked for a moment waits; a longer block still refuses ---------
+
+
+def _blocking(waits: list[int]) -> object:
+    """A frequency gate that blocks with each `waits` value in turn, then admits."""
+    queue = list(waits)
+
+    async def gate(*args: object, **kwargs: object) -> None:
+        if queue:
+            raise FrequencyCapExceededError(queue.pop(0))
+
+    return gate
+
+
+async def _admit(sleep: Callable[[float], Awaitable[None]]) -> None:
+    session: Any = object()
+    await gateway.admit_frequency(
+        uuid.uuid4(), redis=None, limits=LimitsConfig(), session=session, sleep=sleep
+    )
+
+
+async def test_a_round_blocked_for_a_few_seconds_waits_and_is_admitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Live 2026-12-10: SOL's turn right after a browser drive was refused with 2 s to wait.
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(gateway, "check_frequency_cap", _blocking([2, 3]))
+    await gateway.admit_frequency(
+        uuid.uuid4(), redis=None, limits=LimitsConfig(), session=object(), sleep=sleep
+    )  # type: ignore[arg-type]
+    assert slept == [2, 3]
+
+
+@pytest.mark.parametrize("waits", [[30], [2, 2, 2]])
+async def test_a_long_or_repeated_block_still_refuses(
+    monkeypatch: pytest.MonkeyPatch, waits: list[int]
+) -> None:
+    async def sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(gateway, "check_frequency_cap", _blocking(waits))
+    with pytest.raises(FrequencyCapExceededError):
+        await gateway.admit_frequency(
+            uuid.uuid4(), redis=None, limits=LimitsConfig(), session=object(), sleep=sleep
+        )  # type: ignore[arg-type]

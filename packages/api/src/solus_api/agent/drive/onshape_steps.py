@@ -58,6 +58,8 @@ _NAME_MAX: Final = 64
 #: Budget units: a sketch+extrude is drawn, dimensioned, extruded and named; a material is a
 #: menu, a search and a pick. Other ops count one each (executor `Budget.for_plan`).
 _SKETCH_UNITS: Final = 2
+#: Live 2026-12-10: drawing and dimensioning one shape took about two units of actions.
+_SHAPE_UNITS: Final = 2
 _MATERIAL_UNITS: Final = 2
 
 
@@ -127,7 +129,7 @@ def _exact(plan: DesignPlan, ops: Sequence[Op]) -> str:
     return f"{text}. Exact values: {values}"
 
 
-def _onto_part(sketch: Sketch, pad: Pad, anchor: str, part: str) -> str | None:
+def _onto_part(sketch: Sketch, pad: Pad, anchor: str) -> str | None:
     profile = _relative_profile(sketch)
     if profile is None:
         return None
@@ -140,22 +142,24 @@ def _onto_part(sketch: Sketch, pad: Pad, anchor: str, part: str) -> str | None:
         "Draw, centred on that "
         f"face: {profile}. Finish the sketch. Then extrude the region inside the rectangle (not "
         f"the holes) {_n(pad.length_mm)} mm as a NEW part, away from {anchor} so the new part "
-        f'sits on that face, and name the part "{part}" (rename it in the Parts list)'
+        "sits on that face"
     )
 
 
 def _feature(
     plan: DesignPlan, sketch: Sketch, consumer: Pad | Pocket, anchors: Sequence[str],
     names: dict[str, str],
-) -> str:  # fmt: skip
+) -> tuple[str, str | None]:  # fmt: skip
+    """The step, and the new part's name when the rename is left for the end."""
     if anchors and isinstance(sketch.support, PlaneRef) and isinstance(consumer, Pad):
-        told = _onto_part(sketch, consumer, anchors[0], names.get(sketch.body, sketch.body))
+        told = _onto_part(sketch, consumer, anchors[0])
         if told is not None:
-            return told
+            # Live 2026-12-10: the budget ran out after the sketch; the name is the step to lose.
+            return told, names.get(sketch.body)
     text = _exact(plan, (sketch, consumer))
     if isinstance(consumer, Pad) and sketch.body in names:
         text += f'. Name the new part "{names[sketch.body]}"'
-    return text
+    return text, None
 
 
 def _new_parts(plan: DesignPlan) -> dict[str, str]:
@@ -172,6 +176,7 @@ def plan_steps(
     """The loop's steps for a plan of build ops (`build_ops`), built onto `anchors`."""
     names = _new_parts(plan)
     steps: list[str] = []
+    renames: list[str] = []
     ops = list(plan.ops)
     index = 0
     while index < len(ops):
@@ -185,18 +190,26 @@ def plan_steps(
             and isinstance(following, (Pad, Pocket))
             and (following.sketch == op.id)
         ):
-            steps.append(_feature(plan, op, following, anchors, names))
+            text, later = _feature(plan, op, following, anchors, names)
+            steps.append(text)
+            renames += [later] if later else []
             index += 2
             continue
         steps.append(_exact(plan, (op,)))
         index += 1
     if material is not None:
-        parts = ", ".join(f'"{n}"' for n in names.values()) or "the new part"
+        named = [f'"{n}"' for n in names.values() if n not in renames]
+        parts = ", ".join(named) or "the new part (the one this step built)"
         steps.append(
             f'Assign the material "{material}" to {parts}: right-click the part in the Parts '
             f'list, choose Assign material, search the Onshape Material Library for "{material}", '
             "pick the matching material and confirm with the check mark"
         )
+    steps += [
+        f'Rename the new part to "{name}": in the Parts list, right-click the part this step '
+        "built, choose Rename, type the name and press Enter"
+        for name in renames
+    ]
     return [step[:STEP_MAX] for step in steps]
 
 
@@ -207,7 +220,7 @@ def step_units(plan: DesignPlan, *, material: str | None = None) -> int:
         if isinstance(op, Body):
             continue
         units += (
-            _SKETCH_UNITS + len(op.geometry)
+            _SKETCH_UNITS + _SHAPE_UNITS * len(op.geometry)
             if isinstance(op, Sketch)
             else (0 if isinstance(op, (Pad, Pocket)) else 1)
         )

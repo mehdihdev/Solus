@@ -36,12 +36,16 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import BaseModel, ConfigDict
 
 from solus_api.orchestration.choice import ModelChoice
-from solus_api.orchestration.config import OrchestrationConfig, load_orchestration_config
+from solus_api.orchestration.config import (
+    LimitsConfig,
+    OrchestrationConfig,
+    load_orchestration_config,
+)
 from solus_api.orchestration.cost import EnqueueFn, track_cost
 from solus_api.orchestration.enums import Complexity, InteractionContext, Purpose, RouteType
 from solus_api.orchestration.gates import (
@@ -81,7 +85,7 @@ from solus_api.orchestration.resolution import (
 from solus_api.orchestration.retry import retry_transient
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -172,6 +176,33 @@ def _ledger_meta(
     if project_id is not None:
         meta["project_id"] = str(project_id)
     return meta
+
+
+#: SOLUSDEV-332: a round the frequency cap blocks for at most this long waits instead of failing
+#: the turn (live: SOL's turn right after a browser drive was refused with 2 s to go). Waiting is
+#: never bypassing: each retry is a fresh check, a few at most, and a longer block still refuses.
+SHORT_CAP_WAIT_SECONDS: Final = 5
+SHORT_CAP_WAITS: Final = 2
+
+
+async def admit_frequency(
+    user_id: uuid.UUID,
+    *,
+    redis: RedisLike | None,
+    limits: LimitsConfig,
+    session: AsyncSession,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    """The per-user frequency cap (§7), with a short block waited out."""
+    for waits in range(SHORT_CAP_WAITS + 1):
+        try:
+            await check_frequency_cap(user_id, redis=redis, limits=limits, session=session)
+            return
+        except FrequencyCapExceededError as exc:
+            if waits == SHORT_CAP_WAITS or exc.retry_after_seconds > SHORT_CAP_WAIT_SECONDS:
+                raise
+            logger.info("model round waiting %ss for the frequency cap", exc.retry_after_seconds)
+            await sleep(exc.retry_after_seconds)
 
 
 async def _fire_cost_hook(
@@ -342,7 +373,7 @@ class CompletionStream:
         retry; returns the first inner event. MO-03 order: frequency cap →
         spend/trial gate → (retry-wrapped) provider call."""
         if self._user_id is not None and self._session is not None:
-            await check_frequency_cap(
+            await admit_frequency(
                 self._user_id,
                 redis=self._redis,
                 limits=self._config.limits,

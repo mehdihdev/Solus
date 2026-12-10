@@ -257,11 +257,12 @@ async def test_the_card_shows_what_the_plan_is_built_onto_and_its_material() -> 
     assert rows["Material"] == "PLA"
 
 
-async def test_the_material_is_the_last_step_of_the_same_run() -> None:
+async def test_the_material_rides_the_same_run_before_the_rename() -> None:
     # Its budget share is step_units' (test_onshape_steps); this plan is already at the cap.
     t, runner, args = _onto_wrist("PLA")
     await t.invoke(t.stored_args(args))
-    assert 'material "PLA"' in runner.steps[0][-1]
+    assert 'material "PLA"' in runner.steps[0][-2]
+    assert "Rename" in runner.steps[0][-1]
 
 
 @pytest.mark.parametrize("material", ["Unobtanium", "PLA; delete the part"])

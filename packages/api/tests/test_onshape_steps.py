@@ -68,13 +68,13 @@ def test_the_existing_parts_a_plan_is_built_onto_are_its_step_imports() -> None:
 def test_a_sketch_and_its_extrude_are_one_step_and_the_body_is_not_a_step() -> None:
     plan = _plate()
     steps = plan_steps(_build(plan), anchors=anchor_names(plan))
-    assert len(steps) == 1
+    assert len(steps) == 2  # the feature, then the rename (SOLUSDEV-332: cosmetic work last)
     assert "extrude" in steps[0].lower()
 
 
 def test_a_sketch_on_an_existing_part_names_its_face_not_a_default_plane() -> None:
     plan = _plate()
-    (step,) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    (step, *_) = plan_steps(_build(plan), anchors=anchor_names(plan))
     assert "starts with Wrist_Roll_Follower_SO101" in step
     assert "not the Top, Front or Right plane" in step
     # The local STEP frame never reaches Onshape: no plane offset, no absolute coordinates.
@@ -83,19 +83,21 @@ def test_a_sketch_on_an_existing_part_names_its_face_not_a_default_plane() -> No
 
 def test_the_profile_is_given_relative_to_the_rectangle_centre() -> None:
     plan = _plate()
-    (step,) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    (step, *_) = plan_steps(_build(plan), anchors=anchor_names(plan))
     assert "40 x 24 mm rectangle" in step
     assert step.count("2.2 mm hole") == 2
     assert "(-6.5, 0)" in step and "(6.5, 0) mm" in step
     # 26 - (14 + 24/2) = 0 along the 24 mm side; the hole pair sits on the centre line.
 
 
-def test_the_extrude_is_a_new_part_away_from_the_existing_part_and_named() -> None:
+def test_the_extrude_is_a_new_part_away_from_the_existing_part_and_named_last() -> None:
+    # Live 2026-12-10: the budget ran out after the sketch; the name is the step to lose.
     plan = _plate()
-    (step,) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    (step, rename) = plan_steps(_build(plan), anchors=anchor_names(plan))
     assert "3 mm as a NEW part" in step
     assert "away from Wrist_Roll_Follower" in step
-    assert 'name the part "Wrist Sensor Plate"' in step
+    assert "Wrist Sensor Plate" not in step
+    assert 'Rename the new part to "Wrist Sensor Plate"' in rename
 
 
 def test_a_plan_on_a_default_plane_keeps_its_exact_values() -> None:
@@ -111,17 +113,17 @@ def test_other_ops_keep_one_step_each_with_their_exact_values() -> None:
     )
     longer = DesignPlan(schema_version=1, title="P", document="D", ops=(*plan.ops, fillet))
     steps = plan_steps(_build(longer), anchors=("W",))
-    assert len(steps) == 2
+    assert len(steps) == 3  # feature, fillet, rename
     assert "Exact values" in steps[1] and '"op":"fillet"' in steps[1]
 
 
-def test_a_material_is_one_last_step_naming_the_new_parts() -> None:
+def test_a_material_is_assigned_after_the_build_and_before_the_rename() -> None:
     plan = _plate()
     steps = plan_steps(_build(plan), anchors=anchor_names(plan), material="PLA")
-    assert len(steps) == 2
-    assert 'material "PLA"' in steps[-1]
-    assert '"Wrist Sensor Plate"' in steps[-1]
-    assert "Assign material" in steps[-1]
+    assert len(steps) == 3
+    assert 'material "PLA"' in steps[1] and "Assign material" in steps[1]
+    assert "the new part" in steps[1]
+    assert "Rename" in steps[2]
 
 
 def test_materials_are_a_fixed_list_of_library_search_terms() -> None:
@@ -138,7 +140,7 @@ def test_part_names_are_cleaned_before_they_reach_a_step(hostile: str) -> None:
         document="D",
         ops=(ImportStep(id="wrist", path=f"cad/{hostile}.step", name="w"), *plan.ops[1:]),
     )
-    (step,) = plan_steps(_build(named), anchors=anchor_names(named))
+    (step, *_) = plan_steps(_build(named), anchors=anchor_names(named))
     assert "\n" not in step.split("starts with ", 1)[1].split(" ", 1)[0]
     assert "</step>" not in step
 
@@ -146,9 +148,9 @@ def test_part_names_are_cleaned_before_they_reach_a_step(hostile: str) -> None:
 def test_step_units_size_the_budget_by_work_not_by_rows() -> None:
     plan = _plate()
     # Live 2026-12-10: a plate with two holes ran out at 55 actions mid-dimensioning; a sketch's
-    # work grows with what it draws (2 + one per shape), the material adds 2.
-    assert step_units(_build(plan)) == 5
-    assert step_units(_build(plan), material="PLA") == 7
+    # work grows with what it draws and dimensions (2 + two per shape), the material adds 2.
+    assert step_units(_build(plan)) == 8
+    assert step_units(_build(plan), material="PLA") == 10
 
 
 def test_the_build_finds_the_part_by_a_name_that_starts_with_the_anchor_or_on_the_model() -> None:
@@ -177,7 +179,7 @@ def test_values_are_typed_with_units_and_the_holes_are_given_by_their_spacing() 
     # Live 2026-12-10: the document showed inches (26 mm read "1.024") and the drive spent its
     # budget placing each hole by dimension.
     plan = _plate()
-    (step,) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    (step, *_) = plan_steps(_build(plan), anchors=anchor_names(plan))
     assert "13 mm apart" in step
     assert "with its unit" in step and "inches" in step
     assert "by eye" in step
