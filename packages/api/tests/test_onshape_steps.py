@@ -96,6 +96,11 @@ def test_the_extrude_is_a_new_part_away_from_the_existing_part_and_named_last() 
     (step, rename) = plan_steps(_build(plan), anchors=anchor_names(plan))
     assert "3 mm as a NEW part" in step
     assert "away from Wrist_Roll_Follower" in step
+    # Live 2026-12-10: Extrude opened on Add with the existing part's face selected too, and
+    # the step spent its last 20 actions in that dialog. Say how to set it.
+    assert "choose New (not Add)" in step
+    assert "remove every other entry" in step
+    assert "green check" in step
     assert "Wrist Sensor Plate" not in step
     assert 'Rename the new part to "Wrist Sensor Plate"' in rename
 

@@ -53,7 +53,7 @@ MATERIALS: Final = (
     "Titanium",
 )
 #: One plan step's text for the loop.
-STEP_MAX: Final = 1500
+STEP_MAX: Final = 2000
 _NAME_MAX: Final = 64
 #: Budget units: a sketch+extrude is drawn, dimensioned, extruded and named; a material is a
 #: menu, a search and a pick. Other ops count one each (executor `Budget.for_plan`).
@@ -144,7 +144,10 @@ def _onto_part(sketch: Sketch, pad: Pad, anchor: str) -> str | None:
         "Draw, centred on that "
         f"face: {profile}. Finish the sketch. Then extrude the region inside the rectangle (not "
         f"the holes) {_n(pad.length_mm)} mm as a NEW part, away from {anchor} so the new part "
-        "sits on that face"
+        "sits on that face: click Extrude, choose New (not Add), keep only the sketch region in "
+        "the selection box and remove every other entry with its x, type the depth with its "
+        "unit, flip the direction arrow if the preview goes into the part, then click the "
+        "green check"
     )
 
 
