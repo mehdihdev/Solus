@@ -3,7 +3,7 @@ then capture → propose ONE action → map → act, within N actions / T wall-c
 seconds. The helper's refusal ends the step; physical input pauses it."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -90,6 +90,7 @@ class Round:
     stop_reason: str | None = "tool_use"
     text: str = ""
     tokens_in: int = 1000
+    tokens_cached_in: int = 0
 
 
 class FakeModel:
@@ -404,6 +405,16 @@ async def test_the_input_token_cap_ends_the_step() -> None:
     outcome = await ex.run("x", KICAD)
     assert (outcome.outcome, outcome.code) == ("budget", "tokens")
     assert len(model.calls) == 3  # 1000 tokens a round: the 4th never starts
+
+
+async def test_cache_reads_count_at_their_price_toward_the_token_cap() -> None:
+    # Live 2026-12-10: a plan step stopped on tokens at 65 of its 80 actions. Its cap is a cost
+    # guard; a cache read is billed at a tenth of an input token, so it counts as one.
+    cached = [replace(click((i, i), f"t{i}"), tokens_cached_in=900) for i in range(10)]
+    model = FakeModel(cached)
+    ex, _ = executor(FakePort(), model, budget=Budget(max_input_tokens=2500))
+    await ex.run("x", KICAD)
+    assert len(model.calls) > 3  # 190 weighted tokens a round, not 1000
 
 
 async def test_unsupported_proposals_show_in_progress_too() -> None:

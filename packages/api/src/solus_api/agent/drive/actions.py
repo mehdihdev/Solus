@@ -359,12 +359,16 @@ def _trimmed(block: dict[str, Any], drop: int) -> tuple[dict[str, Any], int]:
     return ({**block, "content": kept}, gone) if gone else (block, 0)
 
 
-def recent_images(messages: Sequence[dict[str, Any]], *, keep: int) -> list[dict[str, Any]]:
-    """The history as sent to the model: only the latest `keep` screenshots, older ones
-    replaced by a note (tool results stay paired with their calls). Without this every
-    round resends every screenshot, so a step's tokens grow with the square of its
-    actions (SOLUSDEV-331: a 41-action step used a 3M-token budget). Never mutates."""
-    drop = max(0, _count(messages) - keep)
+def recent_images(
+    messages: Sequence[dict[str, Any]], *, keep: int, stride: int = 1
+) -> list[dict[str, Any]]:
+    """The history as sent to the model: the latest `keep` screenshots (up to
+    `keep + stride - 1`), older ones replaced by a note (tool results stay paired with their
+    calls). Without this every round resends every screenshot, so a step's tokens grow with
+    the square of its actions (SOLUSDEV-331: a 41-action step used a 3M-token budget).
+    Screenshots go `stride` at a time so the history's front stays fixed between drops and
+    the next round reads it from the prompt cache (SOLUSDEV-332). Never mutates."""
+    drop = max(0, _count(messages) - keep) // stride * stride
     sent: list[dict[str, Any]] = []
     for message in messages:
         content = message.get("content")

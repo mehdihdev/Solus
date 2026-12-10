@@ -250,3 +250,22 @@ def test_trimming_never_changes_the_history_it_was_given() -> None:
 def test_a_short_history_is_sent_whole() -> None:
     messages = _screens(3)
     assert recent_images(messages, keep=3) == messages
+
+
+def test_screenshots_are_dropped_in_batches_so_the_next_round_reuses_the_cached_prefix() -> None:
+    # Live 2026-12-10: dropping one more screenshot every round rewrote the history's middle each
+    # time, so no round ever read the prompt cache (tokens_cached_in=0) and a plan step hit its
+    # token ceiling at 65 of 80 actions. Batches keep the prefix fixed between drops.
+    for count in range(4, 20):
+        sent = recent_images(_screens(count), keep=3, stride=4)
+        after = recent_images(_screens(count + 1), keep=3, stride=4)
+        assert 3 <= len(_images(sent)) <= 6
+        assert _images(sent) == _images(_screens(count))[-len(_images(sent)) :]
+        if (count + 1 - 3) % 4:
+            assert after[: len(sent)] == sent, count
+
+
+def test_the_drive_drops_screenshots_in_batches() -> None:
+    from solus_api.agent.drive import executor
+
+    assert executor.SCREENSHOT_STRIDE > 1
