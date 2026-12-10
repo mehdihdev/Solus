@@ -15,6 +15,7 @@ before it reaches the loop's `<step>` fence (executor `_unfenced` is the second 
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import PurePosixPath
@@ -52,7 +53,7 @@ MATERIALS: Final = (
     "Titanium",
 )
 #: One plan step's text for the loop.
-STEP_MAX: Final = 1200
+STEP_MAX: Final = 1500
 _NAME_MAX: Final = 64
 #: Budget units: a sketch+extrude is drawn, dimensioned, extruded and named; a material is a
 #: menu, a search and a pick. Other ops count one each (executor `Budget.for_plan`).
@@ -86,30 +87,37 @@ def _relative_profile(sketch: Sketch) -> str | None:
     if rect is None:
         return None
     cx, cy = rect.origin[0] + rect.width / 2, rect.origin[1] + rect.height / 2
-    parts = [
-        f"a {_n(rect.width)} x {_n(rect.height)} mm rectangle (centre-point rectangle, "
-        "dimension both sides)"
+    holes = [g for g in sketch.geometry if g is not rect]
+    circles = [g for g in holes if isinstance(g, Circle)]
+    if len(circles) != len(holes):
+        return None  # geometry this phrasing does not cover keeps the exact values
+    parts = [f"a {_n(rect.width)} x {_n(rect.height)} mm rectangle (centre-point rectangle)"]
+    parts += [
+        f"a {_n(c.radius * 2)} mm hole at ({_n(c.center[0] - cx)}, {_n(c.center[1] - cy)})"
+        for c in circles
     ]
-    for item in sketch.geometry:
-        if item is rect:
-            continue
-        if isinstance(item, Circle):
-            parts.append(
-                f"a {_n(item.radius * 2)} mm diameter hole at "
-                f"({_n(item.center[0] - cx)}, {_n(item.center[1] - cy)}) mm from the "
-                f"rectangle's centre (first number along the {_n(rect.width)} mm side)"
-            )
-        else:
-            return None  # geometry this phrasing does not cover keeps the exact values
-    return "; ".join(parts) + _RECIPE
+    if circles:
+        parts[-1] += (
+            f" mm from the rectangle's centre (first number along the {_n(rect.width)} mm side)"
+        )
+    if len(circles) == 2:
+        (ax, ay), (bx, by) = circles[0].center, circles[1].center
+        parts.append(f"so the two holes are {_n(math.hypot(bx - ax, by - ay))} mm apart")
+    return "; ".join(parts) + _recipe(rect.width)
 
 
 #: Live 2026-12-10: a drive spent its budget re-trying a dimension Onshape refused.
-_RECIPE: Final = (
-    ". Place the rectangle on the face by eye (do not dimension where it sits); dimension its "
-    "two sides, one hole's diameter (make the other holes Equal to it) and the hole positions; "
-    "if Onshape refuses a dimension, skip it and go on"
-)
+#: Live 2026-12-10 (again): the document showed inches, and placing each hole by dimension
+#: used the rest of the budget.
+def _recipe(width_mm: float) -> str:
+    inches = format_number(round(width_mm / 25.4, 3))
+    return (
+        f". Type every value with its unit ({_n(width_mm)} mm, not {_n(width_mm)}): the "
+        f"document may show inches, so {_n(width_mm)} mm reads {inches} in, which is right. "
+        "Dimension only the rectangle's two sides, one hole's diameter (make the other holes "
+        "Equal to it) and the distance between the holes; place the rest by eye. If Onshape "
+        "refuses a dimension, skip it and go on"
+    )
 
 
 def _exact(plan: DesignPlan, ops: Sequence[Op]) -> str:

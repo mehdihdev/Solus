@@ -85,8 +85,8 @@ def test_the_profile_is_given_relative_to_the_rectangle_centre() -> None:
     plan = _plate()
     (step,) = plan_steps(_build(plan), anchors=anchor_names(plan))
     assert "40 x 24 mm rectangle" in step
-    assert step.count("2.2 mm diameter hole") == 2
-    assert "(-6.5, 0) mm" in step and "(6.5, 0) mm" in step
+    assert step.count("2.2 mm hole") == 2
+    assert "(-6.5, 0)" in step and "(6.5, 0) mm" in step
     # 26 - (14 + 24/2) = 0 along the 24 mm side; the hole pair sits on the centre line.
 
 
@@ -171,3 +171,13 @@ def test_the_sketch_recipe_spends_few_dimensions_and_skips_a_refused_one() -> No
     (step, *_) = plan_steps(_build(plan), anchors=anchor_names(plan))
     assert "Equal" in step
     assert "refuses a dimension" in step
+
+
+def test_values_are_typed_with_units_and_the_holes_are_given_by_their_spacing() -> None:
+    # Live 2026-12-10: the document showed inches (26 mm read "1.024") and the drive spent its
+    # budget placing each hole by dimension.
+    plan = _plate()
+    (step,) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    assert "13 mm apart" in step
+    assert "with its unit" in step and "inches" in step
+    assert "by eye" in step
