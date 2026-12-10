@@ -171,8 +171,8 @@ ModelCall = Callable[..., Awaitable[ModelRound]]
 
 
 #: What one plan op adds to a plan step's budget, before the caps.
-_PLAN_ACTIONS: Final = 6
-_PLAN_SECONDS: Final = 40.0
+_PLAN_ACTIONS: Final = 8
+_PLAN_SECONDS: Final = 60.0
 _PLAN_TOKENS: Final = 150_000
 
 

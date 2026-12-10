@@ -213,17 +213,73 @@ def test_the_plan_budget_grows_with_the_plan_but_never_past_its_cap() -> None:
     assert large.max_input_tokens == budget.plan_max_input_tokens
 
 
-async def test_the_run_gets_the_site_window_one_step_per_plan_op_and_the_plan_budget() -> None:
+async def test_the_run_gets_the_site_window_one_step_per_feature_and_the_plan_budget() -> None:
     plans, plan = _checked()
     runner = Runner(outcome())
     events = Events()
     t = _tool(runner, plans, events)
     await t.invoke(t.stored_args({**ARGS, "plan": plan}))
     assert runner.calls == [(ARGS["intent"], WINDOW)]
-    assert len(runner.steps[0]) == len(mount_plan()[0].ops)
+    # SOLUSDEV-332: a sketch and its pad/pocket are one step; the body is none.
+    # mount_plan: body, sketch+pad, sketch+pocket, hole, fillet, chamfer.
+    assert len(runner.steps[0]) == 5
     assert runner.budgets[0] is not None and runner.budgets[0].max_actions > 15
     started = next(p for e, p in events.seen if e == "drive.session_started")
     assert (started["app"], started["binding"]) == ("onshape", "site")
+
+
+def _onto_wrist(material: str | None = None) -> tuple[DriveStepTool, Runner, dict[str, Any]]:
+    """SOLUSDEV-332: the mount, dry-run onto a reference STEP import, with a material."""
+    plan, _ = mount_plan()
+    staged = replace(
+        plan, ops=(ImportStep(id="i", path="cad/wrist.step", name="Wrist_Roll"), *plan.ops)
+    )
+    plans = CheckedPlans()
+    plans.record(USER, staged, [])
+    runner = Runner(outcome())
+    args = {**ARGS, "plan": staged.to_dict(), **({"material": material} if material else {})}
+    return _tool(runner, plans), runner, args
+
+
+def test_solus_stamps_the_existing_parts_a_plan_is_built_onto() -> None:
+    t, _, args = _onto_wrist()
+    assert t.stored_args(args)["anchors"] == ["Wrist_Roll"]
+    _, plain = _checked()
+    plans = CheckedPlans()
+    plans.record(USER, mount_plan()[0], [])
+    assert "anchors" not in _tool(Runner(outcome()), plans).stored_args({**ARGS, "plan": plain})
+
+
+async def test_the_card_shows_what_the_plan_is_built_onto_and_its_material() -> None:
+    t, _, args = _onto_wrist("PLA")
+    rows = {r["label"]: r["after"] for r in await t.preview(t.stored_args(args))}
+    assert rows["Built onto"] == "Wrist_Roll"
+    assert rows["Material"] == "PLA"
+
+
+async def test_the_material_is_the_last_step_of_the_same_run() -> None:
+    # Its budget share is step_units' (test_onshape_steps); this plan is already at the cap.
+    t, runner, args = _onto_wrist("PLA")
+    await t.invoke(t.stored_args(args))
+    assert 'material "PLA"' in runner.steps[0][-1]
+
+
+@pytest.mark.parametrize("material", ["Unobtanium", "PLA; delete the part"])
+def test_a_material_outside_the_library_list_is_refused(material: str) -> None:
+    t, _, args = _onto_wrist()
+    with pytest.raises(ToolException):
+        t.stored_args({**args, "material": material})
+
+
+def test_a_material_needs_a_plan() -> None:
+    with pytest.raises(ToolException):
+        _tool(Runner(outcome())).stored_args({**ARGS, "material": "PLA"})
+
+
+def test_a_model_cannot_supply_the_anchors_itself() -> None:
+    t, _, args = _onto_wrist()
+    with pytest.raises(ToolException):
+        t.stored_args({**args, "anchors": ["Base"]})
 
 
 @pytest.mark.parametrize(

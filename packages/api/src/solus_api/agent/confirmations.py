@@ -140,7 +140,7 @@ def _summarize(descriptor: ToolDescriptor, args: dict[str, Any]) -> str:
         trusted = descriptor.description
     prose = _single_line(trusted, _SUMMARY_CAP) if trusted else None
     text = f"{prose} ({descriptor.name})" if prose else descriptor.name
-    if rendered:
+    if rendered and descriptor.summary_shows_args:
         text = f"{text} with {rendered}"
     return text[:_SUMMARY_CAP]
 

@@ -363,7 +363,10 @@ def _procedure(cad_tool: CadTool, toolset: _Toolset) -> tuple[str, ...]:
         "kicad.get_board_geometry (outline, mounting holes, connectors), and put it in the plan "
         "as a reference body (outline, thickness and mounting holes) so the dry run shows the "
         "fit: standoffs and screw holes must be coaxial with the board's mounting holes.",
-        "1. Brief: this result. Ask the user about every unknown marked ask_user.",
+        "1. Brief: this result. For an unknown marked ask_user, use a standard default when one "
+        "fits (a clearance hole for the named or usual screw, a 1.6 mm board, a 3 mm plate), say "
+        "so in one line and go on: the plan card shows it for approval. Ask the user only when "
+        "no standard default settles it (which part it attaches to), one question at a time.",
         f"2. Live reads for each other unknown with its measure_with tool "
         f"({', '.join(toolset.read_part)}). Never guess a dimension.",
         "3. Write one DesignPlan using only provenance-tagged numbers.",

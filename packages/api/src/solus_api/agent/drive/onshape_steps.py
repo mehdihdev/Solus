@@ -1,0 +1,186 @@
+"""The steps SOL's drive loop follows to build a checked plan in Onshape's UI (SOLUSDEV-332).
+
+A plan is dry-run against local STEP files (`design.dry_run`, cad freecad). To build onto an
+existing part, it sketches on a plane lying on that part's face *in the STEP file's frame*. In
+Onshape the part sits where the model places it, so a sketch in a plan with reference imports is
+told as "sketch on that part's face" with the profile relative to its rectangle, never the local
+plane or coordinates. A sketch and the extrude that consumes it are one step (one look at the
+screen for the whole feature); a body is no step of its own (Onshape makes the part at the
+extrude, which names it); an optional library material is one last step.
+
+Every name here is model-written plan text: cleaned to one bounded line with no angle brackets
+before it reaches the loop's `<step>` fence (executor `_unfenced` is the second guard).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import Final
+
+from solus_contracts.design.models import (
+    Body,
+    Circle,
+    DesignPlan,
+    ImportStep,
+    Op,
+    Pad,
+    PlaneRef,
+    Pocket,
+    Rect,
+    Sketch,
+)
+from solus_contracts.design.rows import clean_text, format_number, render_plan_rows
+
+#: Onshape Material Library search terms SOL may assign (typed into the library's search box).
+#: A fixed list, so the only text a material step types is Solus-written.
+MATERIALS: Final = (
+    "PLA",
+    "ABS",
+    "PETG",
+    "Nylon",
+    "TPU",
+    "Polycarbonate",
+    "Acrylic",
+    "Aluminum",
+    "Steel",
+    "Stainless Steel",
+    "Brass",
+    "Copper",
+    "Titanium",
+)
+#: One plan step's text for the loop.
+STEP_MAX: Final = 900
+_NAME_MAX: Final = 64
+#: Budget units: a sketch+extrude is drawn, dimensioned, extruded and named; a material is a
+#: menu, a search and a pick. Other ops count one each (executor `Budget.for_plan`).
+_FEATURE_UNITS: Final = 3
+_MATERIAL_UNITS: Final = 2
+
+
+def _name(text: str) -> str:
+    return clean_text(text, _NAME_MAX).replace("<", "‹").replace(">", "›")
+
+
+def anchor_names(plan: DesignPlan) -> tuple[str, ...]:
+    """The existing parts a plan is built onto: its reference STEP imports, by part name."""
+    return tuple(_name(op.name) for op in plan.ops if isinstance(op, ImportStep))
+
+
+def _n(value: float) -> str:
+    return format_number(value)
+
+
+def _relative_profile(sketch: Sketch) -> str | None:
+    """The profile relative to its first rectangle's centre, or None without a rectangle."""
+    rect = next((g for g in sketch.geometry if isinstance(g, Rect)), None)
+    if rect is None:
+        return None
+    cx, cy = rect.origin[0] + rect.width / 2, rect.origin[1] + rect.height / 2
+    parts = [
+        f"a {_n(rect.width)} x {_n(rect.height)} mm rectangle (centre-point rectangle, "
+        "dimension both sides)"
+    ]
+    for item in sketch.geometry:
+        if item is rect:
+            continue
+        if isinstance(item, Circle):
+            parts.append(
+                f"a {_n(item.radius * 2)} mm diameter hole at "
+                f"({_n(item.center[0] - cx)}, {_n(item.center[1] - cy)}) mm from the "
+                f"rectangle's centre (first number along the {_n(rect.width)} mm side)"
+            )
+        else:
+            return None  # geometry this phrasing does not cover keeps the exact values
+    return "; ".join(parts)
+
+
+def _exact(plan: DesignPlan, ops: Sequence[Op]) -> str:
+    alone = replace(plan, ops=tuple(ops))
+    text = " ".join(row.text for row in render_plan_rows(alone) if row.kind != "document")
+    values = json.dumps([op_dict for op_dict in alone.to_dict()["ops"]], separators=(",", ":"))
+    return f"{text}. Exact values: {values}"
+
+
+def _onto_part(sketch: Sketch, pad: Pad, anchor: str, part: str) -> str | None:
+    profile = _relative_profile(sketch)
+    if profile is None:
+        return None
+    return (
+        f"Click the flat face of the existing part {anchor} that the goal names, on the model "
+        "(not the Top, Front or Right plane), and start a sketch on it. Draw, centred on that "
+        f"face: {profile}. Finish the sketch. Then extrude the region inside the rectangle (not "
+        f"the holes) {_n(pad.length_mm)} mm as a NEW part, away from {anchor} so the new part "
+        f'sits on that face, and name the part "{part}" (rename it in the Parts list)'
+    )
+
+
+def _feature(
+    plan: DesignPlan, sketch: Sketch, consumer: Pad | Pocket, anchors: Sequence[str],
+    names: dict[str, str],
+) -> str:  # fmt: skip
+    if anchors and isinstance(sketch.support, PlaneRef) and isinstance(consumer, Pad):
+        told = _onto_part(sketch, consumer, anchors[0], names.get(sketch.body, sketch.body))
+        if told is not None:
+            return told
+    text = _exact(plan, (sketch, consumer))
+    if isinstance(consumer, Pad) and sketch.body in names:
+        text += f'. Name the new part "{names[sketch.body]}"'
+    return text
+
+
+def _new_parts(plan: DesignPlan) -> dict[str, str]:
+    return {
+        op.id: _name(op.label or op.name)
+        for op in plan.ops
+        if isinstance(op, Body) and not op.existing
+    }
+
+
+def plan_steps(
+    plan: DesignPlan, *, anchors: Sequence[str] = (), material: str | None = None
+) -> list[str]:
+    """The loop's steps for a plan of build ops (`build_ops`), built onto `anchors`."""
+    names = _new_parts(plan)
+    steps: list[str] = []
+    ops = list(plan.ops)
+    index = 0
+    while index < len(ops):
+        op = ops[index]
+        following = ops[index + 1] if index + 1 < len(ops) else None
+        if isinstance(op, Body):
+            index += 1
+            continue
+        if (
+            isinstance(op, Sketch)
+            and isinstance(following, (Pad, Pocket))
+            and (following.sketch == op.id)
+        ):
+            steps.append(_feature(plan, op, following, anchors, names))
+            index += 2
+            continue
+        steps.append(_exact(plan, (op,)))
+        index += 1
+    if material is not None:
+        parts = ", ".join(f'"{n}"' for n in names.values()) or "the new part"
+        steps.append(
+            f'Assign the material "{material}" to {parts}: right-click the part in the Parts '
+            f'list, choose Assign material, search the Onshape Material Library for "{material}", '
+            "pick the matching material and confirm with the check mark"
+        )
+    return [step[:STEP_MAX] for step in steps]
+
+
+def step_units(plan: DesignPlan, *, material: str | None = None) -> int:
+    """How much work a plan is, for its drive budget (executor `Budget.for_plan`)."""
+    units = 0
+    for op in plan.ops:
+        if isinstance(op, Body):
+            continue
+        units += (
+            _FEATURE_UNITS
+            if isinstance(op, Sketch)
+            else (0 if isinstance(op, (Pad, Pocket)) else 1)
+        )
+    return units + (_MATERIAL_UNITS if material is not None else 0)

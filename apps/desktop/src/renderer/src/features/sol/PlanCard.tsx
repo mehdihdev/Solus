@@ -133,10 +133,15 @@ function Rows({ rows }: { rows: readonly ConfirmationRow[] }): React.JSX.Element
       {rows.map((row, index) => (
         <div className="sol-plan-row" key={`${row.label}-${index}`}>
           <span className="sol-plan-label">{row.label}</span>
-          <span className="sol-plan-before">
-            <DiffValue value={row.before} />
-          </span>
-          <span aria-hidden>→</span>
+          {/* SOLUSDEV-332: a row with nothing before it is a value, not a change. */}
+          {row.before !== null && (
+            <>
+              <span className="sol-plan-before">
+                <DiffValue value={row.before} />
+              </span>
+              <span aria-hidden>→</span>
+            </>
+          )}
           <span className="sol-plan-after">
             <DiffValue value={row.after} />
           </span>

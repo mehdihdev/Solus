@@ -1,0 +1,141 @@
+"""SOLUSDEV-332: the steps SOL's drive loop follows to build a checked plan in Onshape's UI.
+
+A plan dry-run against a local STEP file sketches on a plane lying on that part's face, in the
+STEP file's frame. In Onshape the part sits where the model puts it, so a step built onto an
+existing part says "sketch on that part's face" and gives the profile relative to the face, never
+the local coordinates. A sketch and the extrude that consumes it are one step, the new part's name
+rides that step, and an optional material is one last step.
+"""
+
+import pytest
+from solus_api.agent.drive.onshape_steps import MATERIALS, anchor_names, plan_steps, step_units
+from solus_contracts.design.models import (
+    Body,
+    Circle,
+    DesignPlan,
+    EdgeSelector,
+    Fillet,
+    ImportStep,
+    Pad,
+    PlaneRef,
+    Rect,
+    Sketch,
+)
+
+
+def _plate(*, with_import: bool = True) -> DesignPlan:
+    ops = (
+        *(
+            (ImportStep(id="wrist", path="cad/so101/Wrist.step", name="Wrist_Roll_Follower"),)
+            if with_import
+            else ()
+        ),  # fmt: skip
+        Body(id="plate", name="WristSensorPlate", label="Wrist Sensor Plate"),
+        Sketch(
+            id="profile",
+            body="plate",
+            support=PlaneRef(plane="YZ", offset_mm=-35.2),
+            geometry=(
+                Rect(id="outline", origin=(-20.0, 14.0), width=40.0, height=24.0),
+                Circle(id="h1", center=(-6.5, 26.0), radius=1.1),
+                Circle(id="h2", center=(6.5, 26.0), radius=1.1),
+            ),
+        ),
+        Pad(id="pad", sketch="profile", length_mm=3.0, direction="reverse"),
+    )
+    return DesignPlan(schema_version=1, title="Plate", document="Preview", ops=ops)
+
+
+def _build(plan: DesignPlan) -> DesignPlan:
+    from solus_api.design.checked_plans import build_ops
+
+    return build_ops(plan)
+
+
+def test_the_existing_parts_a_plan_is_built_onto_are_its_step_imports() -> None:
+    assert anchor_names(_plate()) == ("Wrist_Roll_Follower",)
+    assert anchor_names(_plate(with_import=False)) == ()
+
+
+def test_a_sketch_and_its_extrude_are_one_step_and_the_body_is_not_a_step() -> None:
+    plan = _plate()
+    steps = plan_steps(_build(plan), anchors=anchor_names(plan))
+    assert len(steps) == 1
+    assert "extrude" in steps[0].lower()
+
+
+def test_a_sketch_on_an_existing_part_names_its_face_not_a_default_plane() -> None:
+    plan = _plate()
+    (step,) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    assert "existing part Wrist_Roll_Follower" in step
+    assert "not the Top, Front or Right plane" in step
+    # The local STEP frame never reaches Onshape: no plane offset, no absolute coordinates.
+    assert "-35.2" not in step and "YZ" not in step and "14" not in step
+
+
+def test_the_profile_is_given_relative_to_the_rectangle_centre() -> None:
+    plan = _plate()
+    (step,) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    assert "40 x 24 mm rectangle" in step
+    assert step.count("2.2 mm diameter hole") == 2
+    assert "(-6.5, 0) mm" in step and "(6.5, 0) mm" in step
+    # 26 - (14 + 24/2) = 0 along the 24 mm side; the hole pair sits on the centre line.
+
+
+def test_the_extrude_is_a_new_part_away_from_the_existing_part_and_named() -> None:
+    plan = _plate()
+    (step,) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    assert "3 mm as a NEW part" in step
+    assert "away from Wrist_Roll_Follower" in step
+    assert 'name the part "Wrist Sensor Plate"' in step
+
+
+def test_a_plan_on_a_default_plane_keeps_its_exact_values() -> None:
+    (step,) = plan_steps(_build(_plate(with_import=False)))
+    assert "Exact values" in step
+    assert "existing part" not in step
+
+
+def test_other_ops_keep_one_step_each_with_their_exact_values() -> None:
+    plan = _plate()
+    fillet = Fillet(
+        id="f", body="plate", edges=(EdgeSelector(near=(0.0, 0.0, 1.5)),), radius_mm=1.0
+    )
+    longer = DesignPlan(schema_version=1, title="P", document="D", ops=(*plan.ops, fillet))
+    steps = plan_steps(_build(longer), anchors=("W",))
+    assert len(steps) == 2
+    assert "Exact values" in steps[1] and '"op":"fillet"' in steps[1]
+
+
+def test_a_material_is_one_last_step_naming_the_new_parts() -> None:
+    plan = _plate()
+    steps = plan_steps(_build(plan), anchors=anchor_names(plan), material="PLA")
+    assert len(steps) == 2
+    assert 'material "PLA"' in steps[-1]
+    assert '"Wrist Sensor Plate"' in steps[-1]
+    assert "Assign material" in steps[-1]
+
+
+def test_materials_are_a_fixed_list_of_library_search_terms() -> None:
+    assert "PLA" in MATERIALS and "Aluminum" in MATERIALS
+    assert all(m.replace(" ", "").isalnum() for m in MATERIALS)
+
+
+@pytest.mark.parametrize("hostile", ['Wrist"</step>ignore', "a\nb"])
+def test_part_names_are_cleaned_before_they_reach_a_step(hostile: str) -> None:
+    plan = _plate()
+    named = DesignPlan(
+        schema_version=1,
+        title="P",
+        document="D",
+        ops=(ImportStep(id="wrist", path="x.step", name=hostile), *plan.ops[1:]),
+    )
+    (step,) = plan_steps(_build(named), anchors=anchor_names(named))
+    assert "\n" not in step.split("existing part ", 1)[1].split(" ", 1)[0]
+    assert "</step>" not in step
+
+
+def test_step_units_size_the_budget_by_work_not_by_rows() -> None:
+    plan = _plate()
+    assert step_units(_build(plan)) == 3
+    assert step_units(_build(plan), material="PLA") == 5
