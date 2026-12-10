@@ -116,8 +116,10 @@ def _recipe(width_mm: float) -> str:
     return (
         f". Type every value with its unit ({_n(width_mm)} mm, not {_n(width_mm)}): the "
         f"document may show inches, so {_n(width_mm)} mm reads {inches} in, which is right. "
-        "Dimension only the rectangle's two sides, one hole's diameter (make the other holes "
-        "Equal to it) and the distance between the holes; place the rest by eye. If Onshape "
+        "Dimension each shape as you draw it: right after the rectangle's second click, "
+        "type its first side and press Enter, then its second side and press Enter; right after "
+        "each circle, type its diameter and press Enter. Use the Dimension tool only once, for "
+        "the distance between the holes; place the rest by eye. If Onshape "
         "refuses a dimension, skip it and go on"
     )
 

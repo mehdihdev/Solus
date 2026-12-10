@@ -171,7 +171,11 @@ def test_a_part_larger_than_the_face_is_centred_on_its_largest_flat_face_not_sto
 def test_the_sketch_recipe_spends_few_dimensions_and_skips_a_refused_one() -> None:
     plan = _plate()
     (step, *_) = plan_steps(_build(plan), anchors=anchor_names(plan))
-    assert "Equal" in step
+    # Live 2026-12-10: dimensioning with the Dimension tool cost ~6 actions each and the step
+    # hit its token ceiling; Onshape takes a typed value + Enter right after a shape is drawn.
+    assert "type its first side" in step and "press Enter" in step
+    assert "type its diameter" in step
+    assert "Dimension tool only once" in step
     assert "refuses a dimension" in step
 
 
