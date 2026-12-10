@@ -52,7 +52,7 @@ MATERIALS: Final = (
     "Titanium",
 )
 #: One plan step's text for the loop.
-STEP_MAX: Final = 900
+STEP_MAX: Final = 1200
 _NAME_MAX: Final = 64
 #: Budget units: a sketch+extrude is drawn, dimensioned, extruded and named; a material is a
 #: menu, a search and a pick. Other ops count one each (executor `Budget.for_plan`).
@@ -118,7 +118,9 @@ def _onto_part(sketch: Sketch, pad: Pad, anchor: str, part: str) -> str | None:
     return (
         "Find the existing part the goal names: in the Parts list its name starts with "
         f"{anchor} (selecting it there highlights it on the model). Click its flat face that the "
-        "goal names, on the model (not the Top, Front or Right plane), and start a sketch on it. "
+        "goal names, on the model (not the Top, Front or Right plane), and start a sketch on it; "
+        "if no face matches exactly, use the largest flat face on that side (the new part may "
+        "overhang it, so do not stop because it is smaller). "
         "Draw, centred on that "
         f"face: {profile}. Finish the sketch. Then extrude the region inside the rectangle (not "
         f"the holes) {_n(pad.length_mm)} mm as a NEW part, away from {anchor} so the new part "

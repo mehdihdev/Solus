@@ -154,3 +154,11 @@ def test_the_build_finds_the_part_by_a_name_that_starts_with_the_anchor_or_on_th
     (step, *_) = plan_steps(_build(plan), anchors=anchor_names(plan))
     assert "starts with" in step and "Wrist_Roll_Follower_SO101" in step
     assert "on the model" in step
+
+
+def test_a_part_larger_than_the_face_is_centred_on_its_largest_flat_face_not_stopped() -> None:
+    # Live 2026-12-10: the drive stopped because every flat face of the follower was smaller than
+    # the 40 x 24 mm plate. A mount may overhang its face.
+    plan = _plate()
+    (step, *_) = plan_steps(_build(plan), anchors=anchor_names(plan))
+    assert "overhang" in step and "largest flat face" in step
