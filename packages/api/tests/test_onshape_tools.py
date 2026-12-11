@@ -1199,3 +1199,21 @@ async def test_the_design_dry_run_wraps_the_onshape_build(
     assert dry_run.params["properties"]["cad"]["enum"] == ["onshape"]
     assert by_name["onshape.inspect_part_studio"].requires_confirmation is False
     assert by_name["onshape.build_design"].requires_confirmation is True
+
+
+@pytest.mark.parametrize("code", ["quota_exhausted", "quota_degraded"])
+def test_a_used_up_allowance_points_sol_at_the_browser_route(code: str) -> None:
+    # Live 2026-12-11: SOL told the person to wait for the API allowance though Onshape was
+    # open in front and the browser route needs none.
+    from solus_api.agent.tools.onshape_tools import _tool_error
+    from solus_api.connectors.contracts import ConnectorError
+
+    error = _tool_error(ConnectorError(code, "Onshape API allowance is used up."))
+    assert "drive.step" in str(error) and "design.dry_run" in str(error)
+
+
+def test_other_errors_keep_their_own_message() -> None:
+    from solus_api.agent.tools.onshape_tools import _tool_error
+    from solus_api.connectors.contracts import ConnectorError
+
+    assert "drive.step" not in str(_tool_error(ConnectorError("rate_limited", "Slow down.")))

@@ -34,7 +34,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 from sqlalchemy import select
@@ -118,6 +118,14 @@ async def _connected_source(
         return source
 
 
+#: Live 2026-12-11: told only "allowance used up", SOL asked the person to wait, though the
+#: browser route (ADR-041 amendment 2026-12-06) needs no allowance. Solus-written text.
+_BROWSER_ROUTE: Final = (
+    " If Onshape is open in front of you in Firefox, do not wait for the allowance: check the "
+    "plan with design.dry_run (cad freecad) and build it with drive.step (app onshape)."
+)
+
+
 def _tool_error(exc: ConnectorError, *, preview_only: bool = False) -> ToolException:
     """Map a connector failure to the model-facing envelope.
 
@@ -128,8 +136,9 @@ def _tool_error(exc: ConnectorError, *, preview_only: bool = False) -> ToolExcep
         from solus_api.agent.confirmations import QuotaPreviewUnavailable
 
         return QuotaPreviewUnavailable(exhausted=exc.code == "quota_exhausted")
+    quota = exc.code in {"quota_degraded", "quota_exhausted"}
     return ToolException(
-        exc.message,
+        exc.message + (_BROWSER_ROUTE if quota else ""),
         code=_ERROR_CODES.get(exc.code, ToolErrorCode.TOOL_ERROR),
         retryable=exc.code in _RETRYABLE,
     )
