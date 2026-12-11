@@ -75,7 +75,15 @@ async def test_the_build_always_runs_as_a_dry_run_and_only_checks_come_back() ->
     out = await tool.invoke({"plan": {"ops": []}, "expected_absent": True, "dry_run": False})
 
     assert build.calls == [{"plan": {"ops": []}, "expected_absent": True, "dry_run": True}]
-    assert set(out) == {"plan_fingerprint", "document", "rows", "metrics", "warnings", "next"}
+    assert set(out) == {
+        "plan_fingerprint",
+        "document",
+        "rows",
+        "metrics",
+        "warnings",
+        "fit",
+        "next",
+    }
     assert out["rows"] == DRY["rows"] and out["warnings"] == ["interference"]
     assert "build_design" in out["next"]
 
@@ -313,3 +321,26 @@ async def test_a_failed_dry_run_reports_nothing() -> None:
         await tool.invoke({"plan": plan.to_dict()})
 
     assert checked == []
+
+
+FIT = {"bodies": [{"body": "plate", "contacts": [], "warnings": []}], "warnings": []}
+
+
+async def test_a_design_that_does_not_fit_is_told_to_fix_it_not_to_build() -> None:
+    # SOLUSDEV-332: SOL built plates whose screw holes met solid material; the dry run says so
+    # first, with the fit up front (results are read through a size cap).
+    reply = {**DRY, "metrics": {**DRY["metrics"], "fit": FIT}, "warnings": ["hole_blocked:plate"]}
+    tool = build_design_dry_run_tool(FakeBuild(reply))
+
+    out = await tool.invoke({"plan": {"ops": []}, "expected_absent": True})
+
+    assert list(out)[:3] == ["warnings", "fit", "next"]
+    assert out["fit"] == FIT and "fit" not in out["metrics"]
+    assert "does not fit" in out["next"] and "Do not call" in out["next"]
+
+
+async def test_a_fitting_design_is_told_to_build() -> None:
+    reply = {**DRY, "metrics": {"fit": FIT}, "warnings": ["not_touching:cap"]}
+    out = await build_design_dry_run_tool(FakeBuild(reply)).invoke({"plan": {"ops": []}})
+
+    assert out["next"].startswith("If the checks pass, call freecad.build_design")

@@ -360,3 +360,12 @@ def test_the_procedure_asks_only_what_no_standard_default_settles() -> None:
     assert "Ask the user about every unknown" not in text
     assert "standard default" in text
     assert "plan card" in text
+
+
+def test_the_procedure_says_how_a_part_must_sit_on_the_part_it_mounts_to() -> None:
+    # SOLUSDEV-332: plates whose screw holes met solid SO-101 wrist material.
+    from solus_api.agent.design.brief import _TOOLSETS, _procedure
+
+    text = " ".join(_procedure("freecad", _TOOLSETS["freecad"]))
+    assert "coaxial with those holes" in text and "flush on that face" in text
+    assert "fit problem" in text and "refused at the build" in text

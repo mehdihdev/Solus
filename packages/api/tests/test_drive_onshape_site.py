@@ -698,3 +698,15 @@ def test_deleting_an_assembly_instance_or_mate_is_refused(intent: str) -> None:
     from solus_api.agent.drive.executor import refused_site_intent
 
     assert refused_site_intent(intent)
+
+
+@pytest.mark.parametrize(
+    "warning", ["hole_blocked:mount", "not_fastened:mount", "enters_part:mount"]
+)
+def test_a_plan_whose_dry_run_says_it_does_not_fit_is_never_driven(warning: str) -> None:
+    # SOLUSDEV-332: SOL drove a tab whose screw holes met solid wrist material.
+    plans, plan = _checked([warning])
+    with pytest.raises(ToolException) as caught:
+        _tool(Runner(outcome()), plans).stored_args({**ARGS, "plan": plan})
+    assert caught.value.code == ToolErrorCode.INVALID_ARGS
+    assert warning in str(caught.value) and "metrics.fit" in str(caught.value)

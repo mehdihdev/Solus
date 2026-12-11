@@ -21,6 +21,7 @@ from solus_contracts.design.validate import parse_plan
 
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import InProcessTool, Tool, ToolException
+from solus_api.design.fit_gate import misfit_message
 
 #: The design build tools this wraps, by the `cad` value that picks each (in advertised order).
 DESIGN_BUILD_TOOLS: Final = {"freecad": "freecad.build_design", "onshape": "onshape.build_design"}
@@ -133,11 +134,25 @@ def build_design_dry_run_tool(*live: BuildTool, on_checked: OnChecked | None = N
                 "The design tool did not answer with a dry run. Nothing is shown.",
                 code=ToolErrorCode.TOOL_ERROR,
             )
-        _report(on_checked, args.get("plan"), reply.get("warnings"))
+        warnings = reply.get("warnings")
+        _report(on_checked, args.get("plan"), warnings)
+        metrics = reply.get("metrics")
+        metrics = dict(metrics) if isinstance(metrics, dict) else metrics
+        fit = metrics.pop("fit", None) if isinstance(metrics, dict) else None
+        found = [w for w in warnings if isinstance(w, str)] if isinstance(warnings, list) else []
+        misfit = misfit_message(found)
         return {
-            **{key: reply.get(key) for key in _KEPT},
-            "next": f"If the checks pass, call {build.descriptor.name} once with the same "
-            "arguments (without `cad`) to show the person the card.",
+            # SOLUSDEV-332: the fit first (results are read through a size cap).
+            "warnings": warnings,
+            "fit": fit,
+            "next": (
+                f"{misfit} Do not call {build.descriptor.name} until a dry run passes."
+                if misfit
+                else f"If the checks pass, call {build.descriptor.name} once with the same "
+                "arguments (without `cad`) to show the person the card."
+            ),
+            **{key: reply.get(key) for key in _KEPT if key != "warnings"},
+            "metrics": metrics,
         }
 
     return InProcessTool(descriptor, handler)

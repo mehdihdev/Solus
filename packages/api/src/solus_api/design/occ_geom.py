@@ -43,7 +43,7 @@ from OCP.TopAbs import (
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Compound
-from OCP.TopTools import TopTools_IndexedMapOfShape
+from OCP.TopTools import TopTools_IndexedMapOfShape, TopTools_ListOfShape
 
 from solus_api.design.types import DesignOpFailedError, Vec3
 
@@ -287,8 +287,20 @@ def compound(shapes: list[Any]) -> Any:
     return whole
 
 
+#: Live SOLUSDEV-332 finding (FreeCAD, same OCCT boolean): an exact common of a plate sunk into
+#: the SO-101 wrist came back empty when their holes were coaxial; a fuzzy one is right.
+BOOLEAN_FUZZ_MM = 1.0e-3
+
+
 def common_volume(a: Any, b: Any) -> float:
-    common = BRepAlgoAPI_Common(a, b)
+    arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+    arguments.Append(a)
+    tools.Append(b)
+    common = BRepAlgoAPI_Common()
+    common.SetArguments(arguments)
+    common.SetTools(tools)
+    common.SetFuzzyValue(BOOLEAN_FUZZ_MM)
+    common.Build()
     return max(volume(common.Shape()), 0.0) if common.IsDone() else 0.0
 
 

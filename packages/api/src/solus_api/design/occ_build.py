@@ -17,7 +17,7 @@ from typing import Any
 
 from solus_contracts.design import models as m
 
-from solus_api.design import occ_dress, occ_mate, occ_metrics, occ_ops, occ_step
+from solus_api.design import occ_dress, occ_fitting, occ_mate, occ_metrics, occ_ops, occ_step
 from solus_api.design.occ_state import BuildState
 from solus_api.design.types import DesignOpFailedError, LocalBuild
 
@@ -52,10 +52,12 @@ def build_local(
     state = BuildState.create(plan, _named(part_studio_step), _named(assembly_step))
     for op in plan.ops:
         _run(state, op)
-    result = occ_metrics.metrics(state)
+    fit = occ_fitting.report(state)
+    result = {**occ_metrics.metrics(state), "fit": fit}
     warnings = [*state.warnings]
     if result["interference"]["count"] > 0:
         warnings.append(WARNING_INTERFERENCE)
+    warnings += fit["warnings"]
     return LocalBuild(
         metrics=MappingProxyType(result),
         warnings=tuple(warnings),

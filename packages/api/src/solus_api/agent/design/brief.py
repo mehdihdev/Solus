@@ -369,12 +369,20 @@ def _procedure(cad_tool: CadTool, toolset: _Toolset) -> tuple[str, ...]:
         "no standard default settles it (which part it attaches to), one question at a time.",
         f"2. Live reads for each other unknown with its measure_with tool "
         f"({', '.join(toolset.read_part)}). Never guess a dimension.",
+        "2b. A part that mounts onto an existing part (SOLUSDEV-332): import that part into the "
+        "plan (import_step), read its holes (features.holes: center_mm, axis, fits) on the face it "
+        "mounts to, sit the new part flush on that face (never inside the part, never floating), "
+        "and put the new part's screw holes coaxial with those holes: the same positions and "
+        "spacing, a clearance hole for the same fastener. A hole you add over solid material, or "
+        "a plate that covers the part's holes without using one, cannot be screwed on.",
         "3. Write one DesignPlan using only provenance-tagged numbers.",
         *(
             (
                 f'3b. Check it with {toolset.dry_run} with cad "{cad_tool}" (no card, nothing '
-                "written): fix any interference with the part it mounts to and any loose sketch, "
-                "then check again.",
+                "written): fix any interference with the part it mounts to, every fit problem "
+                "(its `fit`: a hole that meets solid material, the part's holes covered and "
+                "unused) and any loose sketch, then check again. A plan that does not fit is "
+                "refused at the build.",
             )
             if toolset.dry_run
             else ()

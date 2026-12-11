@@ -57,6 +57,7 @@ from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import ToolException
 from solus_api.agent.tools.untrusted import redact_text
 from solus_api.design.checked_plans import CheckedPlan, build_ops
+from solus_api.design.fit_gate import misfit_message
 
 logger = logging.getLogger("solus.drive")
 
@@ -372,6 +373,9 @@ class DriveStepTool:
         found = self._checked(plan) if self._checked is not None else None
         if found is None:
             raise ToolException(PLAN_NOT_CHECKED, code=ToolErrorCode.INVALID_ARGS)
+        misfit = misfit_message(found.warnings)  # SOLUSDEV-332: never drive a plate that cannot fit
+        if misfit is not None:
+            raise ToolException(misfit, code=ToolErrorCode.INVALID_ARGS)
         return found
 
     @classmethod
