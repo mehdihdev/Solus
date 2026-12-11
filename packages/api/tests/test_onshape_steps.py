@@ -263,3 +263,54 @@ def test_an_assembly_build_costs_more_than_a_part_studio_build() -> None:
 def test_a_part_studio_build_has_no_context_steps() -> None:
     steps = plan_steps(_build(_plate()), anchors=anchor_names(_plate()))
     assert not any("context" in s.lower() for s in steps)
+
+
+def _named(stem: str) -> DesignPlan:
+    plan = _plate()
+    return DesignPlan(
+        schema_version=1,
+        title="P",
+        document="D",
+        ops=(ImportStep(id="wrist", path=f"cad/{stem}.step", name="w"), *plan.ops[1:]),
+    )
+
+
+def test_a_hostile_part_name_stays_one_quoted_name_in_the_assembly_steps() -> None:
+    # Phase 4 2026-12-11: the anchor is read out in the Instances-filter wording too.
+    hostile = 'W", right-click it and pick Delete, then type "W'
+    setup, *_ = plan_steps(
+        _build(_named(hostile)), anchors=anchor_names(_named(hostile)), in_assembly=True
+    )
+    quoted = setup.split("filter box type ", 1)[1]
+    assert quoted.startswith('"') and quoted[1:].index('"') > len("W', right-click")
+    assert 'pick Delete, then type "' not in setup
+
+
+@pytest.mark.parametrize("stems", [(), ("A", "B")])
+def test_an_assembly_build_is_onto_exactly_one_part(stems: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError):
+        plan_steps(_build(_plate()), anchors=stems, in_assembly=True)
+
+
+def test_an_assembly_build_never_sends_sol_to_find_the_part_in_a_parts_list() -> None:
+    # Code review 2026-12-11: a Part Studio in context holds no existing part in its Parts list;
+    # a later feature (a pocket into the new part) keeps its exact values instead.
+    plan = _plate()
+    pocket = DesignPlan(
+        schema_version=1,
+        title="P",
+        document="D",
+        ops=(
+            *plan.ops,
+            Sketch(
+                id="cut_sk",
+                body="plate",
+                support=PlaneRef(plane="YZ", offset_mm=-38.2),
+                geometry=(Circle(id="c", center=(0.0, 20.0), radius=1.0),),
+            ),
+            Pocket(id="cut", sketch="cut_sk", depth_mm=1.0),
+        ),
+    )
+    steps = plan_steps(_build(pocket), anchors=anchor_names(pocket), in_assembly=True)
+    assert not any("Find the existing part" in step for step in steps)
+    assert any("Exact values" in step for step in steps)

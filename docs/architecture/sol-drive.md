@@ -616,7 +616,10 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
 - **Building onto a part of an open assembly (SOLUSDEV-332).** When the open Onshape tab is an
   Assembly, SOL passes `in_assembly: true` (plan built onto exactly one anchor, else
   `invalid_args`); the card adds `Built in: A new Part Studio in context of the open assembly` and
-  `step_units` adds 3. The steps never switch to another existing tab (the import's parts studio
+  `Changes to the assembly` (hides the other instances, inserts the part, shows all instances,
+  including any the person had hidden); `step_units` adds 4. A run that stops after acting says
+  other instances may still be hidden and how to show them. Deleting an instance or a mate is a
+  refused site intent. The steps never switch to another existing tab (the import's parts studio
   holds parts at their file positions, not where the assembly puts them). First step: filter the
   Instances list for the anchor, **Hide other instances**, clear the filter, Search tools →
   **Create Part Studio in context**, Origin, check. The new Part Studio then shows only that part,

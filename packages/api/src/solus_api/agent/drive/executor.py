@@ -116,9 +116,11 @@ _REFUSED_SITE_INTENT: Final = re.compile(
     r"|invit|collaborat|access|owner|link|copy to|move to|trash)"
 )
 #: A destructive verb anywhere with a document-level noun anywhere (deleting a feature is fine).
+#: An assembly's instances and mates are the person's placements (Phase 4 2026-12-11).
 _DESTRUCTIVE: Final = re.compile(r"(?<!\w)(?:delet|remov|trash|discard|purge|eras)")
 _DOCUMENT_NOUNS: Final = re.compile(
-    r"(?<!\w)(?:document|doc(?!\w)|tab|element|workspace|version|branch|folder|history|project)"
+    r"(?<!\w)(?:document|doc(?!\w)|tab|element|workspace|version|branch|folder|history|project"
+    r"|instance|mate(?!rial))"
 )
 
 

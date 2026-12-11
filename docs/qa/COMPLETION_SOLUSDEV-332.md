@@ -61,6 +61,13 @@ material-without-new-part refused at card time (no silent truncation); negative 
 wait log carries user and attempt. Not fixed (follow-ups below): card warning when a plan's units
 exceed the cap; one block event per waited attempt; a raw-token backstop.
 
+Phase 4 for the in-assembly work (2026-12-11): code review APPROVE, security review PASS, no
+CRITICAL/HIGH. Fixed: the card's `Changes to the assembly` row; a stopped in-assembly run says
+instances may still be hidden; red-team test for the anchor in the Instances-filter text; deleting
+an instance or mate refused; context budget 3 → 4 units; anchor-count and stored-shape tests. Not
+taken: refusing exact-values features in an assembly (their text never points at the Parts list;
+tested instead).
+
 ## Decisions under delegated judgment
 
 Materials = new parts and an Onshape library material; one card per build; zero API calls; footage

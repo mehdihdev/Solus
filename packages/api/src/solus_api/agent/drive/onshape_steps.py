@@ -61,9 +61,10 @@ _SKETCH_UNITS: Final = 2
 #: Live 2026-12-10: drawing and dimensioning one shape took about two units of actions.
 _SHAPE_UNITS: Final = 2
 _MATERIAL_UNITS: Final = 2
-#: Live 2026-12-11: opening a Part Studio in context is a search, a pick, the origin and the
-#: check; inserting the part back is a click and the check.
-_CONTEXT_UNITS: Final = 3
+#: Live 2026-12-11: the first step filters, right-clicks, hides the other instances, clears the
+#: filter, searches, picks, sets the origin and checks; the last inserts, checks, right-clicks
+#: and shows all instances: about 14 actions.
+_CONTEXT_UNITS: Final = 4
 
 
 def _name(text: str) -> str:

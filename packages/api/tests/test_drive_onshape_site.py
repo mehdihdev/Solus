@@ -631,3 +631,70 @@ def test_config_refuses_a_plan_cap_past_the_adr() -> None:
         Settings(drive_plan_max_actions=141)
     with pytest.raises(ValidationError):
         Settings(drive_plan_max_seconds=901.0)
+
+
+async def test_the_card_says_what_an_assembly_build_changes_in_the_assembly() -> None:
+    # Phase 4 2026-12-11: hiding instances, inserting the part and showing all are real changes.
+    t, _, args = _onto_wrist("PLA")
+    rows = {
+        r["label"]: r["after"]
+        for r in await t.preview(t.stored_args({**args, "in_assembly": True}))
+    }
+    changes = rows["Changes to the assembly"]
+    assert "hides" in changes and "inserts" in changes and "shows all" in changes
+    assert "you had hidden" in changes
+
+
+def _stopping(in_assembly: bool) -> tuple[DriveStepTool, dict[str, Any]]:
+    plan, _ = mount_plan()
+    staged = replace(
+        plan, ops=(ImportStep(id="i", path="cad/Wrist_Roll.step", name="w"), *plan.ops)
+    )
+    plans = CheckedPlans()
+    plans.record(USER, staged, [])
+    t = _tool(Runner(outcome("budget", code="actions", actions=40)), plans)
+    extra = {"in_assembly": True} if in_assembly else {}
+    return t, t.stored_args({**ARGS, "plan": staged.to_dict(), **extra})
+
+
+@pytest.mark.parametrize("in_assembly", [True, False])
+async def test_an_unfinished_assembly_build_says_instances_may_still_be_hidden(
+    in_assembly: bool,
+) -> None:
+    t, stored = _stopping(in_assembly)
+    with pytest.raises(ToolException) as caught:
+        await t.invoke(stored)
+    assert ("Show all instances" in str(caught.value)) is in_assembly
+
+
+def test_in_assembly_is_stored_only_when_set() -> None:
+    t, _, args = _onto_wrist()
+    assert "in_assembly" not in t.stored_args(args)
+    assert t.stored_args({**args, "in_assembly": True})["in_assembly"] is True
+
+
+def test_in_assembly_with_two_reference_parts_is_refused_before_any_card() -> None:
+    plan, _ = mount_plan()
+    two = replace(
+        plan,
+        ops=(
+            ImportStep(id="a", path="cad/A.step", name="a"),
+            ImportStep(id="b", path="cad/B.step", name="b"),
+            *plan.ops,
+        ),
+    )
+    plans = CheckedPlans()
+    plans.record(USER, two, [])
+    with pytest.raises(ToolException) as caught:
+        _tool(Runner(outcome()), plans).stored_args(
+            {**ARGS, "plan": two.to_dict(), "in_assembly": True}
+        )
+    assert caught.value.code == ToolErrorCode.INVALID_ARGS
+
+
+@pytest.mark.parametrize("intent", ["Delete the other instances", "Remove the mate on the wrist"])
+def test_deleting_an_assembly_instance_or_mate_is_refused(intent: str) -> None:
+    # Phase 4 2026-12-11: in an assembly these remove the person's placements.
+    from solus_api.agent.drive.executor import refused_site_intent
+
+    assert refused_site_intent(intent)

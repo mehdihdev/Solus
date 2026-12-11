@@ -218,6 +218,16 @@ _CONSENT: Final = "SOL will move your mouse and type in the window shown below f
 _WINDOW_LABEL: Final = "the window"
 
 #: What an unfinished step tells SOL and the person, by outcome.
+#: Phase 4 2026-12-11: what an in-assembly build does to the assembly besides the new part.
+_ASSEMBLY_CHANGES: Final = (
+    "hides the other instances while building, inserts the new part in place, then shows all "
+    "instances (including any you had hidden)"
+)
+#: The run can stop between hiding and showing: say how to get the model back.
+_STILL_HIDDEN: Final = (
+    " Other instances of the assembly may still be hidden: right-click any instance and pick "
+    "Show all instances."
+)
 _UNFINISHED: Final = {
     "paused": "paused — you took over",
     "budget": "stopped — this step's budget is used up; ask SOL to continue",
@@ -460,6 +470,7 @@ class DriveStepTool:
                 rows.append(_row("Built onto", ", ".join(parsed.anchors)))
             if parsed.in_assembly:
                 rows.append(_row("Built in", "A new Part Studio in context of the open assembly"))
+                rows.append(_row("Changes to the assembly", _ASSEMBLY_CHANGES))
             if parsed.material is not None:
                 rows.append(_row("Material", parsed.material))
             warnings = ", ".join(parsed.checks or [])
@@ -557,7 +568,8 @@ class DriveStepTool:
             else ""
         )
         raise ToolException(
-            f"Drive step {sentence} after {result.actions} {noun}.{said}",
+            f"Drive step {sentence} after {result.actions} {noun}.{said}"
+            + (_STILL_HIDDEN if parsed.in_assembly and result.actions else ""),
             code=ToolErrorCode.TOOL_ERROR,
         )
 
