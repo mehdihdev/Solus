@@ -4,11 +4,16 @@ Branch `SOLUSDEV-332-onshape-ui-materials` (from main 53cec702), local commits o
 
 ## Delivered
 
-- **Raw footage** (gitignored): `brand/demo/raw/sol-onshape-wrist-sensor-tab.mp4`, 90 s at
-  2560×1440, real speed, idle model-thinking gaps cut to 1.5 s each. The untrimmed 5:05 take is
-  `brand/demo/raw/sol-onshape-wrist-sensor-tab-full.mp4`. It shows SOL adding a 26×18×3 mm PLA
-  "Wrist Sensor Tab" with two M2 holes onto the SO-101 wrist roll follower: one card, zero Onshape API
-  calls (all four account ledgers were held at their 402 latch during recording).
+- **Raw footage** (gitignored): see "Footage" below. The first delivered take
+  (`sol-onshape-wrist-sensor-tab*.mp4`, 2026-12-10) was built in the wrong tab and is superseded.
+- **Wrong-tab incident and fix (2026-12-11).** The person had the assembled arm open (SO101 Assembly
+  tab); the first take switched to the import's "SO101 Assembly parts" Part Studio, where parts sit at
+  their STEP-file positions (already piled up before SOL), and built there. Fix: `drive.step` takes
+  `in_assembly`; SOL builds in the open tab only: Hide other instances, Create Part Studio in context
+  (Origin), sketch on the part's face in context, Insert and go to assembly (lands in place), Show all
+  instances. Each Onshape move was verified by hand first. Cleanup in the user's document: Extrude 1
+  and Sketch 1 deleted from "SO101 Assembly parts"; every rehearsal Part Studio and inserted instance
+  deleted. Still changed: "SO101 Assembly parts" shows all its parts (the first session's Show all).
 - **Building onto an existing part** (`agent/drive/onshape_steps.py`, `tool.py`): anchors from STEP
   stems, face-relative profile, a typed-unit dimension-as-you-draw recipe, an explicit Extrude-dialog
   recipe (New, sketch region only), material step, rename last; `Built onto` / `Material` card rows.
@@ -20,12 +25,26 @@ Branch `SOLUSDEV-332-onshape-ui-materials` (from main 53cec702), local commits o
 - **Frequency cap** (`orchestration/gateway.py`): a model round blocked for 5 s or less waits (at most
   twice, each a fresh check) instead of failing.
 
+## Footage
+
+`brand/demo/raw/sol-onshape-wrist-sensor-tab.mp4` (gitignored), 4:25 at 2560×1440, recorded
+2026-12-11 on the assembled arm (SO101 Assembly tab). It shows the prompt, SOL's visible thinking
+(design brief, scan, STEP inspect, dry run), one card (`Built in: A new Part Studio in context`,
+up to 119 actions), then SOL driving Onshape: hide other instances, Part Studio in context, sketch
+on the wrist roll follower's outer face (26×18 mm, two Ø2.6 mm holes 13 mm apart), extrude 3 mm,
+PLA, rename, Insert and go to assembly (in place, Instances 97 → 98), Show all instances. The driving
+stretch (1:03–5:50 of the take) plays at 2× with an on-screen "2× speed" badge (user choice, to
+stay under 5 min); the rest is real speed. Untrimmed 6:49 take: `…-full.mp4`. These replace the
+earlier wrong-tab files of the same names. Zero Onshape API calls (allowance exhausted throughout).
+The Onshape document keeps the result: "Part Studio 2" and its inserted "Wrist Sensor Tab <1>".
+
 ## Governing docs
 
-DECISIONS.md ADR-041 and its 2026-12-06 browser-hosted Onshape amendment (one card, at most 80
-actions / 600 s: unchanged), ADR-016 (modes), CLAUDE.md §7. Tier-1 amendment:
-`docs/architecture/sol-drive.md` (plan budget corrected; new "Building onto an existing part, and
-materials" section). No contract, ADR or CLAUDE.md edits.
+DECISIONS.md ADR-041 and its 2026-12-06 browser-hosted Onshape amendment, ADR-016 (modes), CLAUDE.md
+§7. **Tier-2 edit, approved in-chat 2026-12-11 ("Raise cap everywhere")**: the amendment's plan-step
+cap is now 140 actions / 900 s (was 80 / 600), commit 823ea23e; the input-token cap scales with it
+(1.5M → 2.6M, my call, flagged here). Tier-1: `docs/architecture/sol-drive.md` (plan budget;
+"Building onto an existing part, and materials"; "Building onto a part of an open assembly").
 
 ## Tests
 
@@ -66,4 +85,12 @@ reads are billed at 0.1×; worth a one-line DECISIONS note (tier-2, needs approv
    turns"); only model rounds wait.
 5. The drive hid all other parts while looking for the target, then a reset showed every part (wires
    included); the document's previous visibility set was not restored.
-6. 80 actions is tight for sketch + extrude + material + rename: several takes stopped at the cap.
+6. 80 actions was too few for an in-assembly build (stopped mid-sketch); cap raised to 140 (above).
+7. SOL gives up on the browser route about half the time when the API allowance is used up, despite
+   the site note; the allowance error now names the browser route and the STEP measuring tools, which
+   helped but is not a guarantee.
+8. The drive progress strip says "DRIVING KICAD" during an Onshape drive (label bug).
+9. The SOL pill opens at the pointer and can cover the target window; a covered click ends the drive
+   (`occluded`). The pill should keep clear of the bound window during a drive.
+10. Dev recording: an iPhone Continuity Camera took avfoundation device index 1; record by name
+    ("Capture screen 0").
