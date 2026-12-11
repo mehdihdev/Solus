@@ -259,6 +259,9 @@ def test_solus_stamps_the_existing_parts_a_plan_is_built_onto() -> None:
         "export_as_STL",
         "ShareTheDocumentPublicly",
         "Bracket.ExportAsSTL",
+        "sHaRe_doc",
+        "\uff53\uff48\uff41\uff52\uff45_the_document",
+        "Sha\u00adre_the_document",
     ],
 )
 def test_a_part_name_asking_for_a_refused_site_action_is_refused_before_any_card(

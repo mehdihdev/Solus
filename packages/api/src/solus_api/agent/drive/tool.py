@@ -21,6 +21,7 @@ An unfinished step (the user took over, budget used, a refusal) raises a
 import asyncio
 import logging
 import re
+import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, Final, Literal
@@ -49,6 +50,7 @@ from solus_api.agent.drive.onshape_steps import (
     anchor_names,
     plan_names,
     plan_steps,
+    step_name,
     step_units,
 )
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
@@ -591,9 +593,20 @@ def _onshape_plan(data: dict[str, Any]) -> DesignPlan:
 
 
 def _as_words(name: str) -> str:
-    """`ExportAsSTL`, `share_doc.v2` → separate words, so the refusal's word match sees them."""
-    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", name)
-    return re.sub(r"[^0-9A-Za-z]+", " ", spaced)
+    """`ExportAsSTL`, `share_doc.v2` → separate words, so the refusal's word match sees them.
+    NFKC first (fullwidth → ASCII); the split keeps every letter, any script."""
+    folded = unicodedata.normalize("NFKC", name)
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", folded)
+    return re.sub(r"[\W_]+", " ", spaced)
+
+
+def _refused_name(name: str) -> bool:
+    """Refused if the raw name, its read-out form or its word split asks for a refused action;
+    a name carrying hidden characters (soft hyphens, zero-width) is refused outright."""
+    read_out = step_name(name)
+    if not visible_text(name):
+        return True
+    return any(refused_site_intent(form) for form in (name, read_out, _as_words(read_out)))
 
 
 def _refuse_named_site_actions(data: dict[str, Any]) -> None:
@@ -603,7 +616,7 @@ def _refuse_named_site_actions(data: dict[str, Any]) -> None:
         names = plan_names(parse_plan(data))
     except PlanValidationError:
         return  # _onshape_plan reports the validation error
-    if any(refused_site_intent(_as_words(name)) for name in names):
+    if any(_refused_name(name) for name in names):
         raise ToolException(
             "A part name in the plan asks for something a browser step may not do (share, "
             "delete, export, publish or change permissions); rename the part or its STEP file",

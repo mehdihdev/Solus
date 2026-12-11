@@ -67,6 +67,11 @@ def _name(text: str) -> str:
     return clean_text(text, _NAME_MAX).replace("<", "‹").replace(">", "›")
 
 
+def step_name(text: str) -> str:
+    """A name exactly as a step reads it out (for checks that must see the same string)."""
+    return _name(text)
+
+
 def anchor_names(plan: DesignPlan) -> tuple[str, ...]:
     """The existing parts a plan is built onto: its reference STEP imports, by file stem.
 
