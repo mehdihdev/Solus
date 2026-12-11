@@ -611,3 +611,23 @@ async def test_the_executor_refuses_a_site_step_it_should_never_have_got() -> No
     result = await executor(port, model)[0].run("Share this document", WINDOW)
     assert (result.outcome, result.code) == ("refused", "intent_refused")
     assert port.captures == 0 and model.calls == []
+
+
+def test_a_plan_step_may_run_140_actions_and_15_minutes() -> None:
+    # ADR-041 amendment, raised 2026-12-11: an in-assembly build used up 80 actions mid-sketch.
+    budget = Budget()
+    assert (budget.plan_max_actions, budget.plan_max_seconds) == (140, 900.0)
+    assert budget.for_plan(500).max_actions == 140
+
+
+def test_config_refuses_a_plan_cap_past_the_adr() -> None:
+    from pydantic import ValidationError
+    from solus_api.core.config import Settings
+
+    defaults = Settings.model_fields
+    assert defaults["drive_plan_max_actions"].default == 140
+    assert defaults["drive_plan_max_seconds"].default == 900.0
+    with pytest.raises(ValidationError):
+        Settings(drive_plan_max_actions=141)
+    with pytest.raises(ValidationError):
+        Settings(drive_plan_max_seconds=901.0)

@@ -208,10 +208,11 @@ class Budget:
     #: One helper action (a drag is the longest) — not cut by the step's time:
     #: an action already sent to the OS must report how it ended (§7).
     act_timeout_seconds: float = 15.0
-    #: A plan step (ADR-041 amendment 2026-12-06) grows with the plan up to these caps.
-    plan_max_actions: int = 80
-    plan_max_seconds: float = 600.0
-    plan_max_input_tokens: int = 1_500_000
+    #: A plan step (ADR-041 amendment 2026-12-06, caps raised 2026-12-11) grows with the plan
+    #: up to these caps; the token cap scales with the action cap.
+    plan_max_actions: int = 140
+    plan_max_seconds: float = 900.0
+    plan_max_input_tokens: int = 2_600_000
 
     @property
     def max_rounds(self) -> int:
