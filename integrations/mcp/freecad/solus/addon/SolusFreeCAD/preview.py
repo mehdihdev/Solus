@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import fc, state
+from . import fc, fitting, state
 from ._ops import models, rows
 from .context import BuildContext
 
 #: Result and warning rows share `RESULT_ROW_RESERVE` lines after the plan rows.
-_FIXED_RESULT_ROWS = 3
 
 
 def metrics(ctx: BuildContext) -> dict[str, Any]:
@@ -42,6 +41,7 @@ def metrics(ctx: BuildContext) -> dict[str, Any]:
         "bodies": bodies,
         "sketches": list(ctx.sketches),
         "interference": state.interference(ctx.doc),
+        "fit": fitting.report(ctx),
     }
 
 
@@ -49,6 +49,7 @@ def warnings(result: dict[str, Any], *, overwrites_existing_file: bool) -> list[
     found = [f"sketch_underconstrained:{s['id']}" for s in result["sketches"] if s["dof"] > 0]
     if result["interference"]["count"] > 0:
         found.append("interference_present")
+    found += result["fit"]["warnings"]
     if overwrites_existing_file:
         found.append("overwrites_existing_file")
     return found
@@ -64,6 +65,23 @@ def _interference_text(interference: dict[str, Any]) -> str:
     )
     noun = "pair" if count == 1 else "pairs"
     return f"Interference: {count} {noun} ({listed})"
+
+
+def _fit_text(fit_report: dict[str, Any]) -> str | None:
+    """One line on how the new bodies sit on the existing parts (SOLUSDEV-332)."""
+    lines = []
+    for body in fit_report["bodies"]:
+        for contact in body["contacts"][:2]:
+            ours = [h["status"] for h in contact["holes"]]
+            theirs = [h["status"] for h in contact["part_holes"]]
+            lines.append(
+                f"{body['body']} on {contact['part']}: {ours.count('aligned')} of {len(ours)} "
+                f"holes line up, {ours.count('blocked')} meet solid material, "
+                f"{theirs.count('covered')} of its holes covered"
+            )
+        if not body["contacts"] and body["warnings"]:
+            lines.append(f"{body['body']} touches no existing part")
+    return ("Fit: " + "; ".join(lines[:2])) if lines else None
 
 
 def _sketch_rows(sketches: list[dict[str, Any]], budget: int) -> list[tuple[str, str]]:
@@ -90,10 +108,13 @@ def result_rows(result: dict[str, Any], *, overwrites_existing_file: bool) -> li
         ("result", f"Volume {rows.format_number(result['volume_mm3'])} mm^3"),
         ("result", _interference_text(result["interference"])),
     ]
+    fit_line = _fit_text(result["fit"]) if "fit" in result else None
+    if fit_line is not None:
+        extra.append(("result", fit_line))
     warn = (
         [("warning", "Warning: this save overwrites the document's own file")]
         if overwrites_existing_file
         else []
     )
-    budget = models.RESULT_ROW_RESERVE - _FIXED_RESULT_ROWS - len(warn)
+    budget = models.RESULT_ROW_RESERVE - len(extra) - len(warn)
     return [*extra, *_sketch_rows(result["sketches"], budget), *warn]

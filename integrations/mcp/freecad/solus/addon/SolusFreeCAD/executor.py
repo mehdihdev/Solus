@@ -18,7 +18,20 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import args, documents, fc, features, paths, place, present, preview, protocol, sketch, state
+from . import (
+    args,
+    documents,
+    fc,
+    features,
+    fitting,
+    paths,
+    place,
+    present,
+    preview,
+    protocol,
+    sketch,
+    state,
+)
 from ._ops import capabilities, fingerprint, models, rows, validate
 from .context import BuildContext
 from .selectors import SelectorError
@@ -225,6 +238,8 @@ def _build_in_transaction(
     doc.openTransaction(_title(plan))
     try:
         built = run_ops(ctx)
+        # SOLUSDEV-332: a part that cannot be screwed on as designed is never committed.
+        fitting.refuse_misfit(ctx)
         _hide_consumed_sketches(doc)
         ctx.deadline.check(op="commit")  # a late build rolls back instead of committing
         doc.commitTransaction()

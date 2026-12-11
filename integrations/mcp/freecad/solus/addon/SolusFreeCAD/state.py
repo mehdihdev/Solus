@@ -11,6 +11,10 @@ from . import protocol
 from ._ops import fingerprint
 
 INTERFERENCE_MIN_MM3 = 1.0e-6
+#: Live SOLUSDEV-332 finding: an exact boolean of a plate sunk into the SO-101 wrist came back
+#: EMPTY when the plate's holes were coaxial with the wrist's (coincident cylinders), so 317 mm^3
+#: of interference read as none. A fuzzy boolean at this tolerance (mm) gets it right.
+BOOLEAN_FUZZ_MM = 1.0e-3
 MAX_INTERFERENCE_PAIRS_LISTED = 20
 BODY_TYPE = "PartDesign::Body"
 PART_DESIGN_FEATURE = "PartDesign::Feature"
@@ -137,7 +141,7 @@ def common_volume(a: Any, b: Any) -> float:
     if not box_a.intersect(box_b):
         return 0.0
     try:
-        return float(a.common(b).Volume)
+        return float(a.common(b, BOOLEAN_FUZZ_MM).Volume)
     except Exception:  # noqa: BLE001 - OCC raises its own exception types
         raise protocol.op_failed("invalid_shape") from None
 
