@@ -141,21 +141,25 @@ def _exact(plan: DesignPlan, ops: Sequence[Op]) -> str:
 
 def _in_context(anchor: str) -> str:
     """Live 2026-12-11: in an assembly a part sits where the assembly puts it, and only a Part
-    Studio in its context shows it there; the import's own parts studio does not."""
+    Studio in its context shows it there; the import's own parts studio does not. Amid every
+    other transparent instance the part could not be told apart, so the rest are hidden first."""
     return (
         "The open tab is the assembly; build in a new Part Studio in its context, never in "
-        "another existing tab. First, in the Instances list's filter box, type "
-        f'"{anchor}" and click the matching instance to see where it sits on the model, then '
-        "clear the filter. Click Search tools at the top right, type context, pick Create Part "
-        "Studio in context, click Origin at the top of the Instances list, then click the green "
-        "check. A new Part Studio tab opens with the assembly shown as transparent context"
+        "another existing tab. In the Instances list's filter box type "
+        f'"{anchor}", right-click the matching instance and pick Hide other instances, so only '
+        "it shows, then clear the filter. Click Search tools at the top right, type context, "
+        "pick Create Part Studio in context, click Origin at the top of the Instances list, then "
+        "click the green check. A new Part Studio tab opens with only that part shown as "
+        "transparent context"
     )
 
 
 _INSERT: Final = (
     "Put the new part into the assembly: click Insert and go to assembly in the bar above the "
     "model, check that the new part is the one selected in the dialog, then click the green "
-    "check. The assembly opens with the new part in place; do not move it"
+    "check. The assembly opens with the new part in place; do not move it. Last, right-click "
+    "any instance in the Instances list and pick Show all instances, so the whole model shows "
+    "again"
 )
 
 
@@ -164,8 +168,8 @@ def _onto_part(sketch: Sketch, pad: Pad, anchor: str, *, in_assembly: bool) -> s
     if profile is None:
         return None
     find = (
-        f'In this Part Studio in context, "{anchor}" is part of the transparent assembly, where '
-        "you saw it. Click its flat face that the "
+        f'In this Part Studio in context, "{anchor}" is the only part shown, transparent. '
+        "Click its flat face that the "
         if in_assembly
         else "Find the existing part the goal names: in the Parts list its name starts with "
         f'"{anchor}" (selecting it there highlights it on the model). Click its flat face that the '

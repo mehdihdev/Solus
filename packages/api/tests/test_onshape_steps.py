@@ -248,6 +248,11 @@ def test_in_an_assembly_the_plan_builds_in_a_part_studio_in_context_and_inserts_
     assert "context" in feature and "Parts list" not in feature.split("Draw")[0]
     assert "Insert and go to assembly" in rest[-1]
     assert rest[-2].startswith("Rename")
+    # Live 2026-12-11: amid 97 transparent instances SOL could not tell the wrist from the rest;
+    # with the others hidden first, the context shows that one part, and all come back at the end.
+    assert "Hide other instances" in setup
+    assert setup.index("Hide other instances") < setup.index("Create Part Studio in context")
+    assert "Show all instances" in rest[-1]
 
 
 def test_an_assembly_build_costs_more_than_a_part_studio_build() -> None:
