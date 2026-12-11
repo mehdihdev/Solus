@@ -1210,6 +1210,8 @@ def test_a_used_up_allowance_points_sol_at_the_browser_route(code: str) -> None:
 
     error = _tool_error(ConnectorError(code, "Onshape API allowance is used up."))
     assert "drive.step" in str(error) and "design.dry_run" in str(error)
+    # It also says where the measurements come from, so SOL does not stop at "can't measure".
+    assert "local.scan_folder" in str(error) and "freecad.inspect_step" in str(error)
 
 
 def test_other_errors_keep_their_own_message() -> None:

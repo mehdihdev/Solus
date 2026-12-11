@@ -121,8 +121,10 @@ async def _connected_source(
 #: Live 2026-12-11: told only "allowance used up", SOL asked the person to wait, though the
 #: browser route (ADR-041 amendment 2026-12-06) needs no allowance. Solus-written text.
 _BROWSER_ROUTE: Final = (
-    " If Onshape is open in front of you in Firefox, do not wait for the allowance: check the "
-    "plan with design.dry_run (cad freecad) and build it with drive.step (app onshape)."
+    " If Onshape is open in front of you in Firefox, do not wait for the allowance: measure "
+    "the part from the project's own STEP file (find it with local.scan_folder, read it with "
+    "freecad.inspect_step), check the plan with design.dry_run (cad freecad) and build it with "
+    "drive.step (app onshape)."
 )
 
 
