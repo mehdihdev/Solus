@@ -596,8 +596,14 @@ def _as_words(name: str) -> str:
     """`ExportAsSTL`, `share_doc.v2` → separate words, so the refusal's word match sees them.
     NFKC first (fullwidth → ASCII); the split keeps every letter, any script."""
     folded = unicodedata.normalize("NFKC", name)
-    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", folded)
+    spaced = re.sub(r"(?<=[^\W\d_])(?=[A-Z])|(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", folded)
     return re.sub(r"[\W_]+", " ", spaced)
+
+
+def _ascii_words(name: str) -> str:
+    """Every character outside ASCII letters and digits → a space, so a refused word glued
+    to a letter of another script (`éShare`) still stands alone."""
+    return re.sub(r"[^0-9A-Za-z]+", " ", _as_words(name))
 
 
 def _refused_name(name: str) -> bool:
@@ -606,7 +612,8 @@ def _refused_name(name: str) -> bool:
     read_out = step_name(name)
     if not visible_text(name):
         return True
-    return any(refused_site_intent(form) for form in (name, read_out, _as_words(read_out)))
+    forms = (name, read_out, _as_words(read_out), _ascii_words(read_out))
+    return any(refused_site_intent(form) for form in forms)
 
 
 def _refuse_named_site_actions(data: dict[str, Any]) -> None:
