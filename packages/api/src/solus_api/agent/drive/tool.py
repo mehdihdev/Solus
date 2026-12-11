@@ -103,6 +103,9 @@ class DriveStepArgs(BaseModel):
     plan: dict[str, Any] | None = None
     #: SOLUSDEV-332: an Onshape Material Library material for the plan's new parts.
     material: str | None = None
+    #: Live 2026-12-11: the open Onshape tab is an assembly, so the plan is built in a new Part
+    #: Studio in its context and inserted back in place.
+    in_assembly: bool = False
 
     @model_validator(mode="after")
     def _plan_for_onshape(self) -> "DriveStepArgs":
@@ -110,6 +113,8 @@ class DriveStepArgs(BaseModel):
             raise ValueError("a plan belongs to an onshape step only")
         if self.material is not None and (self.plan is None or self.material not in MATERIALS):
             raise ValueError("a material is one of MATERIALS, with a plan only")
+        if self.in_assembly and self.plan is None:
+            raise ValueError("in_assembly comes with a plan only")
         return self
 
 
@@ -153,6 +158,14 @@ def _params(apps: list[str]) -> dict[str, Any]:
             "description": (
                 "onshape plan only: an Onshape Material Library material to assign to the "
                 "plan's new parts, as the last step of the same approved run."
+            ),
+        }
+        params["properties"]["in_assembly"] = {
+            "type": "boolean",
+            "description": (
+                "onshape plan only: true when the open Onshape tab is an Assembly (its list says "
+                "Instances), so the plan is built in a new Part Studio in that assembly's "
+                "context, onto exactly one existing part, and inserted back in place."
             ),
         }
     return params
@@ -314,7 +327,10 @@ class DriveStepTool:
         — for `front` — the turn's window, copied by Solus code. A model-supplied
         `window` is invalid_args (the model schema has no such field)."""
         parsed = self._check(DriveStepArgs, args)
-        stored = parsed.model_dump(exclude_none=True)
+        # `in_assembly` only when set: every other step's stored shape is unchanged.
+        stored = parsed.model_dump(exclude_none=True, exclude={"in_assembly"})
+        if parsed.in_assembly:
+            stored["in_assembly"] = True
         if parsed.app not in _WINDOWED:
             return stored
         window = self._window
@@ -334,6 +350,12 @@ class DriveStepTool:
             anchors = _anchors(parsed.plan)
             if anchors:
                 stored["anchors"] = list(anchors)
+            if parsed.in_assembly and len(anchors) != 1:
+                raise ToolException(
+                    "An assembly build is onto exactly one existing part: put that part's local "
+                    "STEP in the plan as its only import_step",
+                    code=ToolErrorCode.INVALID_ARGS,
+                )
         return stored
 
     def _checked_plan(self, plan: DesignPlan) -> CheckedPlan:
@@ -407,10 +429,16 @@ class DriveStepTool:
             return self._budget
         plan = _onshape_plan(parsed.plan)
         try:  # the card refuses a plan the loop could not be given whole
-            plan_steps(plan, anchors=parsed.anchors or (), material=parsed.material)
+            plan_steps(
+                plan,
+                anchors=parsed.anchors or (),
+                material=parsed.material,
+                in_assembly=parsed.in_assembly,
+            )
         except ValueError as error:
             raise ToolException(str(error), code=ToolErrorCode.INVALID_ARGS) from error
-        return self._budget.for_plan(step_units(plan, material=parsed.material))
+        units = step_units(plan, material=parsed.material, in_assembly=parsed.in_assembly)
+        return self._budget.for_plan(units)
 
     def _onshape_rows(
         self, parsed: DriveStepStoredArgs, budget: dict[str, Any], heads_up: dict[str, Any]
@@ -430,6 +458,8 @@ class DriveStepTool:
             ]
             if parsed.anchors:
                 rows.append(_row("Built onto", ", ".join(parsed.anchors)))
+            if parsed.in_assembly:
+                rows.append(_row("Built in", "A new Part Studio in context of the open assembly"))
             if parsed.material is not None:
                 rows.append(_row("Material", parsed.material))
             warnings = ", ".join(parsed.checks or [])
@@ -454,6 +484,7 @@ class DriveStepTool:
                 _onshape_plan(parsed.plan),
                 anchors=parsed.anchors or (),
                 material=parsed.material,
+                in_assembly=parsed.in_assembly,
             )
             extra = {"steps": steps, "budget": budget}
         trail: list[Progress] = []

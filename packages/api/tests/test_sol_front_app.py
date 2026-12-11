@@ -422,3 +422,10 @@ def test_onshape_note_says_a_stopped_drive_is_retried_not_blamed_on_the_api() ->
     # allowance to reset, though the browser route needs none.
     note = route_note(FrontAppBinding.model_validate(ONSHAPE_FRONT))
     assert "stops" in note and "propose it again" in note
+
+
+def test_onshape_note_keeps_the_open_assembly_and_sets_in_assembly() -> None:
+    # Live 2026-12-11: the person had the assembled arm open; the build went to another tab.
+    note = route_note(FrontAppBinding.model_validate(ONSHAPE_FRONT))
+    assert "in_assembly" in note and "Instances" in note
+    assert "never switch to another tab" in note

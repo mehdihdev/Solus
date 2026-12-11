@@ -319,6 +319,23 @@ def test_a_material_outside_the_library_list_is_refused(material: str) -> None:
         t.stored_args({**args, "material": material})
 
 
+async def test_an_assembly_build_says_so_on_the_card_and_in_its_steps() -> None:
+    t, runner, args = _onto_wrist("PLA")
+    stored = t.stored_args({**args, "in_assembly": True})
+    rows = {r["label"]: r["after"] for r in await t.preview(stored)}
+    assert "in context" in rows["Built in"]
+    await t.invoke(stored)
+    steps = runner.steps[0]
+    assert "Create Part Studio in context" in steps[0]
+    assert "Insert and go to assembly" in steps[-1]
+
+
+def test_in_assembly_needs_a_plan_built_onto_a_part() -> None:
+    plans, plan = _checked()
+    with pytest.raises(ToolException):
+        _tool(Runner(outcome()), plans).stored_args({**ARGS, "plan": plan, "in_assembly": True})
+
+
 def test_a_material_needs_a_plan() -> None:
     with pytest.raises(ToolException):
         _tool(Runner(outcome())).stored_args({**ARGS, "material": "PLA"})

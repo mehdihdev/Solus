@@ -61,6 +61,9 @@ _SKETCH_UNITS: Final = 2
 #: Live 2026-12-10: drawing and dimensioning one shape took about two units of actions.
 _SHAPE_UNITS: Final = 2
 _MATERIAL_UNITS: Final = 2
+#: Live 2026-12-11: opening a Part Studio in context is a search, a pick, the origin and the
+#: check; inserting the part back is a click and the check.
+_CONTEXT_UNITS: Final = 3
 
 
 def _name(text: str) -> str:
@@ -136,14 +139,40 @@ def _exact(plan: DesignPlan, ops: Sequence[Op]) -> str:
     return f"{text}. Exact values: {values}"
 
 
-def _onto_part(sketch: Sketch, pad: Pad, anchor: str) -> str | None:
+def _in_context(anchor: str) -> str:
+    """Live 2026-12-11: in an assembly a part sits where the assembly puts it, and only a Part
+    Studio in its context shows it there; the import's own parts studio does not."""
+    return (
+        "The open tab is the assembly; build in a new Part Studio in its context, never in "
+        "another existing tab. First, in the Instances list's filter box, type "
+        f'"{anchor}" and click the matching instance to see where it sits on the model, then '
+        "clear the filter. Click Search tools at the top right, type context, pick Create Part "
+        "Studio in context, click Origin at the top of the Instances list, then click the green "
+        "check. A new Part Studio tab opens with the assembly shown as transparent context"
+    )
+
+
+_INSERT: Final = (
+    "Put the new part into the assembly: click Insert and go to assembly in the bar above the "
+    "model, check that the new part is the one selected in the dialog, then click the green "
+    "check. The assembly opens with the new part in place; do not move it"
+)
+
+
+def _onto_part(sketch: Sketch, pad: Pad, anchor: str, *, in_assembly: bool) -> str | None:
     profile = _relative_profile(sketch)
     if profile is None:
         return None
-    return (
-        "Find the existing part the goal names: in the Parts list its name starts with "
+    find = (
+        f'In this Part Studio in context, "{anchor}" is part of the transparent assembly, where '
+        "you saw it. Click its flat face that the "
+        if in_assembly
+        else "Find the existing part the goal names: in the Parts list its name starts with "
         f'"{anchor}" (selecting it there highlights it on the model). Click its flat face that the '
-        "goal names, on the model (not the Top, Front or Right plane), and start a sketch on it; "
+    )
+    return (
+        find
+        + "goal names, on the model (not the Top, Front or Right plane), and start a sketch on it; "
         "if no face matches exactly, use the largest flat face on that side (the new part may "
         "overhang it, so do not stop because it is smaller). "
         "Draw, centred on that "
@@ -162,12 +191,14 @@ def _feature(
     consumer: Pad | Pocket,
     anchors: Sequence[str],
     names: dict[str, str],
+    *,
+    in_assembly: bool,
 ) -> tuple[str, str | None]:
     """The step, and the new part's name when the rename is left for the end. Only a plan
     with exactly one reference part says which part to build on; with more, the sketch's
     part is not known here, so the step gives exact values instead."""
     if len(anchors) == 1 and isinstance(sketch.support, PlaneRef) and isinstance(consumer, Pad):
-        told = _onto_part(sketch, consumer, anchors[0])
+        told = _onto_part(sketch, consumer, anchors[0], in_assembly=in_assembly)
         if told is not None:
             # Live 2026-12-10: the budget ran out after the sketch; the name is the step to lose.
             return told, names.get(sketch.body)
@@ -197,11 +228,18 @@ def _new_parts(plan: DesignPlan) -> dict[str, str]:
 
 
 def plan_steps(
-    plan: DesignPlan, *, anchors: Sequence[str] = (), material: str | None = None
+    plan: DesignPlan,
+    *,
+    anchors: Sequence[str] = (),
+    material: str | None = None,
+    in_assembly: bool = False,
 ) -> list[str]:
-    """The loop's steps for a plan of build ops (`build_ops`), built onto `anchors`."""
+    """The loop's steps for a plan of build ops (`build_ops`), built onto `anchors`; with
+    `in_assembly`, in a new Part Studio in the open assembly's context, inserted back last."""
+    if in_assembly and len(anchors) != 1:
+        raise ValueError("an assembly build is onto one existing part; name exactly one")
     names = _new_parts(plan)
-    steps: list[str] = []
+    steps: list[str] = [_in_context(anchors[0])] if in_assembly else []
     renames: list[str] = []
     ops = list(plan.ops)
     index = 0
@@ -216,7 +254,7 @@ def plan_steps(
             and isinstance(following, (Pad, Pocket))
             and (following.sketch == op.id)
         ):
-            text, later = _feature(plan, op, following, anchors, names)
+            text, later = _feature(plan, op, following, anchors, names, in_assembly=in_assembly)
             steps.append(text)
             renames += [later] if later else []
             index += 2
@@ -240,13 +278,14 @@ def plan_steps(
         "built, choose Rename, type the name and press Enter"
         for name in renames
     ]
+    steps += [_INSERT] if in_assembly else []
     if any(len(step) > STEP_MAX for step in steps):
         # A cut step would drop its exact values or its last instruction: refuse instead.
         raise ValueError("a step of this plan is too long for one browser step; split the plan")
     return steps
 
 
-def step_units(plan: DesignPlan, *, material: str | None = None) -> int:
+def step_units(plan: DesignPlan, *, material: str | None = None, in_assembly: bool = False) -> int:
     """How much work a plan is, for its drive budget (executor `Budget.for_plan`)."""
     units = 0
     for op in plan.ops:
@@ -257,4 +296,8 @@ def step_units(plan: DesignPlan, *, material: str | None = None) -> int:
             if isinstance(op, Sketch)
             else (0 if isinstance(op, (Pad, Pocket)) else 1)
         )
-    return units + (_MATERIAL_UNITS if material is not None else 0)
+    return (
+        units
+        + (_MATERIAL_UNITS if material is not None else 0)
+        + (_CONTEXT_UNITS if in_assembly else 0)
+    )

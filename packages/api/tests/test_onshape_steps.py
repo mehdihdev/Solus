@@ -234,3 +234,27 @@ def test_an_instruction_in_a_step_file_name_stays_a_quoted_name() -> None:
     (anchor,) = anchor_names(plan)
     assert len(anchor) <= 64
     assert f'starts with "{anchor}"' in step and f'away from "{anchor}"' in step
+
+
+def test_in_an_assembly_the_plan_builds_in_a_part_studio_in_context_and_inserts_in_place() -> None:
+    # Live 2026-12-11: the person had the assembled arm open; the build went to the import's
+    # parts studio, where parts sit at their file positions, not the assembly's.
+    plan = _build(_plate())
+    steps = plan_steps(plan, anchors=anchor_names(_plate()), material="PLA", in_assembly=True)
+    setup, feature, *rest = steps
+    assert "Create Part Studio in context" in setup and "Origin" in setup
+    assert "green check" in setup
+    assert '"Wrist_Roll_Follower_SO101"' in setup  # found in the Instances list first
+    assert "context" in feature and "Parts list" not in feature.split("Draw")[0]
+    assert "Insert and go to assembly" in rest[-1]
+    assert rest[-2].startswith("Rename")
+
+
+def test_an_assembly_build_costs_more_than_a_part_studio_build() -> None:
+    plan = _build(_plate())
+    assert step_units(plan, in_assembly=True) > step_units(plan)
+
+
+def test_a_part_studio_build_has_no_context_steps() -> None:
+    steps = plan_steps(_build(_plate()), anchors=anchor_names(_plate()))
+    assert not any("context" in s.lower() for s in steps)
