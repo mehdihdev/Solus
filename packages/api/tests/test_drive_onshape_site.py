@@ -710,3 +710,18 @@ def test_a_plan_whose_dry_run_says_it_does_not_fit_is_never_driven(warning: str)
         _tool(Runner(outcome()), plans).stored_args({**ARGS, "plan": plan})
     assert caught.value.code == ToolErrorCode.INVALID_ARGS
     assert warning in str(caught.value) and "metrics.fit" in str(caught.value)
+
+
+def test_a_misfit_is_not_cleared_by_a_dry_run_without_the_part_it_mounts_onto() -> None:
+    # SOLUSDEV-332 Phase 4 H1: re-checking the same build ops with the wrist import removed
+    # judged the plate against nothing; that clean check must not satisfy the drive.
+    plan, _ = mount_plan()
+    wrist = ImportStep(id="wrist", path="cad/so101.step", name="Wrist")
+    staged = replace(plan, ops=(wrist, *plan.ops))
+    plans = CheckedPlans()
+    plans.record(USER, staged, ["hole_blocked:mount"])
+    plans.record(USER, plan, [])
+
+    with pytest.raises(ToolException) as caught:
+        _tool(Runner(outcome()), plans).stored_args({**ARGS, "plan": staged.to_dict()})
+    assert "hole_blocked:mount" in str(caught.value)

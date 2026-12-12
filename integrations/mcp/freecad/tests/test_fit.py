@@ -54,16 +54,23 @@ def _assess(
     plate_spots: Spots,
     block_spots: Spots = BLOCK_HOLES,
     contacts: Sequence[fit.Contact] = (CONTACT,),
+    *,
+    plate_d: float = 3.2,
+    block_d: float = 3.2,
+    complete: bool = True,
+    all_holes: bool = True,
 ) -> dict[str, Any]:
     inside_part, inside_body = _scene(plate_spots, block_spots)
     return fit.assess(
         "plate",
         contacts,
-        [_hole(x, y, 0.0, 3.0) for x, y in plate_spots],
-        {"Wrist": _block_holes(block_spots)},
+        [_hole(x, y, 0.0, 3.0, plate_d) for x, y in plate_spots],
+        {"Wrist": [_hole(x, y, -6.0, 0.0, block_d) for x, y in block_spots]},
         inside_part,
         inside_body,
         has_parts=True,
+        complete=complete,
+        all_holes=all_holes,
     )
 
 
@@ -161,3 +168,29 @@ def test_the_report_is_bounded() -> None:
     many = [(-9.0 + 0.5 * i, 9.0) for i in range(40)]
     found = _assess((), block_spots=many)
     assert len(found["contacts"][0]["part_holes"]) <= fit.MAX_HOLES_LISTED
+
+
+def test_a_hole_that_is_not_screw_sized_may_sit_over_solid_material() -> None:
+    # Phase 4 HIGH: a 5.5 mm cable pass-through or a 1.5 mm pin hole is not a screw hole.
+    for d in (1.5, 5.5):
+        found = _assess(((0.0, 6.0),), (), plate_d=d)
+        (hole,) = found["contacts"][0]["holes"]
+        assert hole["status"] == "over_solid" and hole["screw"] is False
+        assert fit.blocking(found["warnings"]) == []
+
+
+def test_covering_holes_that_are_not_screw_sized_is_not_a_misfit() -> None:
+    found = _assess((), block_d=5.5)  # vents or cable holes of the part, covered
+    assert fit.blocking(found["warnings"]) == []
+    assert {h["status"] for h in found["contacts"][0]["part_holes"]} == {"covered"}
+
+
+def test_a_check_the_kernel_could_not_finish_stops_the_build() -> None:
+    found = _assess(BLOCK_HOLES, complete=False)
+    assert fit.blocking(found["warnings"]) == ["fit_unchecked:plate"]
+
+
+def test_holes_the_kernel_could_not_all_read_are_said_but_do_not_stop_it() -> None:
+    found = _assess(BLOCK_HOLES, all_holes=False)
+    assert found["warnings"] == ["fit_partial:plate"]
+    assert fit.blocking(found["warnings"]) == []

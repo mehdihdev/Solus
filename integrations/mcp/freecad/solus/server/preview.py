@@ -29,6 +29,8 @@ _FIXED_WARNINGS: Final = {
 #: SOLUSDEV-332: how a new body sits on the existing part (the add-on's `fit` vocabulary).
 _FIT_WARNINGS: Final = {
     "enters_part": "Warning: {} is partly inside an existing part",
+    "fit_unchecked": "Warning: how {} fits the parts it sits on could not be checked",
+    "fit_partial": "Note: {} sits on a part with more holes than were read",
     "hole_blocked": "Warning: a screw hole of {} meets solid material on the part it sits on",
     "not_fastened": (
         "Warning: {} covers the mounting holes of the part it sits on, with no hole lined up on one"
@@ -37,6 +39,7 @@ _FIT_WARNINGS: Final = {
     "not_touching": "Warning: {} does not sit on any existing part",
 }
 MAX_FIT_ROWS: Final = 2
+MAX_FIT_WARNING_ROWS: Final = 4
 
 
 def _statuses(holes: Any) -> list[Any]:
@@ -126,6 +129,7 @@ def _sketch_rows(sketches: Any) -> list[tuple[str, str]]:
 
 def _warning_rows(warnings: Any) -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = []
+    fit_rows: list[tuple[str, str]] = []
     for item in warnings if isinstance(warnings, list) else []:
         match = _WARNING.match(item) if isinstance(item, str) else None
         if match is None:
@@ -136,8 +140,12 @@ def _warning_rows(warnings: Any) -> list[tuple[str, str]]:
         elif code == "sketch_underconstrained" and subject:
             rows.append(("warning", f"Warning: sketch {subject} is not fully constrained"))
         elif code in _FIT_WARNINGS and subject:
-            rows.append(("warning", _FIT_WARNINGS[code].format(subject)))
-    return rows
+            fit_rows.append(("warning", _FIT_WARNINGS[code].format(subject)))
+    # SOLUSDEV-332 Phase 4 L6: many bodies never push the card past its row cap.
+    extra = len(fit_rows) - MAX_FIT_WARNING_ROWS
+    if extra > 0:
+        fit_rows = [*fit_rows[:MAX_FIT_WARNING_ROWS], ("warning", f"and {extra} more fit warnings")]
+    return rows + fit_rows
 
 
 def result_rows(metrics: Any, warnings: Any) -> list[tuple[str, str]]:

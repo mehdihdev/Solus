@@ -1,7 +1,8 @@
 """ADR-041 amendment (2026-12-06): SOL drives Onshape's UI only for a plan it has dry-run.
 
-`design.dry_run` records each plan it checked, per user, keyed on the plan's build ops (the ops
-Onshape builds: never `import_step`, `place` or `save`, which only stage the local preview). A
+`design.dry_run` records each plan it checked, per user, keyed on the plan as checked: its ops
+with the local staging (`import_step`, `place`) included, since they set the scene the fit is
+judged against (SOLUSDEV-332 Phase 4 H1); only `save`, the title and the document are ignored. A
 drive card for an unchecked plan is refused. The record is process-local and expires.
 """
 
@@ -9,7 +10,7 @@ import uuid
 from dataclasses import replace
 
 from onshape_design_twin import mount_plan
-from solus_api.design.checked_plans import CheckedPlans, build_ops_key
+from solus_api.design.checked_plans import CheckedPlans, checked_key
 from solus_contracts.design.models import ImportStep, Save
 
 USER = uuid.UUID(int=1)
@@ -24,17 +25,18 @@ class Clock:
         return self.now
 
 
-def test_the_key_ignores_staging_ops_title_and_document() -> None:
+def test_the_key_ignores_save_title_and_document_but_not_the_staged_scene() -> None:
     plan, _ = mount_plan()
-    staged = replace(
-        plan,
-        title="other",
-        document="Local preview",
-        ops=(ImportStep(id="i1", path="/tmp/so101.step", name="SO101"), *plan.ops, Save(id="sv")),
+    wrist = ImportStep(id="i1", path="/tmp/so101.step", name="SO101")
+    staged = replace(plan, ops=(wrist, *plan.ops))
+    saved = replace(
+        staged, title="other", document="Local preview", ops=(*staged.ops, Save(id="sv"))
     )
 
-    assert build_ops_key(staged) == build_ops_key(plan)
-    assert build_ops_key(replace(plan, ops=plan.ops[:-1])) != build_ops_key(plan)
+    assert checked_key(saved) == checked_key(staged)
+    # a dry run without the part it mounts onto is not a check of the plan with it
+    assert checked_key(staged) != checked_key(plan)
+    assert checked_key(replace(plan, ops=plan.ops[:-1])) != checked_key(plan)
 
 
 def test_a_checked_plan_is_found_for_its_user_only_with_its_warnings() -> None:

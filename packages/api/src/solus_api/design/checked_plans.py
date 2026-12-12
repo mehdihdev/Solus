@@ -1,9 +1,11 @@
 """Plans SOL has dry-run, per user (ADR-041 amendment 2026-12-06).
 
 SOL may drive Onshape's UI only for a plan `design.dry_run` checked against the local STEP files.
-The key is the plan's build ops alone: `import_step`, `place` and `save` stage the local preview
-and never reach Onshape, and the title and document name differ between the two. A record expires
-after `ttl_seconds`, and the oldest is dropped past `max_entries`.
+The key is the plan as it was checked, its local staging included: `import_step` and `place` set
+the scene the fit is judged against, so a re-check without the part a plate mounts onto is not a
+check of the plan with it (SOLUSDEV-332 Phase 4 H1). Only `save`, the title and the document
+name are ignored. A record expires after `ttl_seconds`, and the oldest is dropped past
+`max_entries`.
 """
 
 from __future__ import annotations
@@ -28,9 +30,10 @@ def build_ops(plan: DesignPlan) -> DesignPlan:
     return replace(plan, ops=tuple(op for op in plan.ops if op.OP not in _STAGING_OPS))
 
 
-def build_ops_key(plan: DesignPlan) -> str:
-    """The fingerprint of the ops Onshape builds, with no title or document."""
-    return plan_fingerprint(replace(build_ops(plan), title="", document=""))
+def checked_key(plan: DesignPlan) -> str:
+    """The fingerprint of the plan as checked: every op but `save`, with no title or document."""
+    ops = tuple(op for op in plan.ops if op.OP != "save")
+    return plan_fingerprint(replace(plan, ops=ops, title="", document=""))
 
 
 @dataclass(frozen=True)
@@ -55,14 +58,14 @@ class CheckedPlans:
         self._entries: OrderedDict[tuple[uuid.UUID, str], CheckedPlan] = OrderedDict()
 
     def record(self, user_id: uuid.UUID, plan: DesignPlan, warnings: Iterable[str]) -> None:
-        key = (user_id, build_ops_key(plan))
+        key = (user_id, checked_key(plan))
         self._entries.pop(key, None)
         self._entries[key] = CheckedPlan(self._clock(), tuple(warnings))
         while len(self._entries) > self._max:
             self._entries.popitem(last=False)
 
     def lookup(self, user_id: uuid.UUID, plan: DesignPlan) -> CheckedPlan | None:
-        key = (user_id, build_ops_key(plan))
+        key = (user_id, checked_key(plan))
         found = self._entries.get(key)
         if found is None or self._clock() - found.checked_at > self._ttl:
             return None
@@ -71,4 +74,4 @@ class CheckedPlans:
 
 CHECKED: Final = CheckedPlans()
 
-__all__ = ["CHECKED", "CheckedPlan", "CheckedPlans", "build_ops_key"]
+__all__ = ["CHECKED", "CheckedPlan", "CheckedPlans", "build_ops", "checked_key"]

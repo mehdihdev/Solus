@@ -357,7 +357,7 @@ class DriveStepTool:
             _refuse_named_site_actions(parsed.plan)
             plan = _onshape_plan(parsed.plan)
             stored["plan"] = plan.to_dict()
-            stored["checks"] = list(self._checked_plan(plan).warnings)
+            stored["checks"] = list(self._checked_plan(parse_plan(parsed.plan)).warnings)
             anchors = _anchors(parsed.plan)
             if anchors:
                 stored["anchors"] = list(anchors)

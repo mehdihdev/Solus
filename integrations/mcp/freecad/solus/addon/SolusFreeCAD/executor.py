@@ -231,7 +231,7 @@ def _title(plan: models.DesignPlan) -> str:
 
 def _build_in_transaction(
     ctx: BuildContext, plan: models.DesignPlan, *, created: bool
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     doc = ctx.doc
     if getattr(doc, "UndoMode", 1) == 0:
         doc.UndoMode = 1
@@ -239,7 +239,7 @@ def _build_in_transaction(
     try:
         built = run_ops(ctx)
         # SOLUSDEV-332: a part that cannot be screwed on as designed is never committed.
-        fitting.refuse_misfit(ctx)
+        fit = fitting.refuse_misfit(ctx)
         _hide_consumed_sketches(doc)
         ctx.deadline.check(op="commit")  # a late build rolls back instead of committing
         doc.commitTransaction()
@@ -248,7 +248,7 @@ def _build_in_transaction(
         if created:
             fc.App.closeDocument(doc.Name)
         raise
-    return built
+    return built, fit
 
 
 def _hide_consumed_sketches(doc: Any) -> None:
@@ -281,7 +281,7 @@ def _real_run(
     created = doc is None
     target = fc.App.newDocument(plan.document) if doc is None else doc
     ctx = BuildContext(doc=target, workspace=workspace, plan=plan, deadline=deadline)
-    built = _build_in_transaction(ctx, plan, created=created)
+    built, fit = _build_in_transaction(ctx, plan, created=created)
     present.show_result(fc.gui(), target.Name, created=created)
     save_op = _save_op(plan)
     saved = _perform_save(ctx, save_op) if save_op is not None else None
@@ -294,7 +294,7 @@ def _real_run(
             "fingerprint_after": state.document_fingerprint(target),
         },
         "built_ops": built,
-        "metrics": preview.metrics(ctx),
+        "metrics": preview.metrics(ctx, fit=fit),
         "saved": saved,
     }
 

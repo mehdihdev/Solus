@@ -142,16 +142,18 @@ def build_design_dry_run_tool(*live: BuildTool, on_checked: OnChecked | None = N
         found = [w for w in warnings if isinstance(w, str)] if isinstance(warnings, list) else []
         misfit = misfit_message(found)
         return {
-            # SOLUSDEV-332: the fit first (results are read through a size cap).
+            # SOLUSDEV-332: warnings, what to do next, then the fit, before the rest (results
+            # are read through a size cap; Phase 4 M3: `next` is never cut off by a long fit).
             "warnings": warnings,
-            "fit": fit,
             "next": (
                 f"{misfit} Do not call {build.descriptor.name} until a dry run passes."
                 if misfit
                 else f"If the checks pass, call {build.descriptor.name} once with the same "
                 "arguments (without `cad`) to show the person the card."
             ),
-            **{key: reply.get(key) for key in _KEPT if key != "warnings"},
+            "plan_fingerprint": reply.get("plan_fingerprint"),
+            "fit": fit,
+            **{key: reply.get(key) for key in _KEPT if key not in ("warnings", "plan_fingerprint")},
             "metrics": metrics,
         }
 

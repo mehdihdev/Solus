@@ -11,8 +11,9 @@ from .context import BuildContext
 #: Result and warning rows share `RESULT_ROW_RESERVE` lines after the plan rows.
 
 
-def metrics(ctx: BuildContext) -> dict[str, Any]:
-    """bbox, volume, per-body figures, sketch DOF and interference of the document as built."""
+def metrics(ctx: BuildContext, *, fit: dict[str, Any] | None = None) -> dict[str, Any]:
+    """bbox, volume, per-body figures, sketch DOF, interference and fit of the document as built
+    (`fit`: a report already made for this build, reused)."""
     solids = state.solid_objects(ctx.doc)
     zero = [0.0, 0.0, 0.0]
     box = {"min": zero, "max": zero, "size": zero}
@@ -41,7 +42,7 @@ def metrics(ctx: BuildContext) -> dict[str, Any]:
         "bodies": bodies,
         "sketches": list(ctx.sketches),
         "interference": state.interference(ctx.doc),
-        "fit": fitting.report(ctx),
+        "fit": fit if fit is not None else fitting.report(ctx),
     }
 
 

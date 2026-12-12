@@ -334,7 +334,7 @@ async def test_a_design_that_does_not_fit_is_told_to_fix_it_not_to_build() -> No
 
     out = await tool.invoke({"plan": {"ops": []}, "expected_absent": True})
 
-    assert list(out)[:3] == ["warnings", "fit", "next"]
+    assert list(out)[:4] == ["warnings", "next", "plan_fingerprint", "fit"]
     assert out["fit"] == FIT and "fit" not in out["metrics"]
     assert "does not fit" in out["next"] and "Do not call" in out["next"]
 

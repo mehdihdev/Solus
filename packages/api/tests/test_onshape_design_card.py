@@ -121,3 +121,11 @@ def test_the_fit_of_a_new_part_is_on_the_card() -> None:
     (fit_row,) = [t for _k, t in rows if t.startswith("Fit: ")]
     assert "2 of 2 screw holes line up" in fit_row and "\n" not in fit_row
     assert len([t for k, t in rows if k == "warning"]) == 4
+
+
+def test_many_fit_warnings_collapse_into_one_row() -> None:
+    from solus_api.connectors.onshape_design_card import MAX_FIT_WARNING_ROWS, _warning_rows
+
+    rows = _warning_rows([f"not_touching:b{i}" for i in range(20)] + ["fit_unchecked:p"])
+    assert len(rows) == MAX_FIT_WARNING_ROWS + 1
+    assert rows[-1][1] == f"and {21 - MAX_FIT_WARNING_ROWS} more fit warnings"

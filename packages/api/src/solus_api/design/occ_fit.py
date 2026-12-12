@@ -24,10 +24,13 @@ PROBE_MM = 0.3
 #: Two holes line up when their axes are this close (mm): a printed M3 clearance has ~0.2 mm play.
 ALIGNED_MM = 0.3
 _PARALLEL = 0.999
-MAX_CONTACTS_LISTED = 6
-MAX_HOLES_LISTED = 12
-#: A build refuses these: the part cannot be screwed on as designed.
-BLOCKING_PREFIXES = ("enters_part:", "hole_blocked:", "not_fastened:")
+#: Listing caps: the fit is read by SOL through a 12k result cap.
+MAX_CONTACTS_LISTED = 3
+MAX_HOLES_LISTED = 8
+#: Screw-sized holes (mm): ISO 273 fine to coarse clearance, M2 to M4, plus print slack.
+SCREW_MM = (1.9, 4.9)
+#: A build refuses these: the part cannot be screwed on as designed, or was not judged.
+BLOCKING_PREFIXES = ("enters_part:", "hole_blocked:", "not_fastened:", "fit_unchecked:")
 _DECIMALS = 3
 
 
@@ -94,11 +97,16 @@ def _apart(a: Vec, b: Vec, normal: Vec) -> float:
     return math.sqrt(_dot(across, across))
 
 
+def _screw(hole: Mapping[str, Any]) -> bool:
+    return SCREW_MM[0] <= float(hole["diameter_mm"]) < SCREW_MM[1]
+
+
 def _entry(hole: Mapping[str, Any], at: Vec, status: str) -> dict[str, Any]:
     return {
         "center_mm": _mm(at),
         "diameter_mm": hole["diameter_mm"],
         "fits": hole.get("fits"),
+        "screw": _screw(hole),
         "status": status,
     }
 
@@ -116,8 +124,9 @@ def _judge_contact(
     holes = []
     for hole, at in ours:
         matched = any(_apart(at, other, normal) <= ALIGNED_MM for _h, other in theirs)
-        blocked = not matched and inside_part(contact.part, _add(at, _scale(normal, PROBE_MM)))
-        holes.append(_entry(hole, at, "aligned" if matched else "blocked" if blocked else "open"))
+        solid = not matched and inside_part(contact.part, _add(at, _scale(normal, PROBE_MM)))
+        over = "blocked" if _screw(hole) else "over_solid"
+        holes.append(_entry(hole, at, "aligned" if matched else over if solid else "open"))
     part_entries = []
     for hole, at in theirs:
         if any(_apart(at, other, normal) <= ALIGNED_MM for _h, other in ours):
@@ -134,7 +143,10 @@ def _judge_contact(
         "area_mm2": round(float(contact.area_mm2), _DECIMALS),
         "holes": holes[:MAX_HOLES_LISTED],
         "part_holes": part_entries[:MAX_HOLES_LISTED],
-        "_statuses": ({h["status"] for h in holes}, {h["status"] for h in part_entries}),
+        "_statuses": (
+            {h["status"] for h in holes},
+            {h["status"] for h in part_entries if h["screw"] or h["status"] != "covered"},
+        ),
     }
 
 
@@ -145,6 +157,7 @@ def _warnings(
         return [f"enters_part:{body}"]
     if not judged:
         return [f"not_touching:{body}"] if has_parts else []
+    # a covered hole that is not screw-sized (a vent, a cable hole) is left out of `theirs`
     ours = set().union(*(j["_statuses"][0] for j in judged))
     theirs = set().union(*(j["_statuses"][1] for j in judged))
     found = []
@@ -167,14 +180,23 @@ def assess(
     *,
     has_parts: bool,
     entered: Sequence[str] = (),
+    complete: bool = True,
+    all_holes: bool = True,
 ) -> dict[str, Any]:
     """`{body, enters, contacts: [...], warnings: [...]}` for one new body (`body` is its plan op
-    id); `entered` names the existing parts it is partly inside."""
+    id); `entered` names the existing parts it is partly inside. `complete` is false when the
+    kernel stopped early (a cap or budget): the build is refused rather than judged on part of
+    the scene. `all_holes` is false when a part had more holes than were read."""
     judged = [
         _judge_contact(c, body_holes, part_holes.get(c.part, ()), inside_part, inside_body)
         for c in contacts
     ]
-    warnings = _warnings(body, judged, entered, has_parts)
+    if not complete:
+        warnings = [f"fit_unchecked:{body}"]
+    else:
+        warnings = _warnings(body, judged, entered, has_parts)
+        if not all_holes:
+            warnings.append(f"fit_partial:{body}")
     listed = [{k: v for k, v in j.items() if k != "_statuses"} for j in judged]
     return {
         "body": body,
