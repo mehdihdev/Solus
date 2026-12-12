@@ -77,6 +77,33 @@ One approval card covers the whole build. Mark each box pass/fail and note what 
 - [ ] A second SOL message sent immediately after a drive is answered after a short wait, not
       refused (frequency-cap short wait), unless you really are over the per-minute limit.
 
+## 4b. Fit: a part that mounts onto an existing part (SO-101 wrist)
+
+Setup: the `lerobot so101` project with `cad/so101/Wrist_Roll_Follower_SO101.step` in its folder,
+FreeCAD open with the Solus add-on (status bar `Solus add-on :9886`). The wrist's outer face carries
+two M3 holes 8.1 mm apart.
+
+- [ ] SOL sidebar, new chat: "In FreeCAD, design a 3 mm thick sensor mounting plate that screws onto
+      the flat outer face of the SO-101 wrist roll follower (Wrist_Roll_Follower_SO101.step). Then show
+      me the card to build it." → SOL runs dry runs, then one card.
+- [ ] The card has a row `Fit: <plate> on <wrist>: N of N screw holes line up` (no "meets solid
+      material"), and `Interference: none`.
+- [ ] Approve → the plate is built and saved; open it in FreeCAD: it sits flush on the wrist face, and
+      looking through each plate hole you see the wrist's hole, not solid plastic.
+- [ ] Onshape, open SO101 Assembly, summon SOL over it: "add a 3 mm thick plate that screws onto a flat
+      outer face of the SO-101's wrist roll follower, as a new part named Wrist Sensor Plate, made of
+      PLA." → the card's plan rows show circles at the wrist's hole positions (e.g. (-5, 24.35) and
+      (3.1, 24.35) for the outer face); Run builds it in place on the wrist.
+- [ ] Ask for a plate "with two holes 13 mm apart" on that same face → SOL either moves/adds holes to
+      line up with the wrist, or reports it cannot fit; it never shows a card whose holes meet solid
+      material (no card is the expected refusal, with SOL saying why).
+- [ ] Ask for a plate "sunk 1 mm into the wrist face" → no card; SOL says the part would be inside
+      the wrist.
+- [ ] Ask for a free-standing part not touching anything (e.g. a separate 20 mm cube) → builds
+      normally; no fit warning blocks it.
+- [ ] Onshape API route (when the API allowance is available): the same misfit prompts give no
+      `onshape.build_design` card either (not testable while the allowance is exhausted).
+
 ## 5. Known issues to note, not fail
 
 - The desktop can freeze at launch (native key hook start race in `uiohook-napi`); relaunch.

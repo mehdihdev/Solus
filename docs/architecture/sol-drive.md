@@ -572,7 +572,9 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   `check_supported(plan, "onshape")`, and must have been checked by `design.dry_run` for this user
   within 30 min (`design/checked_plans.py`: keyed on the plan's build ops, so `import_step`, `place`,
   `save`, title and document are ignored; process-local, bounded); otherwise `invalid_args`
-  (`plan_not_checked` sentence) and no card. The card: App `Onshape (cad.onshape.com) in Firefox`,
+  (`plan_not_checked` sentence) and no card. A checked plan whose dry run reports a misfit
+  (`enters_part`, `hole_blocked`, `not_fastened`: `docs/architecture/freecad-live-design.md`,
+  Fit) is refused the same way with the misfit named (SOLUSDEV-332). The card: App `Onshape (cad.onshape.com) in Firefox`,
   Window, What SOL will do, one `Plan n` row per card row of the plan, Dry run (`checked locally`,
   with any warnings), Screen, Budget, Heads up. The loop adds `SITE_RULES` to the system prompt and
   runs the plan as one segment per op, each with a fresh history (intro: the fenced goal plus the op

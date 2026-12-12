@@ -101,3 +101,74 @@ reads are billed at 0.1×; worth a one-line DECISIONS note (tier-2, needs approv
    (`occluded`). The pill should keep clear of the bound window during a drive.
 10. Dev recording: an iPhone Continuity Camera took avfoundation device index 1; record by name
     ("Capture screen 0").
+
+## Follow-up: SOL understands how a new part fits the part it sits on (2026-12-11)
+
+User finding: SOL built plates whose screw holes met solid material, or that sat inside the part
+(SO-101 wrist, take 9: tab holes 13 mm apart over wrist holes 8.1 mm apart).
+
+**Built.**
+- A pure fit judge (`SolusFreeCAD/fit.py`; byte-identical copy `design/occ_fit.py`, drift-tested).
+  For each new body it finds the faces where the body sits flush on an existing part. Body holes
+  there are `aligned`, `blocked` (screw-sized, over solid), `over_solid` (not screw-sized) or
+  `open`. Part holes are `used`, `covered` or `free`.
+- Kernels: FreeCAD `fitting.py` and OpenCascade `occ_fitting.py`. Both use a bounding-box
+  prefilter, unique cleaned part names (60 characters), a probe budget, a time limit (OCC 30 s) or
+  the RPC deadline (FreeCAD), and `fit_unchecked` when a cap is hit.
+- Gates, each refusing a misfit (`enters_part`, `hole_blocked`, `not_fastened`, `fit_unchecked`):
+  - FreeCAD card: `bridge/tool.py`.
+  - Onshape API card and real run: `onshape_build_design.py`.
+  - Onshape UI drive: `drive/tool.py`. The dry-run check now keys on the full plan, staging
+    included.
+  - FreeCAD real build: refuses `fit_failed` before commit.
+- `design.dry_run` tells SOL to fix rather than build. Both cards show a `Fit:` row. The design
+  brief (step 2b) says to read the part's holes and put screw holes coaxial with them.
+- A latent bug, fixed: an exact OCCT boolean common returned empty for coaxial cylinders. A plate
+  sunk 1.2 mm into the wrist read as no interference. Both kernels now use a 0.001 mm fuzzy
+  boolean, and the OCC one fails closed in the fit path.
+
+**Verified live on the SO-101.**
+- FreeCAD: from a neutral prompt, SOL's plate put its M3 clearance holes at (-5.0, 24.35) and
+  (3.1, 24.35), the wrist's own holes, flush on the face at y = -24.218. The card read
+  "Fit: … 3 of 3 screw holes line up". After approval, an independent FreeCAD read of the saved
+  file found the plate holes coaxial with the wrist's, 0 mm³ overlap and 0 mm gap.
+- Onshape UI drive: from a neutral prompt in the open SO101 Assembly, the plan used the same hole
+  positions. The dry run was clean, and the drive built and inserted "Wrist Sensor Plate" (PLA)
+  flush on the wrist. Checked from screenshots only: zero API calls.
+- Onshape API route: unit and route tests only. The API allowance was exhausted, as the user
+  expected.
+
+**Tests.**
+- FreeCAD fork: 903 passed, including live tests on the real wrist STEP for aligned, blocked,
+  sunk and real-run refusal.
+- API: the affected suites pass, plus new tests for the gates, the drive bypass, the budget, the
+  caps, hostile labels, message length and a failed boolean.
+- Already failing on this branch and unchanged (62 failures, 2 errors): `test_drive_redteam`,
+  `test_onshape_twin_export`, `test_drive_isolation`, `test_freecad_source_type_migration`.
+
+**Phase 4.**
+- Code review: WARNING. Security review: FAIL on one HIGH. All the following were fixed:
+  - H1: a re-check without the anchor import cleared a misfit for the drive.
+  - HIGH: any 1–7 mm hole over solid blocked the build. Now only screw-sized holes block.
+  - Silent part and hole caps now give `fit_unchecked` (blocking) or `fit_partial` (a note).
+  - Deadline and probe budget checks run inside the loops.
+  - The fit is no longer recomputed after commit.
+  - `next` comes before `fit`, and listing caps were tightened.
+  - The refusal is 512 characters or less and never echoes a malformed warning.
+  - Duplicate labels are judged separately.
+  - The OCC boolean fails closed.
+  - Fit warning rows on the card are capped.
+- Not taken:
+  - Press fits are still refused as `enters_part`; that is intended.
+  - Edits to existing bodies are out of scope for the fit gate.
+  - A pre-332 add-on reports no fit, so its builds pass ungated until it is updated.
+
+**Decisions under delegated judgment.**
+- "Screw-sized" means 1.9–4.9 mm, the ISO 273 M2–M4 clearance range with print slack, in both
+  kernels.
+- An incomplete check blocks. An unread hole list does not; it is shown as a note.
+
+**Human gates.**
+- The FreeCAD fork's `solus/addon` shim changed, which voids its tree-hash sign-offs. Both
+  sign-offs and a security-review entry need redoing.
+- The companion must re-stage the add-on for users. The dev machine has it installed.
