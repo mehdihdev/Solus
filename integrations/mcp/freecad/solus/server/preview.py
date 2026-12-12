@@ -26,6 +26,58 @@ _FIXED_WARNINGS: Final = {
 }
 
 
+#: SOLUSDEV-332: how a new body sits on the existing part (the add-on's `fit` vocabulary).
+_FIT_WARNINGS: Final = {
+    "enters_part": "Warning: {} is partly inside an existing part",
+    "fit_unchecked": "Warning: how {} fits the parts it sits on could not be checked",
+    "fit_partial": "Note: {} sits on a part with more holes than were read",
+    "hole_blocked": "Warning: a screw hole of {} meets solid material on the part it sits on",
+    "not_fastened": (
+        "Warning: {} covers the mounting holes of the part it sits on, with no hole lined up on one"
+    ),
+    "no_fastener_holes": "Warning: {} uses none of the mounting holes on the face it sits on",
+    "not_touching": "Warning: {} does not sit on any existing part",
+}
+MAX_FIT_ROWS: Final = 2
+MAX_FIT_WARNING_ROWS: Final = 4
+
+
+def _statuses(holes: Any) -> list[Any]:
+    return (
+        [h.get("status") for h in holes if isinstance(h, Mapping)]
+        if isinstance(holes, list)
+        else []
+    )
+
+
+def _fit_text(body: Mapping[str, Any], contact: Mapping[str, Any]) -> str:
+    ours, theirs = _statuses(contact.get("holes")), _statuses(contact.get("part_holes"))
+    text = (
+        f"Fit: {_name(body.get('body'))} on {_name(contact.get('part'))}: "
+        f"{ours.count('aligned')} of {len(ours)} screw holes line up"
+    )
+    blocked, covered = ours.count("blocked"), theirs.count("covered")
+    if blocked:
+        text += f", {blocked} {'meets' if blocked == 1 else 'meet'} solid material"
+    if covered:
+        text += f", covers {covered} of its holes"
+    return text
+
+
+def _mappings(value: Any) -> list[Mapping[str, Any]]:
+    return [item for item in value if isinstance(item, Mapping)] if isinstance(value, list) else []
+
+
+def _fit_rows(fit: Any) -> list[tuple[str, str]]:
+    bodies = _mappings(fit.get("bodies")) if isinstance(fit, Mapping) else []
+    rows = [
+        ("result", _fit_text(body, contact))
+        for body in bodies
+        for contact in _mappings(body.get("contacts"))
+    ]
+    return rows[:MAX_FIT_ROWS]
+
+
 def _bad() -> FreeCADToolError:
     return FreeCADToolError("op_failed", {"reason": "bad_reply"})
 
@@ -77,6 +129,7 @@ def _sketch_rows(sketches: Any) -> list[tuple[str, str]]:
 
 def _warning_rows(warnings: Any) -> list[tuple[str, str]]:
     rows: list[tuple[str, str]] = []
+    fit_rows: list[tuple[str, str]] = []
     for item in warnings if isinstance(warnings, list) else []:
         match = _WARNING.match(item) if isinstance(item, str) else None
         if match is None:
@@ -86,7 +139,13 @@ def _warning_rows(warnings: Any) -> list[tuple[str, str]]:
             rows.append(("warning", _FIXED_WARNINGS[code]))
         elif code == "sketch_underconstrained" and subject:
             rows.append(("warning", f"Warning: sketch {subject} is not fully constrained"))
-    return rows
+        elif code in _FIT_WARNINGS and subject:
+            fit_rows.append(("warning", _FIT_WARNINGS[code].format(subject)))
+    # SOLUSDEV-332 Phase 4 L6: many bodies never push the card past its row cap.
+    extra = len(fit_rows) - MAX_FIT_WARNING_ROWS
+    if extra > 0:
+        fit_rows = [*fit_rows[:MAX_FIT_WARNING_ROWS], ("warning", f"and {extra} more fit warnings")]
+    return rows + fit_rows
 
 
 def result_rows(metrics: Any, warnings: Any) -> list[tuple[str, str]]:
@@ -103,6 +162,7 @@ def result_rows(metrics: Any, warnings: Any) -> list[tuple[str, str]]:
     interference = metrics.get("interference")
     if isinstance(interference, Mapping):
         rows.append(("result", _pairs_text(interference)))
+    rows += _fit_rows(metrics.get("fit"))
     return [*rows, *_sketch_rows(metrics.get("sketches")), *_warning_rows(warnings)]
 
 

@@ -572,7 +572,9 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   `check_supported(plan, "onshape")`, and must have been checked by `design.dry_run` for this user
   within 30 min (`design/checked_plans.py`: keyed on the plan's build ops, so `import_step`, `place`,
   `save`, title and document are ignored; process-local, bounded); otherwise `invalid_args`
-  (`plan_not_checked` sentence) and no card. The card: App `Onshape (cad.onshape.com) in Firefox`,
+  (`plan_not_checked` sentence) and no card. A checked plan whose dry run reports a misfit
+  (`enters_part`, `hole_blocked`, `not_fastened`: `docs/architecture/freecad-live-design.md`,
+  Fit) is refused the same way with the misfit named (SOLUSDEV-332). The card: App `Onshape (cad.onshape.com) in Firefox`,
   Window, What SOL will do, one `Plan n` row per card row of the plan, Dry run (`checked locally`,
   with any warnings), Screen, Budget, Heads up. The loop adds `SITE_RULES` to the system prompt and
   runs the plan as one segment per op, each with a fresh history (intro: the fenced goal plus the op
@@ -592,9 +594,41 @@ Model call: `orchestration/gateway.computer_use` → `providers.AnthropicAdapter
   key already ignores them); a plan with nothing left to build is `invalid_args`. Sentences: `wrong_site`,
   `outside_page`, `sensitive_page`, `focus_outside_page`. An onshape intent that shares, changes permissions, exports, downloads, publishes or deletes a document (`refused_site_intent`; deleting a feature is an ordinary edit) is `invalid_args` before any card, and the loop refuses it again before binding (`intent_refused`). Events carry `app: "onshape"`,
   `binding: "site"`.
-- **Plan budget**: `Budget.for_plan(n)` adds 6 actions, 40 s and 150k input tokens per op to the
-  ordinary budget, capped by `Settings.drive_plan_max_actions` (80), `drive_plan_max_seconds` (600)
-  and `drive_plan_max_input_tokens` (1.5M).
+- **Plan budget**: `Budget.for_plan(units)` adds 8 actions, 60 s and 150k input tokens per unit to
+  the ordinary budget, capped by `Settings.drive_plan_max_actions` (140), `drive_plan_max_seconds`
+  (900) and `drive_plan_max_input_tokens` (2.6M); raised from 80 / 600 / 1.5M on 2026-12-11 by the
+  ADR-041 amendment (an in-assembly build ran out at 80 mid-sketch). `onshape_steps.step_units` counts a sketch+extrude
+  as 2 + 2 per shape drawn, any other op as 1, and a material as 2 (SOLUSDEV-332). The input-token
+  cap counts what a round costs: prompt-cache reads at 0.1 of an input token, cache writes at 1.25.
+  Old screenshots are dropped four at a time (`SCREENSHOT_STRIDE`), so the history's front stays
+  fixed between drops and most rounds read it from the prompt cache.
+- **Building onto an existing part, and materials (SOLUSDEV-332).** A plan dry-run against a local
+  STEP of the target part (`import_step`) is stamped with `anchors`: the STEP file stems, which is
+  how an imported assembly names its parts in Onshape. The card shows `Built onto` and, when
+  `drive.step` carries `material` (one of `onshape_steps.MATERIALS`, Onshape Material Library
+  names), a `Material` row. `plan_steps` turns the plan into the loop's steps: a sketch and the
+  extrude that consumes it are one step. With exactly one anchor the step finds that part in the
+  Parts list, sketches on its named face (the largest flat face on that side if none matches; the
+  new part may overhang), draws the profile centred on the face with each value typed with its unit
+  as the shape is drawn (one Dimension-tool use, for the hole spacing), and extrudes a New part
+  away from it. Material is assigned in a following step, and the new part is renamed last, so a
+  run that ends short loses only the name. Part names are quoted in step text. A plan whose part
+  names ask for a refused site action, a step longer than `STEP_MAX` (2000), or a material on a
+  plan that builds no new part is `invalid_args` before any card. Zero Onshape API calls.
+- **Building onto a part of an open assembly (SOLUSDEV-332).** When the open Onshape tab is an
+  Assembly, SOL passes `in_assembly: true` (plan built onto exactly one anchor, else
+  `invalid_args`); the card adds `Built in: A new Part Studio in context of the open assembly` and
+  `Changes to the assembly` (hides the other instances, inserts the part, shows all instances,
+  including any the person had hidden); `step_units` adds 4. A run that stops after acting says
+  other instances may still be hidden and how to show them. Deleting an instance or a mate is a
+  refused site intent. The steps never switch to another existing tab (the import's parts studio
+  holds parts at their file positions, not where the assembly puts them). First step: filter the
+  Instances list for the anchor, **Hide other instances**, clear the filter, Search tools →
+  **Create Part Studio in context**, Origin, check. The new Part Studio then shows only that part,
+  in place, as transparent context, so its face is unambiguous; the sketch goes on that face. Last
+  step: **Insert and go to assembly** (the part lands in place; it is not moved), then **Show all
+  instances**. A used-up Onshape API allowance error tells SOL this browser route needs no
+  allowance and where to measure from (`local.scan_folder`, `freecad.inspect_step`).
 - **Budget**: N = 15 actions, T = 120 s wall-clock from bind, model time included, and a 400k
   input-token ceiling (`Settings.drive_max_*`). Every identify, capture and model round is cut at the time
   left (a round answering after the deadline never runs); one helper action has its own 15 s bound, since

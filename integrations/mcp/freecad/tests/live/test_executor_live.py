@@ -537,6 +537,12 @@ def _second_body(name: str = "Other", offset: float = 0.0) -> dict[str, Any]:
     }
 
 
+def _both_bodies() -> dict[str, Any]:
+    plan = plate_plan()
+    plan["ops"] += _second_body()["ops"]
+    return plan
+
+
 def test_a_dry_run_measures_interference_and_never_touches_the_target(
     staged_addon: Path, tmp_path: Path
 ) -> None:
@@ -590,8 +596,9 @@ def test_clearance_and_measure_read_real_shapes(staged_addon: Path, tmp_path: Pa
         staged_addon,
         tmp_path,
         [
-            build_step(workspace, plate_plan(), expected_absent=True),
-            build_step(workspace, _second_body(), expected_fingerprint="$FP:Plate"),
+            # SOLUSDEV-332: a new body built INTO an existing one is refused, so both bodies of
+            # the overlapping pair come from one plan (new bodies are not judged together).
+            build_step(workspace, _both_bodies(), expected_absent=True),
             pair,
             measure("volume", "Body"),
             measure("bbox", "Body001"),
@@ -599,13 +606,13 @@ def test_clearance_and_measure_read_real_shapes(staged_addon: Path, tmp_path: Pa
         ],
     )
 
-    clearance = ok(out[2])
+    clearance = ok(out[1])
     assert clearance["any_interference"] is True
     assert clearance["pairs"][0]["status"] == "interfering"
     assert clearance["pairs"][0]["interference_volume_mm3"] == pytest.approx(500, abs=1e-3)
-    assert ok(out[3])["value"] == pytest.approx(6000, abs=1e-3)
-    assert ok(out[4])["value"]["size"] == pytest.approx([10, 10, 5], abs=1e-6)
-    assert failure(out[5])["code"] == "object_not_found"
+    assert ok(out[2])["value"] == pytest.approx(6000, abs=1e-3)
+    assert ok(out[3])["value"]["size"] == pytest.approx([10, 10, 5], abs=1e-6)
+    assert failure(out[4])["code"] == "object_not_found"
 
 
 def test_clearance_reports_real_distances_between_separate_bodies(

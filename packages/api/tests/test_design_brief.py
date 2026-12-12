@@ -350,3 +350,22 @@ def test_onshape_designs_go_through_one_plan_dry_run_and_build() -> None:
     assert 'design.dry_run with cad "onshape"' in text
     assert "Call onshape.build_design once" in text
     assert "authoring tools" not in text
+
+
+def test_the_procedure_asks_only_what_no_standard_default_settles() -> None:
+    """SOLUSDEV-332: every ask_user unknown was a question card before the one plan card. A
+    standard default (a clearance hole, a board thickness) is stated and shown on the plan card
+    instead; only a question with no default (which part it attaches to) is asked."""
+    text = " ".join(to_payload(build_brief(INTENT, _graph()))["procedure"])
+    assert "Ask the user about every unknown" not in text
+    assert "standard default" in text
+    assert "plan card" in text
+
+
+def test_the_procedure_says_how_a_part_must_sit_on_the_part_it_mounts_to() -> None:
+    # SOLUSDEV-332: plates whose screw holes met solid SO-101 wrist material.
+    from solus_api.agent.design.brief import _TOOLSETS, _procedure
+
+    text = " ".join(_procedure("freecad", _TOOLSETS["freecad"]))
+    assert "coaxial with those holes" in text and "flush on that face" in text
+    assert "fit problem" in text and "refused at the build" in text

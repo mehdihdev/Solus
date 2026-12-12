@@ -31,7 +31,7 @@ def _round(values: Vec3) -> list[float]:
     return [round(float(v), _DECIMALS) + 0.0 for v in values]
 
 
-def _bore(face: Any) -> rec.Bore:
+def bore_face(face: Any) -> rec.Bore:
     origin, axis, radius = occ_select.cylinder_axis(face)
     surface = BRepGProp_Face(face)
     u0, u1, v0, v1 = surface.Bounds()
@@ -59,7 +59,7 @@ def _wall(face: Any) -> rec.Wall:
 def _features(planar: list[Any], cylinders: list[Any]) -> list[dict[str, Any]]:
     walls = [f for f in planar if g.area(f) <= MAX_WALL_AREA_MM2][:MAX_RECOGNITION_FACES]
     bores = [f for f in cylinders if occ_select.cylinder_axis(f)[2] <= MAX_BORE_RADIUS_MM]
-    found = rec.holes([_bore(f) for f in bores[:MAX_RECOGNITION_FACES]])
+    found = rec.holes([bore_face(f) for f in bores[:MAX_RECOGNITION_FACES]])
     return [*found, *rec.hex_recesses([_wall(f) for f in walls])]
 
 

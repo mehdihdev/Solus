@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import pytest
 from occ_fixtures import box, cylinder, drilled
@@ -134,3 +135,16 @@ def test_settle_refuses_a_null_shape() -> None:
         g.settle(TopoDS_Shape(), "p", "pad")
 
     assert raised.value.reason == "recompute_failed"
+
+
+def test_a_failed_boolean_raises_when_a_gate_reads_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # SOLUSDEV-332 Phase 4: the fit gate fails closed, as the FreeCAD add-on does.
+    class Failed:
+        def __getattr__(self, _name: str) -> Any:
+            return lambda *_a: False
+
+    monkeypatch.setattr(g, "BRepAlgoAPI_Common", Failed)
+    a = box((0, 0, 0), (10, 10, 10))
+    assert g.common_volume(a, a) == 0.0
+    with pytest.raises(DesignOpFailedError):
+        g.common_volume(a, a, strict=True)

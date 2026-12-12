@@ -406,3 +406,26 @@ def test_onshape_note_says_the_title_names_the_document_and_run_waits_for_focus(
     assert "document's name" in note and ".step" in note
     assert "new tab" in note
     assert "do not ask" in note.lower() and "Run" in note
+
+
+def test_onshape_note_builds_onto_existing_parts_with_one_card_and_a_material() -> None:
+    # SOLUSDEV-332: a design onto the open model dry-runs against that part's local STEP and
+    # names the face; the material rides the same step; the card is the only confirmation.
+    note = route_note(FrontAppBinding.model_validate(ONSHAPE_FRONT))
+    assert "import_step" in note and "face" in note
+    assert "material" in note
+    assert "one card" in note.lower() or "the card is the confirmation" in note.lower()
+
+
+def test_onshape_note_says_a_stopped_drive_is_retried_not_blamed_on_the_api() -> None:
+    # Live 2026-12-10: after a browser step stopped, SOL told the person to wait for the API
+    # allowance to reset, though the browser route needs none.
+    note = route_note(FrontAppBinding.model_validate(ONSHAPE_FRONT))
+    assert "stops" in note and "propose it again" in note
+
+
+def test_onshape_note_keeps_the_open_assembly_and_sets_in_assembly() -> None:
+    # Live 2026-12-11: the person had the assembled arm open; the build went to another tab.
+    note = route_note(FrontAppBinding.model_validate(ONSHAPE_FRONT))
+    assert "in_assembly" in note and "Instances" in note
+    assert "never switch to another tab" in note

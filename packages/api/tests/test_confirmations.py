@@ -1875,3 +1875,25 @@ async def test_approved_command_binds_progress_and_finalizes_it(
     output = output_store.read((uuid.UUID(project), owner, confirmation), 0)
     assert output["complete"] and "".join(c["text"] for c in output["chunks"]) == "first\nlast"
     assert current_output.get() is None
+
+
+def test_a_tool_whose_card_rows_carry_every_value_keeps_its_summary_to_one_sentence() -> None:
+    """SOLUSDEV-332: drive.step's card rows already show the intent, every plan row and the
+    budget; repeating the raw arguments (a whole plan dict) in the summary was card noise."""
+    from solus_api.agent.confirmations import _summarize
+    from solus_api.agent.tools.shapes import ToolDescriptor
+
+    def descriptor(**extra: Any) -> ToolDescriptor:
+        return ToolDescriptor(
+            name="drive.step",
+            description="d",
+            params={"type": "object"},
+            returns={"type": "object"},
+            consent_summary="SOL will use the window for this one step",
+            **extra,
+        )
+
+    args = {"app": "onshape", "plan": {"ops": ["x" * 50]}}
+    assert "plan=" in _summarize(descriptor(), args)
+    quiet = _summarize(descriptor(summary_shows_args=False), args)
+    assert quiet == "SOL will use the window for this one step (drive.step)"

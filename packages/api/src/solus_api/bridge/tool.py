@@ -21,8 +21,11 @@ from solus_api.agent.tools.untrusted import UNTRUSTED_TEXT_CAP
 from solus_api.bridge.allowlist import requires_complete_preview, supports_dry_run
 from solus_api.bridge.registry import BridgeSessionRegistry
 from solus_api.bridge.service import dispatch
+from solus_api.design.fit_gate import refuse_misfit
 
 logger = logging.getLogger("solus.bridge.tool")
+#: Design builds whose dry run reports how a new part fits the existing ones.
+_DESIGN_BUILDS: Final = frozenset({"freecad.build_design"})
 
 
 #: A fork's structured refusals (`<code>: <fixed text>` + `details: <JSON>`,
@@ -253,6 +256,12 @@ class BridgeTool:
         # plan. Render nothing rather than pass it off as a preview.
         if plan.get("dry_run") is not True:
             return []
+        if self._descriptor.name in _DESIGN_BUILDS:
+            # SOLUSDEV-332: a plate that cannot be screwed on as designed never gets a card.
+            warnings = plan.get("warnings")
+            refuse_misfit(
+                [w for w in warnings if isinstance(w, str)] if isinstance(warnings, list) else []
+            )
         if self.requires_complete_preview:
             return _diff_rows(plan.get("preview"))
         return _plan_rows(plan)

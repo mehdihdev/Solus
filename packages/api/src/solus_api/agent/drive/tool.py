@@ -19,12 +19,11 @@ An unfinished step (the user took over, budget used, a refusal) raises a
 """
 
 import asyncio
-import json
 import logging
 import re
+import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import replace
 from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -46,10 +45,19 @@ from solus_api.agent.drive.executor import (
     refused_site_intent,
     visible_text,
 )
+from solus_api.agent.drive.onshape_steps import (
+    MATERIALS,
+    anchor_names,
+    plan_names,
+    plan_steps,
+    step_name,
+    step_units,
+)
 from solus_api.agent.tools.shapes import ToolDescriptor, ToolErrorCode
 from solus_api.agent.tools.tool import ToolException
 from solus_api.agent.tools.untrusted import redact_text
 from solus_api.design.checked_plans import CheckedPlan, build_ops
+from solus_api.design.fit_gate import misfit_message
 
 logger = logging.getLogger("solus.drive")
 
@@ -72,8 +80,6 @@ FRONT: Final = "front"
 ONSHAPE: Final = "onshape"
 _WINDOWED: Final = (FRONT, ONSHAPE)
 _ONSHAPE_LABEL: Final = f"Onshape ({SITE_HOST}) in Firefox"
-#: One plan step's text for the loop: the op's card text and its exact values.
-_STEP_MAX: Final = 900
 SITE_INTENT_REFUSED: Final = (
     "drive.step can't share, change permissions, export, download, publish or delete an "
     "Onshape document; the person does that themselves"
@@ -96,11 +102,20 @@ class DriveStepArgs(BaseModel):
     intent: str = Field(min_length=1, max_length=INTENT_MAX, pattern=_ONE_LINE.pattern)
     #: A DesignPlan for Onshape to build, checked by `design.dry_run` first.
     plan: dict[str, Any] | None = None
+    #: SOLUSDEV-332: an Onshape Material Library material for the plan's new parts.
+    material: str | None = None
+    #: Live 2026-12-11: the open Onshape tab is an assembly, so the plan is built in a new Part
+    #: Studio in its context and inserted back in place.
+    in_assembly: bool = False
 
     @model_validator(mode="after")
     def _plan_for_onshape(self) -> "DriveStepArgs":
         if self.plan is not None and self.app != ONSHAPE:
             raise ValueError("a plan belongs to an onshape step only")
+        if self.material is not None and (self.plan is None or self.material not in MATERIALS):
+            raise ValueError("a material is one of MATERIALS, with a plan only")
+        if self.in_assembly and self.plan is None:
+            raise ValueError("in_assembly comes with a plan only")
         return self
 
 
@@ -110,6 +125,8 @@ class DriveStepStoredArgs(DriveStepArgs):
 
     window: WindowBinding | None = None
     checks: list[str] | None = None
+    #: SOLUSDEV-332: the existing parts the plan is built onto (its STEP imports), by name.
+    anchors: list[str] | None = None
 
     @model_validator(mode="after")
     def _window_iff_windowed(self) -> "DriveStepStoredArgs":
@@ -117,8 +134,12 @@ class DriveStepStoredArgs(DriveStepArgs):
             raise ValueError("a stored window belongs to a front or onshape step, and only there")
         if self.window is not None and (self.app == ONSHAPE) != (self.window.site is not None):
             raise ValueError("an onshape step binds a site-bound window, a front step never")
-        if (self.plan is None) != (self.checks is None):
-            raise ValueError("a plan's dry-run checks are stamped with it, and only then")
+        if (self.plan is None) != (self.checks is None) or (
+            self.anchors is not None and self.plan is None
+        ):
+            raise ValueError(
+                "a plan's dry-run checks and reference parts come with it, and only then"
+            )
         return self
 
 
@@ -130,6 +151,22 @@ def _params(apps: list[str]) -> dict[str, Any]:
             "description": (
                 "onshape only: the DesignPlan to build in the open Onshape Part Studio, exactly "
                 "as design.dry_run checked it (cad freecad, against the local STEP files)."
+            ),
+        }
+        params["properties"]["material"] = {
+            "type": "string",
+            "enum": list(MATERIALS),
+            "description": (
+                "onshape plan only: an Onshape Material Library material to assign to the "
+                "plan's new parts, as the last step of the same approved run."
+            ),
+        }
+        params["properties"]["in_assembly"] = {
+            "type": "boolean",
+            "description": (
+                "onshape plan only: true when the open Onshape tab is an Assembly (its list says "
+                "Instances), so the plan is built in a new Part Studio in that assembly's "
+                "context, onto exactly one existing part, and inserted back in place."
             ),
         }
     return params
@@ -182,6 +219,16 @@ _CONSENT: Final = "SOL will move your mouse and type in the window shown below f
 _WINDOW_LABEL: Final = "the window"
 
 #: What an unfinished step tells SOL and the person, by outcome.
+#: Phase 4 2026-12-11: what an in-assembly build does to the assembly besides the new part.
+_ASSEMBLY_CHANGES: Final = (
+    "hides the other instances while building, inserts the new part in place, then shows all "
+    "instances (including any you had hidden)"
+)
+#: The run can stop between hiding and showing: say how to get the model back.
+_STILL_HIDDEN: Final = (
+    " Other instances of the assembly may still be hidden: right-click any instance and pick "
+    "Show all instances."
+)
 _UNFINISHED: Final = {
     "paused": "paused — you took over",
     "budget": "stopped — this step's budget is used up; ask SOL to continue",
@@ -275,6 +322,8 @@ class DriveStepTool:
             params=_params(apps),
             returns={"type": "object"},
             requires_confirmation=True,
+            # The card's rows show the intent, the plan, the material and the budget.
+            summary_shows_args=False,
             # The loop's own wall-clock budget bounds it; this is the backstop, past the
             # longest a plan may run (SOLUSDEV-331: a plan was cut off at the 1-step 180 s).
             timeout_seconds=max(budget.max_seconds, budget.plan_max_seconds) + 60,
@@ -289,7 +338,10 @@ class DriveStepTool:
         — for `front` — the turn's window, copied by Solus code. A model-supplied
         `window` is invalid_args (the model schema has no such field)."""
         parsed = self._check(DriveStepArgs, args)
-        stored = parsed.model_dump(exclude_none=True)
+        # `in_assembly` only when set: every other step's stored shape is unchanged.
+        stored = parsed.model_dump(exclude_none=True, exclude={"in_assembly"})
+        if parsed.in_assembly:
+            stored["in_assembly"] = True
         if parsed.app not in _WINDOWED:
             return stored
         window = self._window
@@ -302,15 +354,28 @@ class DriveStepTool:
         # `site` only when set: a window-bound step's stored shape is unchanged.
         stored["window"] = window.model_dump(exclude={"site"} if window.site is None else None)
         if parsed.plan is not None:
+            _refuse_named_site_actions(parsed.plan)
             plan = _onshape_plan(parsed.plan)
             stored["plan"] = plan.to_dict()
-            stored["checks"] = list(self._checked_plan(plan).warnings)
+            stored["checks"] = list(self._checked_plan(parse_plan(parsed.plan)).warnings)
+            anchors = _anchors(parsed.plan)
+            if anchors:
+                stored["anchors"] = list(anchors)
+            if parsed.in_assembly and len(anchors) != 1:
+                raise ToolException(
+                    "An assembly build is onto exactly one existing part: put that part's local "
+                    "STEP in the plan as its only import_step",
+                    code=ToolErrorCode.INVALID_ARGS,
+                )
         return stored
 
     def _checked_plan(self, plan: DesignPlan) -> CheckedPlan:
         found = self._checked(plan) if self._checked is not None else None
         if found is None:
             raise ToolException(PLAN_NOT_CHECKED, code=ToolErrorCode.INVALID_ARGS)
+        misfit = misfit_message(found.warnings)  # SOLUSDEV-332: never drive a plate that cannot fit
+        if misfit is not None:
+            raise ToolException(misfit, code=ToolErrorCode.INVALID_ARGS)
         return found
 
     @classmethod
@@ -376,7 +441,18 @@ class DriveStepTool:
     def _budget_for(self, parsed: DriveStepStoredArgs) -> Budget:
         if parsed.plan is None:
             return self._budget
-        return self._budget.for_plan(len(_plan_steps(_onshape_plan(parsed.plan))))
+        plan = _onshape_plan(parsed.plan)
+        try:  # the card refuses a plan the loop could not be given whole
+            plan_steps(
+                plan,
+                anchors=parsed.anchors or (),
+                material=parsed.material,
+                in_assembly=parsed.in_assembly,
+            )
+        except ValueError as error:
+            raise ToolException(str(error), code=ToolErrorCode.INVALID_ARGS) from error
+        units = step_units(plan, material=parsed.material, in_assembly=parsed.in_assembly)
+        return self._budget.for_plan(units)
 
     def _onshape_rows(
         self, parsed: DriveStepStoredArgs, budget: dict[str, Any], heads_up: dict[str, Any]
@@ -394,6 +470,13 @@ class DriveStepTool:
                 for row in render_plan_rows(plan)
                 if row.kind != "document"
             ]
+            if parsed.anchors:
+                rows.append(_row("Built onto", ", ".join(parsed.anchors)))
+            if parsed.in_assembly:
+                rows.append(_row("Built in", "A new Part Studio in context of the open assembly"))
+                rows.append(_row("Changes to the assembly", _ASSEMBLY_CHANGES))
+            if parsed.material is not None:
+                rows.append(_row("Material", parsed.material))
             warnings = ", ".join(parsed.checks or [])
             checked = "checked locally" + (f" · warnings: {warnings}" if warnings else "")
             rows.append(_row("Dry run", checked))
@@ -412,7 +495,13 @@ class DriveStepTool:
         budget = self._budget_for(parsed)
         extra: dict[str, Any] = {}
         if parsed.plan is not None:
-            extra = {"steps": _plan_steps(_onshape_plan(parsed.plan)), "budget": budget}
+            steps = plan_steps(
+                _onshape_plan(parsed.plan),
+                anchors=parsed.anchors or (),
+                material=parsed.material,
+                in_assembly=parsed.in_assembly,
+            )
+            extra = {"steps": steps, "budget": budget}
         trail: list[Progress] = []
         sink = current_output.get()
 
@@ -483,7 +572,8 @@ class DriveStepTool:
             else ""
         )
         raise ToolException(
-            f"Drive step {sentence} after {result.actions} {noun}.{said}",
+            f"Drive step {sentence} after {result.actions} {noun}.{said}"
+            + (_STILL_HIDDEN if parsed.in_assembly and result.actions else ""),
             code=ToolErrorCode.TOOL_ERROR,
         )
 
@@ -549,12 +639,48 @@ def _onshape_plan(data: dict[str, Any]) -> DesignPlan:
     return plan
 
 
-def _plan_steps(plan: DesignPlan) -> list[str]:
-    """One loop segment per op: its card text, then its exact values (edges, faces, sizes)."""
-    steps = []
-    for op in plan.ops:
-        alone = replace(plan, ops=(op,))
-        text = " ".join(row.text for row in render_plan_rows(alone) if row.kind != "document")
-        values = json.dumps(alone.to_dict()["ops"][0], separators=(",", ":"))
-        steps.append(f"{text}. Exact values: {values}"[:_STEP_MAX])
-    return steps
+def _as_words(name: str) -> str:
+    """`ExportAsSTL`, `share_doc.v2` → separate words, so the refusal's word match sees them.
+    NFKC first (fullwidth → ASCII); the split keeps every letter, any script."""
+    folded = unicodedata.normalize("NFKC", name)
+    spaced = re.sub(r"(?<=[^\W\d_])(?=[A-Z])|(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", folded)
+    return re.sub(r"[\W_]+", " ", spaced)
+
+
+def _ascii_words(name: str) -> str:
+    """Every character outside ASCII letters and digits → a space, so a refused word glued
+    to a letter of another script (`éShare`) still stands alone."""
+    return re.sub(r"[^0-9A-Za-z]+", " ", _as_words(name))
+
+
+def _refused_name(name: str) -> bool:
+    """Refused if the raw name, its read-out form or its word split asks for a refused action;
+    a name carrying hidden characters (soft hyphens, zero-width) is refused outright."""
+    read_out = step_name(name)
+    if not visible_text(name):
+        return True
+    forms = (name, read_out, _as_words(read_out), _ascii_words(read_out))
+    return any(refused_site_intent(form) for form in forms)
+
+
+def _refuse_named_site_actions(data: dict[str, Any]) -> None:
+    """Part names (STEP file stems, body names) are read into the step's text: one that asks
+    for what an Onshape step may never do is refused before any card (Phase 4 security M1)."""
+    try:
+        names = plan_names(parse_plan(data))
+    except PlanValidationError:
+        return  # _onshape_plan reports the validation error
+    if any(_refused_name(name) for name in names):
+        raise ToolException(
+            "A part name in the plan asks for something a browser step may not do (share, "
+            "delete, export, publish or change permissions); rename the part or its STEP file",
+            code=ToolErrorCode.INVALID_ARGS,
+        )
+
+
+def _anchors(data: dict[str, Any]) -> tuple[str, ...]:
+    """The existing parts a plan is built onto, read before its staging ops are dropped."""
+    try:
+        return anchor_names(parse_plan(data))
+    except PlanValidationError:
+        return ()

@@ -405,3 +405,46 @@ def test_rollback_admits_as_the_users_own_action_on_the_same_ledger() -> None:
     assert rollback._meter._purpose == "user" and meter._purpose == "agent"  # type: ignore[union-attr]
     assert rollback._meter._account_ref == "a"  # type: ignore[union-attr]
     assert OnshapeConnector(client_id="f", client_secret="f").for_rollback()._meter is None
+
+
+async def test_a_plate_whose_screws_meet_solid_material_never_reaches_the_card() -> None:
+    # SOLUSDEV-332: the card's preview and the real run both refuse a misfit, writing nothing.
+    from occ_fixtures import drilled
+    from solus_api.agent.preview_refusal import PreviewRefusal
+    from solus_contracts.design import models as m
+
+    block = box((0, 0, 0), (40, 30, 12))
+    for x in (15.95, 24.05):
+        block = drilled(block, (x, 15, 0), (0, 0, 1), 1.6, 12)
+    plan = m.DesignPlan(
+        schema_version=1,
+        title="Plate",
+        document="SO101",
+        ops=(
+            m.Body(id="plate", name="Plate"),
+            m.Sketch(
+                id="s",
+                body="plate",
+                support=m.PlaneRef(plane="XY", offset_mm=12.0),
+                geometry=(
+                    m.Rect(id="r", origin=(10, 5), width=20, height=20),
+                    m.Circle(id="a", center=(13.5, 15), radius=1.6),
+                    m.Circle(id="b", center=(26.5, 15), radius=1.6),
+                ),
+            ),
+            m.Pad(id="p", sketch="s", length_mm=3.0),
+        ),
+    )
+    twin = OnshapeTwin()
+    args = {**BUILD_ARGS, "plan": plan.to_dict(), "expected_microversion": "mv0"}
+    connector = _twin_connector(twin, step_of({"Wrist_Roll": block}))
+
+    async with twin.client() as client:
+        dry = await BUILD_DESIGN.run(connector, client, {**args, "dry_run": True})
+        assert BUILD_DESIGN.preview is not None
+        with pytest.raises(PreviewRefusal) as raised:
+            await BUILD_DESIGN.preview(connector, client, args)
+
+    assert "hole_blocked:plate" in dry["warnings"]  # the dry run reports it for SOL to fix
+    assert "hole_blocked:plate" in raised.value.safe_message
+    assert twin.posts() == []

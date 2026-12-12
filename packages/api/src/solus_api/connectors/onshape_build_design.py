@@ -43,6 +43,7 @@ from solus_api.connectors.onshape_design_exec import (
 )
 from solus_api.connectors.onshape_design_steps import CompiledPlan, DesignTarget
 from solus_api.connectors.onshape_ops import OnshapeOperation, validated_id
+from solus_api.design.fit_gate import refuse_misfit
 from solus_api.design.types import DesignOpFailedError, LocalBuild
 
 if TYPE_CHECKING:
@@ -397,6 +398,7 @@ async def _real_run(
     if not isinstance(expected, str) or not expected:
         raise _plan_refusal(PlanValidationError("$.expected_microversion", "missing_field"))
     prepared = await _prepare(connector, client, target, plan)
+    refuse_misfit(_warnings(prepared.local))
     require_matching_preview(preview_rows(prepared.rows))
     calls = ConnectorCalls(connector, client, rollback_connector=connector.for_rollback())
     try:
@@ -435,7 +437,9 @@ async def _build_preview(
     connector: OnshapeConnector, client: httpx.AsyncClient, args: dict[str, Any]
 ) -> list[dict[str, Any]]:
     target, plan = _parse(args)
-    return preview_rows((await _prepare(connector, client, target, plan)).rows)
+    prepared = await _prepare(connector, client, target, plan)
+    refuse_misfit(_warnings(prepared.local))  # SOLUSDEV-332: no card for a plate that cannot fit
+    return preview_rows(prepared.rows)
 
 
 BUILD_DESIGN: Final = OnshapeOperation(

@@ -109,7 +109,7 @@ def _wall(face: Any) -> recognize.PlanarFace:
     )
 
 
-def _bore(face: Any) -> recognize.CylinderFace:
+def bore_face(face: Any) -> recognize.CylinderFace:
     surface = face.Surface
     u0, u1, v0, v1 = face.ParameterRange
     u, v = (u0 + u1) / 2, (v0 + v1) / 2
@@ -138,7 +138,7 @@ def _features(
 
     walls = [f for f in planar if float(f.Area) <= MAX_WALL_AREA_MM2]
     bores = [f for f in cylinders if float(f.Surface.Radius) <= MAX_BORE_RADIUS_MM]
-    found_holes = recognize.holes([_bore(f) for f in bores[:MAX_RECOGNITION_FACES]], check)
+    found_holes = recognize.holes([bore_face(f) for f in bores[:MAX_RECOGNITION_FACES]], check)
     return {
         "holes": found_holes,
         "hex_recesses": recognize.hex_recesses(

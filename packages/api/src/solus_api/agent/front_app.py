@@ -54,7 +54,19 @@ _SITE_NOTE: Final = (
     "against the local STEP files of the parts it mounts to, fix what the checks show, then "
     'call drive.step once with app "onshape", that same plan, and a one-sentence intent. '
     "That one approved step builds the plan in Onshape's page with the person's mouse and "
-    "keyboard. Say which route you chose and why."
+    "keyboard. To build onto a part already in the open Part Studio, put that part's local STEP "
+    "in the dry-run plan as an import_step and sketch on the plane that lies on the face you "
+    "build on; say in the intent which face, as the person would see it (Solus tells the build "
+    "to sketch on that face in Onshape). Build in the tab the person has open and never switch "
+    "to another tab: if your picture of the screen shows an Assembly (its list says Instances), "
+    "pass in_assembly true, with that one part's STEP as the plan's only import_step, and Solus "
+    "builds it in a new Part Studio in the assembly's context and inserts it in place. When the "
+    "person names a material, pass it as "
+    "drive.step's material so the same run assigns it. The card is the confirmation: one card "
+    "for the whole design, never a question first asking whether to go ahead, and no extra "
+    "steps. If the browser step stops, say in one line what it reported and propose it again "
+    "with that fixed; the browser route needs no API allowance, so never tell the person to wait "
+    "for it. Say which route you chose and why."
 )
 _NOT_DRIVABLE_NOTE: Final = (
     f"{_OPENING}SOL cannot use the mouse and keyboard in that app: never call drive.step for "

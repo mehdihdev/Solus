@@ -44,7 +44,10 @@ def _tool(sessions: InMemoryBridgeSessionRegistry, scope: tuple[Any, ...], name:
 
 
 async def _rows(
-    name: str, args: dict[str, Any], reply: dict[str, Any]
+    name: str,
+    args: dict[str, Any],
+    reply: dict[str, Any],
+    reasons: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     scope = (uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     sent: list[str] = []
@@ -83,7 +86,7 @@ async def _rows(
 
     answer = asyncio.create_task(companion())
     try:
-        rows = await _build_preview(_tool(sessions, scope, name), args)
+        rows = await _build_preview(_tool(sessions, scope, name), args, quota_failures=reasons)
     finally:
         answer.cancel()
     return rows, seen
@@ -115,3 +118,23 @@ async def test_a_read_tool_is_never_called_with_dry_run() -> None:
 
     assert seen == [] or "dry_run" not in seen[0]
     assert rows != PLAN
+
+
+async def test_a_design_that_does_not_fit_gets_no_card_and_sol_hears_why() -> None:
+    # SOLUSDEV-332: the plate's screw holes meet solid wrist material; nothing is parked.
+    reasons: list[str] = []
+    reply = {"dry_run": True, "preview": PLAN, "warnings": ["hole_blocked:plate"]}
+
+    rows, _ = await _rows("freecad.build_design", {"document": "Wrist"}, reply, reasons)
+
+    assert rows == []
+    (reason,) = reasons
+    assert "hole_blocked:plate" in reason and "metrics.fit" in reason
+
+
+async def test_a_fitting_design_keeps_its_card() -> None:
+    reply = {"dry_run": True, "preview": PLAN, "warnings": ["no_fastener_holes:plate"]}
+
+    rows, _ = await _rows("freecad.build_design", {"document": "Wrist"}, reply)
+
+    assert rows == PLAN

@@ -134,10 +134,23 @@ FreeCAD itself is not installed by Solus.
    never reaches the card. The user's open
    document is untouched and its fingerprint recorded. The card never auto-runs, in Build or
    Guide mode.
+   **Fit (SOLUSDEV-332).** The metrics carry `fit`: for each new body, the planar faces where it
+   sits flush on an existing part, whether each of its screw holes there lines up with a hole of
+   that part (`aligned`, within 0.3 mm across the face), meets solid material (`blocked`) or
+   opens onto nothing (`open`), and which of the part's holes it covers. The judge is
+   `SolusFreeCAD/fit.py` (pure; the API's local OpenCascade preview runs a byte-identical copy,
+   `design/occ_fit.py`). Only screw-sized holes (ISO 273 clearance, M2 to M4) can be `blocked`;
+   a pin, vent or cable hole over solid is `over_solid` and fine. `enters_part`, `hole_blocked`,
+   `not_fastened` (covers the part's screw-sized holes and uses none) and `fit_unchecked` (a
+   part, probe or time cap cut the check short: it fails closed) are misfits: `design.dry_run`
+   tells SOL to fix the plan, the gate gives no card, and a real build refuses `fit_failed`
+   before it commits. Only parts and holes near a new body are read, bounding boxes first. Interference between parts
+   that already exist is reported but is not a misfit. Booleans are fuzzy (0.001 mm): an exact
+   common read coaxial holes of a sunk plate as no overlap.
 5. **Approve and build.** On approval the gate re-runs the preview and refuses on divergence.
    The add-on re-checks the document fingerprint (`stale_plan` if the user edited meanwhile,
    nothing written), then builds in one transaction on the GUI thread, recomputing and
-   validity-checking after every op. Any failure aborts the whole transaction: the document
+   validity-checking after every op, then judges the fit. Any failure aborts the whole transaction: the document
    is exactly as it was. A success is one undo step in FreeCAD, and the user watches the
    model appear.
 6. **Verify.** SOL reads the result: `get_view` for the picture, `check_clearance` against

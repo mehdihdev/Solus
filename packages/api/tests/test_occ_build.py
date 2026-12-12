@@ -84,7 +84,8 @@ def test_camera_mount_builds_with_exact_volumes() -> None:
     assert build.metrics["bbox_mm"]["min"] == pytest.approx([0, 0, 0])
     assert build.metrics["bbox_mm"]["max"] == pytest.approx([40, 30, 17])
     assert build.metrics["interference"] == {"count": 0, "pairs": []}
-    assert build.warnings == ()
+    # SOLUSDEV-332: its screws go straight down into the solid, hole-free block below.
+    assert build.warnings == ("hole_blocked:mount",)
 
 
 def test_camera_mount_records_frames_and_an_anchor_per_selector() -> None:
@@ -191,7 +192,8 @@ def test_a_new_pad_into_a_reference_part_is_interference() -> None:
     pair = build.metrics["interference"]["pairs"][0]
     assert (pair["a"], pair["b"]) == ("Wrist_Roll", "Mount")
     assert pair["volume_mm3"] == pytest.approx(600.0)
-    assert build.warnings == ("interference_present",)
+    # SOLUSDEV-332: the new body is inside the existing part, a misfit the build refuses
+    assert build.warnings == ("interference_present", "enters_part:mount")
 
 
 def test_selector_with_no_match_and_an_ambiguous_one() -> None:
@@ -430,3 +432,43 @@ def test_an_unexpected_engine_error_is_reported_as_a_failed_op(
 
     assert (failure.reason, failure.op_id) == ("recompute_failed", "b")
     assert "secret" not in str(failure)
+
+
+DRILLED = step_of(
+    {
+        "Wrist_Roll": drilled(
+            drilled(box((0, 0, 0), (40, 30, 12)), (15.95, 15, 0), (0, 0, 1), 1.6, 12),
+            (24.05, 15, 0),
+            (0, 0, 1),
+            1.6,
+            12,
+        )
+    }
+)
+
+
+def _plate_on_top(*centres: tuple[float, float]) -> m.DesignPlan:
+    return _plan(
+        m.Body(id="plate", name="Plate"),
+        m.Sketch(
+            id="s",
+            body="plate",
+            support=m.PlaneRef(plane="XY", offset_mm=12.0),
+            geometry=(
+                m.Rect(id="r", origin=(10, 5), width=20, height=20),
+                *(m.Circle(id=f"h{i}", center=c, radius=1.6) for i, c in enumerate(centres)),
+            ),
+        ),
+        m.Pad(id="p", sketch="s", length_mm=3.0),
+    )
+
+
+def test_the_preview_says_whether_a_plates_holes_meet_the_parts_holes() -> None:
+    # SOLUSDEV-332: the Onshape API route judges the fit exactly as FreeCAD does.
+    aligned = build_local(_plate_on_top((15.95, 15), (24.05, 15)), DRILLED)
+    blocked = build_local(_plate_on_top((13.5, 15), (26.5, 15)), DRILLED)
+
+    assert aligned.warnings == ()
+    (contact,) = aligned.metrics["fit"]["bodies"][0]["contacts"]
+    assert {h["status"] for h in contact["holes"]} == {"aligned"}
+    assert blocked.warnings == ("hole_blocked:plate", "not_fastened:plate")

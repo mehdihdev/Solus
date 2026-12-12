@@ -24,6 +24,7 @@ even mid-call. Captures live in memory for this step only and are never stored
 
 import asyncio
 import logging
+import math
 import re
 import time
 import unicodedata
@@ -115,9 +116,11 @@ _REFUSED_SITE_INTENT: Final = re.compile(
     r"|invit|collaborat|access|owner|link|copy to|move to|trash)"
 )
 #: A destructive verb anywhere with a document-level noun anywhere (deleting a feature is fine).
+#: An assembly's instances and mates are the person's placements (Phase 4 2026-12-11).
 _DESTRUCTIVE: Final = re.compile(r"(?<!\w)(?:delet|remov|trash|discard|purge|eras)")
 _DOCUMENT_NOUNS: Final = re.compile(
-    r"(?<!\w)(?:document|doc(?!\w)|tab|element|workspace|version|branch|folder|history|project)"
+    r"(?<!\w)(?:document|doc(?!\w)|tab|element|workspace|version|branch|folder|history|project"
+    r"|instance|mate(?!rial))"
 )
 
 
@@ -165,19 +168,32 @@ class ModelRound(Protocol):
     stop_reason: str | None
     text: str
     tokens_in: int
+    #: The cache-read part of `tokens_in`.
+    tokens_cached_in: int
 
 
 ModelCall = Callable[..., Awaitable[ModelRound]]
 
 
 #: What one plan op adds to a plan step's budget, before the caps.
-_PLAN_ACTIONS: Final = 6
-_PLAN_SECONDS: Final = 40.0
+_PLAN_ACTIONS: Final = 8
+_PLAN_SECONDS: Final = 60.0
 _PLAN_TOKENS: Final = 150_000
 
 
 #: How many frequency-cap blocks one model round waits out before the step ends.
 MAX_CAP_WAITS: Final = 3
+
+
+#: A prompt-cache read is billed at a tenth of an input token (Anthropic pricing).
+_CACHE_READ_WEIGHT: Final = 0.1
+
+
+def _weighted_tokens(reply: ModelRound) -> int:
+    """A round's input as the token cap sees it: what it costs, so cache reads count at
+    their price (SOLUSDEV-332)."""
+    cached = max(0, min(reply.tokens_cached_in, reply.tokens_in))
+    return reply.tokens_in - cached + math.ceil(cached * _CACHE_READ_WEIGHT)
 
 
 @dataclass(frozen=True)
@@ -194,10 +210,11 @@ class Budget:
     #: One helper action (a drag is the longest) — not cut by the step's time:
     #: an action already sent to the OS must report how it ended (§7).
     act_timeout_seconds: float = 15.0
-    #: A plan step (ADR-041 amendment 2026-12-06) grows with the plan up to these caps.
-    plan_max_actions: int = 80
-    plan_max_seconds: float = 600.0
-    plan_max_input_tokens: int = 1_500_000
+    #: A plan step (ADR-041 amendment 2026-12-06, caps raised 2026-12-11) grows with the plan
+    #: up to these caps; the token cap scales with the action cap.
+    plan_max_actions: int = 140
+    plan_max_seconds: float = 900.0
+    plan_max_input_tokens: int = 2_600_000
 
     @property
     def max_rounds(self) -> int:
@@ -269,6 +286,8 @@ class _Run:
 #: Screenshots resent each round; older ones become a note so a step's tokens grow
 #: linearly with its actions, not with their square (SOLUSDEV-331).
 SCREENSHOTS_KEPT: Final = 3
+#: Older screenshots are dropped this many at a time, so most rounds reuse the cached history.
+SCREENSHOT_STRIDE: Final = 4
 
 #: A plan step must end by saying which way it went: a step that ends any other way built
 #: nothing Solus can vouch for (SOLUSDEV-331: a plan reported "Built all 10" over one feature).
@@ -444,9 +463,9 @@ class DriveExecutor:
             raise _Stop("budget", "time")
         if run.tokens_in >= self._budget.max_input_tokens:
             raise _Stop("budget", "tokens")
-        sent = recent_images(messages, keep=SCREENSHOTS_KEPT)
+        sent = recent_images(messages, keep=SCREENSHOTS_KEPT, stride=SCREENSHOT_STRIDE)
         reply = await self._capped_call(sent, run, system)
-        run.tokens_in += reply.tokens_in
+        run.tokens_in += _weighted_tokens(reply)
         if self._remaining(run) <= 0:
             # Answered at the deadline: a late proposal never runs.
             raise _Stop("budget", "time")

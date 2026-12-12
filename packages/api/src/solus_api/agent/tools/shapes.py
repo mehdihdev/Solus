@@ -76,6 +76,10 @@ class ToolDescriptor(BaseModel):
     #: Deliberately NOT inferred from `consent_summary is not None`: the two
     #: meanings will diverge.
     description_trusted: bool = True
+    #: SOLUSDEV-332: whether the consent summary appends the raw arguments. False only for a
+    #: tool whose card rows (`preview`) already show every value it runs with, so the card says
+    #: each value once (drive.step: intent, plan rows, material, budget).
+    summary_shows_args: bool = True
     #: SOLUSDEV-251: a vendor-documentation note about the UI control this tool
     #: acts on (tool knowledge, ADR-033). Rendered by prompt assembly as its OWN
     #: fenced data block, outside the description's fence — never prose.

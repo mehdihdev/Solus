@@ -74,6 +74,20 @@ describe('PlanCard', () => {
     expect(screen.getByRole('button', { name: 'Run 3 steps' })).toBeInTheDocument()
   })
 
+  it('a row with nothing before it shows only its value, not "Not provided →"', () => {
+    // SOLUSDEV-332: a drive step's rows (App, Plan 1, Budget…) are values, not changes.
+    const drive: PendingConfirmation = {
+      confirmationId: 'd1',
+      tool: 'drive.step',
+      summary: 'SOL will use the window for this one step (drive.step)',
+      preview: [{ label: 'Material', before: null, after: 'PLA' }]
+    }
+    renderPlan(<PlanCard steps={[drive]} onDecide={vi.fn()} onShowMe={vi.fn()} />)
+    expect(screen.getByText('PLA')).toBeInTheDocument()
+    expect(screen.queryByText('Not provided')).not.toBeInTheDocument()
+    expect(screen.queryByText('→')).not.toBeInTheDocument()
+  })
+
   it('a one-step plan says so in the singular', () => {
     renderPlan(<PlanCard steps={STEPS.slice(0, 1)} onDecide={vi.fn()} onShowMe={vi.fn()} />)
     expect(screen.getByText('PLAN · 1 STEP')).toBeInTheDocument()
@@ -242,7 +256,8 @@ describe('PlanCard only approves what was seen', () => {
     }
     renderPlan(<PlanCard steps={[tricky]} onDecide={vi.fn()} onShowMe={vi.fn()} />)
     expect(screen.getByText('onshape.set_variable')).toBeInTheDocument()
-    expect(screen.getByText('Not provided')).toBeInTheDocument()
+    // A row with nothing before it is its value alone (SOLUSDEV-332, as the single card's compact rows).
+    expect(screen.queryByText('Not provided')).not.toBeInTheDocument()
     expect(screen.getByText('—')).toBeInTheDocument()
     expect(screen.getByText('Empty string')).toBeInTheDocument()
     expect(screen.getByText('a  b', { normalizer: (t) => t, exact: false })).toBeInTheDocument()
