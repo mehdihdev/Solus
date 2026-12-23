@@ -1,5 +1,6 @@
 """Confined no-follow publication with stale checks and verified read-back."""
 
+import json
 import os
 import secrets
 import stat
@@ -76,6 +77,28 @@ def absent(root: Path, relative: str) -> bool:
         if isinstance(exc.__cause__, FileNotFoundError):
             return True  # a folder on the way is missing; a link or a file there still refuses
         raise
+
+
+def lacks_project(root: Path, relative: str) -> bool:
+    """Whether the folder of `relative` (it may not exist yet) holds no KiCad project file."""
+    try:
+        with parent_directory(root, relative) as (directory, _name):
+            return not any(name.endswith(".kicad_pro") for name in os.listdir(directory))
+    except DevelopmentError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError):
+            return True
+        raise
+
+
+def create_project(root: Path, sheet: str) -> None:
+    """The project file KiCad pairs with a new sheet; one that appeared meanwhile is kept."""
+    with parent_directory(root, sheet) as (directory, name):
+        project = name.removesuffix(".kicad_sch") + ".kicad_pro"
+        content = json.dumps({"meta": {"filename": project, "version": 3}}, indent=2) + "\n"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with suppress(FileExistsError):
+            with os.fdopen(os.open(project, flags, 0o600, dir_fd=directory), "wb") as handle:
+                handle.write(content.encode())
 
 
 def read_at(directory: int, name: str) -> bytes | None:

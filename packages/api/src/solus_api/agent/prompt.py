@@ -275,7 +275,7 @@ CIRCUIT_NOTE: Final = (
     "counts. A part under not_simulated was not checked: say so, never that it works. When you "
     "finish, say in one or two sentences what was simulated, in which simulator, what failed on "
     "the way and what you changed. When the person asks to see the simulation, call "
-    "show_simulation."
+    "show_simulation, with no path for the design simulated last."
 )
 
 

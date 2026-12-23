@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
@@ -54,14 +54,18 @@ SHOW_SIMULATION_DESCRIPTOR = ToolDescriptor(
     params={
         "type": "object",
         "properties": {
-            "schematic_path": {"type": "string", "minLength": 1, "maxLength": 1024},
+            "schematic_path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Leave out for the design simulated last.",
+            },
             "include_board": {
                 "type": "boolean",
                 "default": False,
                 "description": "Add the trace resistance of the routed board.",
             },
         },
-        "required": ["schematic_path"],
         "additionalProperties": False,
     },
     returns={
@@ -81,6 +85,22 @@ SHOW_SIMULATION_DESCRIPTOR = ToolDescriptor(
     },
     timeout_seconds=90.0,  # as the allowlist gives simulate_circuit
 )
+
+
+#: Each person's last simulated design in a project: paths are redacted from past turns, so SOL
+#: cannot name it when they ask to see it later. ponytail: this process only; after a restart SOL
+#: is told to find the design and simulate it again.
+_LAST: OrderedDict[tuple[uuid.UUID, uuid.UUID], str] = OrderedDict()
+_LAST_KEPT: Final = 1000
+
+
+def _remember(project_id: uuid.UUID, user_id: uuid.UUID, path: object) -> None:
+    if not isinstance(path, str):
+        return
+    _LAST[(project_id, user_id)] = path
+    _LAST.move_to_end((project_id, user_id))
+    while len(_LAST) > _LAST_KEPT:
+        _LAST.popitem(last=False)
 
 
 def _without_trace(descriptor: ToolDescriptor) -> ToolDescriptor:
@@ -202,6 +222,7 @@ def _simulate_tool(
     async def handler(args: dict[str, Any]) -> dict[str, Any]:
         asked = {name: value for name, value in args.items() if name != "include_trace"}
         answer = await tool.invoke(asked)
+        _remember(project_id, user_id, asked.get("schematic_path"))
         if hub is not None:
             try:
                 await _record(asked, answer, sessions, hub, project_id, user_id)
@@ -238,9 +259,16 @@ def _show_tool(
     user_id: uuid.UUID,
 ) -> Tool:
     async def handler(args: dict[str, Any]) -> dict[str, Any]:
+        path = args.get("schematic_path") or _LAST.get((project_id, user_id))
+        if path is None:
+            raise ToolException(
+                "No design was simulated lately: find it with kicad.list_projects, run "
+                "simulate_circuit on its schematic, then show it",
+                code=ToolErrorCode.INVALID_ARGS,
+            )
         answer = await tool.invoke(
             {
-                "schematic_path": args["schematic_path"],
+                "schematic_path": path,
                 "include_board": bool(args.get("include_board", False)),
                 "include_trace": True,
             }

@@ -19,7 +19,8 @@ DESCRIPTIONS = {
     "check_erc": "Run the installed KiCad electrical rules checker on a saved schematic. "
     "Returns actual findings; unavailable checks never count as passing.",
     "create_schematic": "Create one new standalone schematic sheet. Requires the target to be "
-    "absent and explicit approval. Makes the folder it goes in when that is missing. "
+    "absent and explicit approval. Makes the folder and the KiCad "
+    "project file it goes with when they are missing. "
     "dry_run shows the exact proposed sheet without writing.",
     "add_symbol": "Place one real installed library symbol in a schematic. Read the library and "
     "schematic first; supply both fingerprints. "

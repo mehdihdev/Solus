@@ -1,5 +1,6 @@
 """Starting a board: a project with a schematic and no board file gets KiCad 10's empty one."""
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -172,6 +173,10 @@ def test_a_new_sheet_makes_its_folder_and_its_preview_does_not(
     assert list(tmp_path.iterdir()) == []
     assert _sheet("a/b/new.kicad_sch")["changed"] is True
     assert (tmp_path / "a/b/new.kicad_sch").is_file()
+    # Without the project file, SOL could not find the design again to show its simulation.
+    assert json.loads((tmp_path / "a/b/new.kicad_pro").read_text())["meta"]["version"] == 3
+    assert _sheet("a/b/second.kicad_sch")["changed"] is True
+    assert [p.name for p in (tmp_path / "a/b").glob("*.kicad_pro")] == ["new.kicad_pro"]
     with pytest.raises(DevelopmentError, match="already_exists"):
         _sheet("a/b/new.kicad_sch")
 

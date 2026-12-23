@@ -1,9 +1,10 @@
 """New-sheet and real-symbol operations with exact read-only planning."""
 
 from dataclasses import asdict
+from pathlib import PurePosixPath
 from typing import Any
 
-from solus.development.commit import absent, read_schematic
+from solus.development.commit import absent, create_project, lacks_project, read_schematic
 from solus.development.common import (
     entity_uuid,
     finish,
@@ -35,6 +36,10 @@ def create_schematic(
     text(title, 120)
     if not absent(workspace(), valid_sheet_path(schematic_path)):
         raise DevelopmentError("already_exists")
+    project = []
+    if lacks_project(workspace(), schematic_path):
+        name = PurePosixPath(schematic_path).stem + ".kicad_pro"
+        project = [{"label": "Create KiCad project", "before": None, "after": name}]
     operation = {"operation": "create_schematic", "title": title}
     identity = entity_uuid(schematic_path, None, operation, "sheet")
     proposed = (
@@ -50,9 +55,12 @@ def create_schematic(
         None,
         proposed,
         operation,
-        [{"label": "Create schematic", "before": None, "after": title}],
+        [{"label": "Create schematic", "before": None, "after": title}, *project],
     )
-    return finish(plan, dry_run, [{"kind": "sheet", "uuid": identity}])
+    result = finish(plan, dry_run, [{"kind": "sheet", "uuid": identity}])
+    if project and not dry_run:
+        create_project(workspace().resolve(), schematic_path)
+    return result
 
 
 def get_symbol_definition(library_id: str) -> dict[str, Any]:

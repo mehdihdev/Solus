@@ -10,7 +10,7 @@ import pytest
 from board_support import board_with, footprint  # isort: skip
 from test_board_tracks import BOARD, call, clear_of_other_nets, nodes, route  # isort: skip
 from solus.development import board_tracks
-from solus.development.board_router import Shape, board_copper
+from solus.development.board_router import Shape, board_copper, touches
 from solus.development.models import DevelopmentError
 from solus.refusals import refusal_message
 
@@ -138,6 +138,33 @@ def test_tracks_and_vias_keep_off_the_board_edge(workspace: Path) -> None:
                 assert 10.5 <= y - shape.reach and y + shape.reach <= 29.5
 
 
+def test_touching_agrees_with_measuring_along_the_track() -> None:
+    pick = random.Random(7)
+
+    def spot() -> tuple[float, float]:
+        return pick.uniform(0, 6), pick.uniform(0, 6)
+
+    met = 0
+    for _ in range(400):
+        line = Shape("A", ("F.Cu",), spot(), spot(), 0.1)
+        at = spot()
+        other = pick.choice(
+            [
+                Shape("B", ("F.Cu",), spot(), spot(), 0.15),
+                Shape("B", ("F.Cu",), at, at, 0.0, (0.9, 0.3), pick.uniform(0, 360)),
+            ]
+        )
+        along = [
+            tuple(a + (b - a) * n / 2000 for a, b in zip(line.start, line.end, strict=True))
+            for n in range(2001)
+        ]
+        gap = min(other.distance((x, y)) for x, y in along) - line.reach
+        if abs(gap) > 0.01:
+            assert touches(line, other) is (gap < 0)
+            met += gap < 0
+    assert 40 < met < 360
+
+
 def test_a_turned_pad_is_measured_as_kicad_draws_it() -> None:
     long_pad = Shape("N", ("F.Cu",), (0, 0), (0, 0), 0.0, (2.0, 0.5), 90.0)
     assert long_pad.distance((0, 3)) == pytest.approx(1.0)
@@ -162,7 +189,9 @@ def test_a_custom_pad_counts_everything_it_draws() -> None:
     assert pad.half == pytest.approx((0.65, 0.8))
 
 
-@pytest.mark.parametrize("case", ["huge outline", "huge copper", "far pad", "many pieces"])
+@pytest.mark.parametrize(
+    "case", ["huge outline", "huge copper", "far pad", "many pieces", "same piece"]
+)
 def test_a_hostile_board_is_refused_quickly(workspace: Path, case: str) -> None:
     parts = [
         footprint("R1", "u-r1", at="14 20", nets=("X", "A")),
@@ -183,6 +212,9 @@ def test_a_hostile_board_is_refused_quickly(workspace: Path, case: str) -> None:
         ),
         "many pieces": board_with(
             outline(0, 0, 100, 100), *parts, *(segment(n, "1 1", 1) for n in range(5001))
+        ),
+        "same piece": board_with(
+            outline(0, 0, 60, 60), *parts, *(segment(n, "0 0", 200 + n % 90) for n in range(4900))
         ),
     }[case]
     began = time.monotonic()

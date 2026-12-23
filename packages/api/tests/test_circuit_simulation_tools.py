@@ -271,6 +271,25 @@ async def test_without_a_store_there_is_no_chart_tool(world: World) -> None:
     assert set(world.tools(Companion(answer()), store=False)) == {SIMULATE}
 
 
+async def test_show_it_means_the_design_simulated_last_by_this_person(world: World) -> None:
+    # Live 2026-12-23: past paths are redacted, so SOL could not name the design to show.
+    await world.seed()
+    companion = Companion(answer())
+    tools = world.tools(companion)
+    with pytest.raises(ToolException, match="list_projects"):
+        await tools[SHOW_SIMULATION].invoke({})
+    assert companion.calls == []
+    await tools["kicad.simulate_circuit"].invoke({"schematic_path": "a/a.kicad_sch"})
+    await tools[SHOW_SIMULATION].invoke({})
+    assert companion.calls[-1]["schematic_path"] == "a/a.kicad_sch"
+    for other in ("user", "project"):
+        mine = getattr(world, other)
+        setattr(world, other, uuid.uuid4())
+        with pytest.raises(ToolException, match="list_projects"):
+            await world.tools(companion)[SHOW_SIMULATION].invoke({})
+        setattr(world, other, mine)
+
+
 async def test_a_design_never_simulated_says_so(world: World) -> None:
     refusal = ToolException("invalid_bench: bench is needed: none was run on this design")
     with pytest.raises(ToolException, match="none was run"):

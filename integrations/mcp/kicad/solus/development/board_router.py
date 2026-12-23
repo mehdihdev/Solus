@@ -36,6 +36,8 @@ MAX_CELLS = 400_000
 #: Cells that may be measured against copper in one call, and the copper pieces it may hold.
 MAX_MEASURED = 3_000_000
 MAX_SHAPES = 5_000
+#: Joining a measured cell to a set costs this much less than measuring it.
+_SET_SPEED = 20
 _STEPS_MM = (0.1, 0.2, 0.25, 0.5, 1.0)
 _MOVES = tuple((dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
 
@@ -58,11 +60,18 @@ class Shape:
         """From `spot` to this copper's edge; zero or less inside it."""
         if self.half is None:
             return segment_distance(spot, self.start, self.end) - self.reach
+        across, down = self.framed(spot)
+        x, y = abs(across) - self.half[0], abs(down) - self.half[1]
+        return math.hypot(max(x, 0.0), max(y, 0.0)) if x > 0 or y > 0 else max(x, y)
+
+    def framed(self, spot: Spot) -> Spot:
+        """`spot` from this shape's centre, turned so its sides are level."""
         turn = math.radians(self.angle_deg)
         dx, dy = spot[0] - self.start[0], spot[1] - self.start[1]
-        x = abs(dx * math.cos(turn) - dy * math.sin(turn)) - self.half[0]
-        y = abs(dx * math.sin(turn) + dy * math.cos(turn)) - self.half[1]
-        return math.hypot(max(x, 0.0), max(y, 0.0)) if x > 0 or y > 0 else max(x, y)
+        return (
+            dx * math.cos(turn) - dy * math.sin(turn),
+            dx * math.sin(turn) + dy * math.cos(turn),
+        )
 
     def box(self, grow: float) -> tuple[float, float, float, float]:
         reach = grow + (self.reach if self.half is None else math.hypot(*self.half))
@@ -114,23 +123,35 @@ def board_copper(data: bytes) -> list[Shape]:
     return shapes
 
 
-def touches(shape: Shape, other: Shape) -> bool:
-    """Whether two pieces of copper of different nets meet: a short, whatever the clearance."""
-    if shape.net == other.net or not set(shape.layers) & set(other.layers):
+def touches(line: Shape, other: Shape) -> bool:
+    """Whether a track or via meets another net's copper: a short, whatever the clearance."""
+    if line.net == other.net or not set(line.layers) & set(other.layers):
         return False
-    mine, theirs = shape.box(0.0), other.box(0.0)
-    if any(mine[n] > theirs[n + 2] or theirs[n] > mine[n + 2] for n in (0, 1)):
-        return False  # nowhere near each other
-    length = math.dist(shape.start, shape.end)
-    steps = max(1, math.ceil(length / 0.05))
-    return any(
-        other.distance(_between(shape.start, shape.end, step / steps)) < shape.reach
-        for step in range(steps + 1)
+    if other.half is None:
+        a, b, c, d = line.start, line.end, other.start, other.end
+        near = min(
+            segment_distance(a, c, d), segment_distance(b, c, d),
+            segment_distance(c, a, b), segment_distance(d, a, b),
+        )  # fmt: skip
+        return _cross(a, b, c, d) or near < line.reach + other.reach
+    a, b = other.framed(line.start), other.framed(line.end)
+    x, y = other.half
+    corners = [(-x, -y), (x, -y), (x, y), (-x, y)]
+    sides = list(zip(corners, [*corners[1:], corners[0]], strict=True))
+    near = min(
+        *(math.hypot(max(abs(p[0]) - x, 0.0), max(abs(p[1]) - y, 0.0)) for p in (a, b)),
+        *(segment_distance(corner, a, b) for corner in corners),
     )
+    return any(_cross(a, b, *side) for side in sides) or near < line.reach
 
 
-def _between(a: Spot, b: Spot, part: float) -> Spot:
-    return a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part
+def _cross(a: Spot, b: Spot, c: Spot, d: Spot) -> bool:
+    """Whether the segments a-b and c-d cross; ends that only touch are caught by distance."""
+
+    def turn(p: Spot, q: Spot, r: Spot) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    return turn(a, b, c) * turn(a, b, d) < 0 and turn(c, d, a) * turn(c, d, b) < 0
 
 
 @dataclass(frozen=True)
@@ -167,15 +188,19 @@ class Grid:
         key = (shape, reach)
         if key not in self._covered:
             self._covered[key] = frozenset(self._near(shape, reach))
+        self._spend(len(self._covered[key]) // _SET_SPEED)
         return self._covered[key]
+
+    def _spend(self, cells: int) -> None:
+        self.measured_left -= cells
+        if self.measured_left < 0:
+            raise DevelopmentError("file_too_large")
 
     def _near(self, shape: Shape, reach: float) -> Iterator[int]:
         left, top, right, bottom = shape.box(reach)
         columns = range(*self._span(left - self.left, right - self.left, self.columns))
         rows = range(*self._span(top - self.top, bottom - self.top, self.rows))
-        self.measured_left -= len(columns) * len(rows)
-        if self.measured_left < 0:
-            raise DevelopmentError("file_too_large")
+        self._spend(len(columns) * len(rows))
         for row in rows:
             for column in columns:
                 cell = row * self.columns + column
@@ -231,7 +256,7 @@ class _Blocked:
 def _blocked(grid: Grid, shapes: Iterable[Shape], net: str, width: float) -> _Blocked:
     tracks: dict[str, set[int]] = {layer: set() for layer in COPPER}
     vias: set[int] = set()
-    for shape in shapes:
+    for shape in dict.fromkeys(shapes):
         if shape.net == net:
             vias |= grid.covered(shape, VIA_RADIUS_MM)  # no via in a pad, nor over another via
             continue
