@@ -79,7 +79,10 @@ DESCRIPTIONS = {
     "fingerprint and approval; dry_run writes nothing.",
     "add_zone": 'Pour copper on one layer. net is an existing net name; layer is "F.Cu" or '
     '"B.Cu". The zone covers the board outline inset 0.5 mm (clearance 0.25 mm, minimum width '
-    "0.2 mm, thermal reliefs) and is filled with kicad-cli when available. Needs an outline. "
+    "0.2 mm, thermal reliefs) and is filled with kicad-cli when available. "
+    "Each pad of the net on the other side "
+    "gets a short track and a via down to it where there is room, so route first. Needs an "
+    "outline. "
     "Requires the board's current fingerprint and approval; dry_run writes nothing.",
     "get_board_geometry": "Read a saved board: its current fingerprint (use it as "
     "expected_fingerprint for the next board write), outline bounds {origin, width_mm, "

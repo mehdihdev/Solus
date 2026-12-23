@@ -9,6 +9,8 @@ import pytest
 
 from board_support import board_with, footprint, install_fake_cli  # isort: skip
 from solus.cli_detect import detect_kicad_cli
+from solus.development import board_router
+from solus.development.board_router import board_copper
 from solus.development.board_structural import board_document
 from solus.development.board_zone import add_zone
 from solus.development.models import DevelopmentError, fingerprint
@@ -170,3 +172,67 @@ def test_stale_fingerprint_is_refused(workspace: Path) -> None:
     with pytest.raises(DevelopmentError) as raised:
         add_zone(BOARD, "0" * 16 + (":" + "0" * 16) * 3, "GND", "B.Cu")
     assert raised.value.reason == "stale_plan"
+
+
+def clearance_to_others(data: bytes, net: str) -> float:
+    copper = board_copper(data)
+    vias = [s for s in copper if s.net == net and s.half is None and s.start == s.end]
+    return min(o.distance(v.start) - v.reach for v in vias for o in copper if o.net != net)
+
+
+def test_a_pour_is_joined_to_the_nets_pads_on_the_other_side(workspace: Path) -> None:
+    """Live 2026-12-23: two pours met only at one header pin, which KiCad calls an island."""
+    data = board_with(
+        OUTLINE,
+        footprint("R1", "u-r1", at="110 100", nets=("GND", "3V3")),
+        footprint("R2", "u-r2", at="120 100", nets=("GND", "SDA")),
+    )
+    (workspace / BOARD).write_bytes(data)
+    result = call(data=data)
+    after = (workspace / BOARD).read_bytes()
+    root = board_document(after)
+    vias = children(root, "via")
+    assert len(vias) == 2 and {value(children(v, "net")[0]) for v in vias} == {"GND"}
+    assert {value(children(s, "layer")[0]) for s in children(root, "segment")} == {"F.Cu"}
+    assert clearance_to_others(after, "GND") >= 0.25 - 1e-6
+    notes = {row["label"]: row["after"] for row in result["preview"]}
+    assert notes["Vias to the pour"].startswith("2, beside the GND pads")
+    assert [item["kind"] for item in result["created"]].count("via") == 2
+
+
+def test_a_pour_on_the_pads_own_side_adds_no_vias(workspace: Path) -> None:
+    call(layer="F.Cu")
+    assert not children(board_document((workspace / BOARD).read_bytes()), "via")
+
+
+def test_a_pad_with_no_room_for_a_via_is_left_alone(workspace: Path) -> None:
+    ring = [
+        f'\t(segment (start {a}) (end {b}) (width 0.3) (layer "F.Cu") (net "3V3") (uuid "s{n}"))\n'
+        for n, (a, b) in enumerate(
+            [
+                ("108.3 99", "110 99"),
+                ("110 99", "110 101"),
+                ("110 101", "108.3 101"),
+                ("108.3 101", "108.3 99"),
+            ]
+        )
+    ]
+    data = board_with(OUTLINE, footprint("R1", "u-r1", at="110 100", nets=("GND", "3V3")), *ring)
+    (workspace / BOARD).write_bytes(data)
+    result = call(data=data)
+    assert [item["kind"] for item in result["created"]] == ["zone"]
+
+
+@pytest.mark.parametrize("budget", ["MAX_SHAPES", "MAX_MEASURED"])
+def test_a_board_too_large_to_search_is_still_poured(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, budget: str
+) -> None:
+    if budget == "MAX_SHAPES":
+        monkeypatch.setattr(board_router, budget, 1)
+    else:
+        monkeypatch.setattr(board_router.Grid, "_spend", _refuse_all)
+    assert [item["kind"] for item in call()["created"]] == ["zone"]
+
+
+def _refuse_all(_grid: Any, _cells: int) -> None:
+    raise DevelopmentError("file_too_large")

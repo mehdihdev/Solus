@@ -110,7 +110,7 @@ def _other(layer: str) -> str:
     return COPPER[1] if layer == COPPER[0] else COPPER[0]
 
 
-def _segment(
+def segment_node(
     a: tuple[float, float], b: tuple[float, float], width: float, layer: str, net: str, uid: str
 ) -> bytes:
     head = (
@@ -121,7 +121,7 @@ def _segment(
     return head.encode() + quoted(net) + f') (uuid "{uid}"))'.encode()
 
 
-def _via(at: tuple[float, float], net: str, uid: str) -> bytes:
+def via_node(at: tuple[float, float], net: str, uid: str) -> bytes:
     head = (
         f"(via (at {format_number(at[0])} {format_number(at[1])})"
         f" (size {format_number(VIA_SIZE_MM)}) (drill {format_number(VIA_DRILL_MM)})"
@@ -283,9 +283,11 @@ def _planned(path: str, original: bytes, encoded: str, minimum: float) -> tuple[
             kind = "via" if piece.start == piece.end else "segment"
             uid = entity_uuid(path, original, operation, f"route{route.index}:{kind}{step}")
             nodes.append(
-                _via(piece.start, route.net, uid)
+                via_node(piece.start, route.net, uid)
                 if kind == "via"
-                else _segment(piece.start, piece.end, route.width, piece.layers[0], route.net, uid)
+                else segment_node(
+                    piece.start, piece.end, route.width, piece.layers[0], route.net, uid
+                )
             )
             created.append({"kind": kind, "uuid": uid})
         segments = len(copper.pieces) - copper.vias

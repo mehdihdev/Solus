@@ -30,6 +30,8 @@ HOLE_MM = 0.25
 VIA_RADIUS_MM = 0.3
 #: A via costs as much as this much track, so a path changes side only when it must.
 VIA_COST_MM = 6.0
+#: How far from a pad `via_beside` looks.
+VIA_REACH_MM = 3.0
 #: Search steps one call may cost, all routes and tries together: about two seconds.
 MAX_STEPS = 500_000
 MAX_CELLS = 400_000
@@ -240,17 +242,23 @@ class _Blocked:
     track: dict[str, set[int]]
     via: set[int]
     edge: int
+    via_edge: int
 
     def cell(self, grid: Grid, cell: int, layer: str) -> bool:
-        return cell in self.track[layer] or self.beyond(grid, cell)
+        return cell in self.track[layer] or self.beyond(grid, cell, self.edge)
 
-    def beyond(self, grid: Grid, cell: int) -> bool:
-        """Nearer the board's edge than half the track allows."""
-        row, column = divmod(cell, grid.columns)
-        return not (
-            self.edge <= column < grid.columns - self.edge
-            and self.edge <= row < grid.rows - self.edge
+    def hole(self, grid: Grid, cell: int) -> bool:
+        """Whether a via may not go here."""
+        return (
+            cell in self.via
+            or any(cell in covered for covered in self.track.values())
+            or self.beyond(grid, cell, self.via_edge)
         )
+
+    def beyond(self, grid: Grid, cell: int, edge: int) -> bool:
+        """Nearer the board's edge than half the copper's width, `edge` cells, allows."""
+        row, column = divmod(cell, grid.columns)
+        return not (edge <= column < grid.columns - edge and edge <= row < grid.rows - edge)
 
 
 def _blocked(grid: Grid, shapes: Iterable[Shape], net: str, width: float) -> _Blocked:
@@ -264,7 +272,29 @@ def _blocked(grid: Grid, shapes: Iterable[Shape], net: str, width: float) -> _Bl
             tracks[layer] |= grid.covered(shape, width / 2 + max(CLEARANCE_MM, HOLE_MM
                                           if shape.net is None else 0.0))  # fmt: skip
         vias |= grid.covered(shape, VIA_RADIUS_MM + HOLE_MM)
-    return _Blocked(tracks, vias, math.ceil(width / 2 / grid.step))
+    edges = (math.ceil(half / grid.step - 1e-9) for half in (width / 2, VIA_RADIUS_MM))
+    return _Blocked(tracks, vias, *edges)
+
+
+def via_beside(
+    grid: Grid, shapes: Iterable[Shape], pad: PadView, width: float
+) -> tuple[Spot, ...] | None:
+    """The shortest straight track from a one-sided pad to a clear via: its points, or None."""
+    blocked = _blocked(grid, shapes, pad.net or "", width)
+    (layer,) = pad.copper_layers
+    row, column = divmod(grid.nearest((pad.x_mm, pad.y_mm)), grid.columns)
+    open_ways = list(_MOVES)
+    for count in range(1, int(VIA_REACH_MM / grid.step) + 1):
+        for dx, dy in tuple(open_ways):
+            x, y = column + dx * count, row + dy * count
+            cell = y * grid.columns + x
+            inside = 0 <= x < grid.columns and 0 <= y < grid.rows
+            if not inside or blocked.cell(grid, cell, layer):
+                open_ways.remove((dx, dy))
+            elif not blocked.hole(grid, cell):
+                centre, start = (pad.x_mm, pad.y_mm), grid.at(row * grid.columns + column)
+                return (*dict.fromkeys((centre, start)), grid.at(cell))
+    return None
 
 
 def find_path(
@@ -337,10 +367,9 @@ def _next(
         following = cell + dy * grid.columns + dx
         if following == target or not blocked.cell(grid, following, layer):
             yield (following, layer), math.sqrt(2) if dx and dy else 1.0
-    if cell not in blocked.via:
+    if not blocked.hole(grid, cell):
         other = COPPER[1] if layer == COPPER[0] else COPPER[0]
-        if not blocked.cell(grid, cell, other):
-            yield (cell, other), VIA_COST_MM / grid.step
+        yield (cell, other), VIA_COST_MM / grid.step
 
 
 def _corners(grid: Grid, cells: list[_Cell]) -> list[_Cell]:
