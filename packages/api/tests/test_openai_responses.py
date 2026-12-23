@@ -57,6 +57,8 @@ def _fake_openai_cls(
 ) -> type:
     async def replay() -> AsyncIterator[object]:
         for event in script:
+            if isinstance(event, Exception):
+                raise event
             yield event
 
     class FakeResponses:
@@ -528,3 +530,17 @@ async def test_http_429_quota_and_retry_after_reach_adapter(
         assert failure.value.retry_after_seconds == 8.0
     assert failure.value.__suppress_context__ and failure.value.__cause__ is None
     assert "private" not in str(failure.value)
+
+
+@pytest.mark.parametrize("before", [[], [_delta("half")]])
+async def test_a_stream_that_times_out_is_a_transient_failure(
+    monkeypatch: pytest.MonkeyPatch, before: list[object]
+) -> None:
+    """SOLUSDEV-341 live run: the SDK lets a mid-stream `httpx.ReadTimeout` through as itself, so
+    the gateway never retried it and the whole turn failed."""
+    import httpx
+    from solus_api.orchestration.providers import ProviderTransientError
+
+    with pytest.raises(ProviderTransientError) as raised:
+        await _drive(monkeypatch, [*before, httpx.ReadTimeout("private text")])
+    assert "private text" not in str(raised.value)

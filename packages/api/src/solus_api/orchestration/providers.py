@@ -837,7 +837,7 @@ class AnthropicAdapter(_BaseAdapter):
                     replay = tuple(block.model_dump(exclude_none=True) for block in final.content)
                     usage = usage._replace(provider_items=replay)
                 yield usage
-        except anthropic.APIError as exc:
+        except (anthropic.APIError, httpx.TransportError) as exc:
             raise normalize_provider_error(self.provider, model_name, exc) from None
 
     async def computer_use(
@@ -885,7 +885,7 @@ class AnthropicAdapter(_BaseAdapter):
                 # SDK boundary: the toolset and its result blocks postdate this
                 # SDK's typed params; plain dicts are accepted at runtime.
                 final = await client.messages.create(**cast("Any", request))
-        except anthropic.APIError as exc:
+        except (anthropic.APIError, httpx.TransportError) as exc:
             raise normalize_provider_error(self.provider, model_name, exc) from None
         for block in final.content:
             if block.type == "text" and block.text:
@@ -974,7 +974,7 @@ class OpenAIAdapter(_BaseAdapter):
                 for use in state.uses:
                     yield use
                 yield state.final_usage()
-        except openai.APIError as exc:
+        except (openai.APIError, httpx.TransportError) as exc:  # the SDK leaks a mid-stream timeout
             raise normalize_provider_error(self.provider, model_name, exc) from None
 
 
