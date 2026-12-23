@@ -21,6 +21,10 @@ class PadView:
     net: str | None
     identity: str | None
     size_mm: tuple[float, float] = (0.0, 0.0)
+    #: As the file has it: the pad's own turn with its footprint's already in it.
+    angle_deg: float = 0.0
+    #: Half the width and height that hold all its copper, drawn shapes and offset included.
+    half_mm: tuple[float, float] = (0.0, 0.0)
 
     @property
     def copper_layers(self) -> tuple[str, ...]:
@@ -88,8 +92,32 @@ def _copper(layers: Node) -> tuple[str, ...]:
     return tuple(dict.fromkeys(expanded))
 
 
+def _pad_half(pad: Node, size: tuple[float, float]) -> tuple[float, float]:
+    """A custom pad's `size` is only its anchor, and a drill offset moves the copper off centre:
+    the half extents, about the pad's own position, that hold everything it draws."""
+    x, y = size[0] / 2, size[1] / 2
+    for drill in children(pad, "drill"):
+        for offset in children(drill, "offset"):
+            dx, dy = _numbers(offset, 2)
+            x, y = x + abs(dx), y + abs(dy)
+    for shapes in children(pad, "primitives"):
+        for shape in shapes.children[1:]:
+            points = [
+                _numbers(xy, 2) for pts in children(shape, "pts") for xy in children(pts, "xy")
+            ]
+            for name in ("start", "mid", "end", "center"):
+                points += [_numbers(point, 2) for point in children(shape, name)]
+            line = sum(_numbers(width, 1)[0] for width in children(shape, "width")) / 2
+            if head(shape) == "gr_circle" and len(points) == 2:
+                end, center = points  # in the order the names are read above
+                line, points = line + math.dist(end, center), [center]
+            x = max([x, *(abs(point[0]) + line for point in points)])
+            y = max([y, *(abs(point[1]) + line for point in points)])
+    return x, y
+
+
 def _pad(pad: Node, x: float, y: float, rotation: float) -> PadView:
-    px, py, _ = _at(pad)
+    px, py, angle = _at(pad)
     turn = math.radians(rotation)
     sin, cos = math.sin(turn), math.cos(turn)
     layers = children(pad, "layers")
@@ -106,6 +134,8 @@ def _pad(pad: Node, x: float, y: float, rotation: float) -> PadView:
         value(nets[0]) if nets and nets[0].children[1:] else None,
         direct_uuid(pad),
         size,
+        angle,
+        _pad_half(pad, size),
     )
 
 
@@ -132,11 +162,15 @@ def _footprint(node: Node) -> FootprintView:
     )
 
 
+def all_footprints(data: bytes) -> list[FootprintView]:
+    """Every footprint, placeholders and shared references included."""
+    return [_footprint(node) for node in children(board_document(data), "footprint")]
+
+
 def footprints(data: bytes) -> dict[str, FootprintView]:
     """Footprints by reference (placeholder REF** footprints are not addressable)."""
     result: dict[str, FootprintView] = {}
-    for node in children(board_document(data), "footprint"):
-        view = _footprint(node)
+    for view in all_footprints(data):
         if view.reference != "REF**":
             result[view.reference] = view
     return result

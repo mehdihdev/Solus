@@ -62,6 +62,10 @@ DESCRIPTIONS = {
     "value, nets and pad identities are kept. Requires the board's current fingerprint and "
     "approval; dry_run writes nothing.",
     "add_tracks": "Route copper between two pads of the same net, at most 20 routes per call. "
+    "Leave waypoints out and a clear path is found around the other nets, with vias if needed: "
+    "send every connection of the board in one call, ground included, once the parts are placed "
+    "and before add_zone. A track cannot be removed here, so a call with any route that touches "
+    "another net or finds no path is refused whole, naming it. "
     'routes is [{"start":{"reference":"J1","pad":"1"},"end":{"reference":"J2","pad":"1"},'
     '"waypoints":[{"x_mm":112.5,"y_mm":96,"via":false}],"width_mm":0.2}]. pad must be a '
     "string. Every segment (pad centre to first waypoint, between waypoints, last waypoint to "
@@ -137,7 +141,7 @@ def _guard(
         except DevelopmentError as exc:
             # FastMCP turns exceptions into isError, which the companion maps to
             # a failed ToolResult. A plain refusal dict would look successful.
-            raise ValueError(refusal_message(exc.reason)) from None
+            raise ValueError(refusal_message(exc.reason, exc.detail)) from None
         except (OSError, RecursionError, ValueError, IndexError, KeyError, TypeError):
             # Never let a raw exception message (it can quote design text) reach the model.
             raise ValueError(refusal_message("guard_failed")) from None

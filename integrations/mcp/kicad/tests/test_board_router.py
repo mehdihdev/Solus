@@ -1,0 +1,170 @@
+"""Paths found for tracks: clear of other nets, in reasonable time, or an honest refusal."""
+
+import random
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from board_support import board_with, footprint  # isort: skip
+from test_board_tracks import BOARD, call, clear_of_other_nets, nodes, route  # isort: skip
+from solus.development import board_tracks
+from solus.development.board_router import Shape, board_copper
+from solus.development.models import DevelopmentError
+from solus.refusals import refusal_message
+
+
+def outline(left: float, top: float, right: float, bottom: float) -> str:
+    return (
+        f"\t(gr_rect (start {left} {top}) (end {right} {bottom})"
+        ' (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "edge"))\n'
+    )
+
+
+def sensor(at: str = "20 20") -> str:
+    """A BME280-like LGA-8: 0.65 mm pitch, 0.35 x 0.5 mm pads, two rows."""
+    nets = ["GND", "VDD", "SDA", "SCL", "GND", "VDD", "GND", "VDD"]
+    spots = [(-0.975 + 0.65 * n, 1.0) for n in range(4)]
+    spots += [(0.975 - 0.65 * n, -1.0) for n in range(4)]
+    pads = "".join(
+        f'(pad "{n}" smd rect (at {x:.3f} {y}) (size 0.35 0.5) (layers "F.Cu" "F.Mask")'
+        f' (net "{net}") (uuid "u-p{n}"))'
+        for n, ((x, y), net) in enumerate(zip(spots, nets, strict=True), 1)
+    )
+    return (
+        f'\t(footprint "S:LGA8" (layer "F.Cu") (uuid "u-u1") (at {at})'
+        f' (property "Reference" "U1" (at 0 0 0) (layer "F.SilkS") (uuid "u-u1r")){pads})\n'
+    )
+
+
+@pytest.fixture
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    board_tracks._planned.cache_clear()
+    return tmp_path
+
+
+def lay(workspace: Path, data: bytes, *routes: dict[str, Any]) -> bytes:
+    (workspace / BOARD).write_bytes(data)
+    call(*routes, data=data)
+    return (workspace / BOARD).read_bytes()
+
+
+SENSOR_BOARD = board_with(
+    outline(10, 10, 32, 30),
+    sensor(),
+    footprint("R1", "u-r1", at="27 16", nets=("VDD", "SDA")),
+    footprint("R2", "u-r2", at="27 24", nets=("VDD", "SCL")),
+    footprint("C1", "u-c1", at="14 16 90", nets=("VDD", "GND")),
+)
+SENSOR_ROUTES = [
+    route(("U1", "3"), ("R1", "2")),
+    route(("U1", "4"), ("R2", "2")),
+    route(("U1", "8"), ("C1", "1")),
+    route(("U1", "7"), ("C1", "2")),
+    route(("U1", "6"), ("U1", "8")),
+    route(("U1", "2"), ("C1", "1")),
+    route(("U1", "1"), ("C1", "2")),
+    route(("U1", "5"), ("U1", "7")),
+    route(("R1", "1"), ("U1", "8")),
+    route(("R2", "1"), ("R1", "1")),
+]
+
+
+def test_a_fine_pitch_sensor_is_routed_whole_and_clear(workspace: Path) -> None:
+    began = time.monotonic()
+    routed = lay(workspace, SENSOR_BOARD, *SENSOR_ROUTES)
+    assert time.monotonic() - began < 8  # a preview may take 10 s
+    assert clear_of_other_nets(routed)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_boards_are_clear_or_refused(workspace: Path, seed: int) -> None:
+    pick = random.Random(seed)
+    spots = [(15 + 6 * x, 15 + 5 * y) for x in range(4) for y in range(3)]
+    parts = [
+        footprint(
+            f"R{n}", f"u-{n}", at=f"{x} {y} {pick.choice([0, 90, 180, 270])}",
+            nets=(pick.choice("ABCD"), pick.choice("ABCD")),
+        )
+        for n, (x, y) in enumerate(spots, 1)
+    ]  # fmt: skip
+    data = board_with(outline(10, 10, 40, 32), *parts)
+    pads: dict[str, list[tuple[str, str]]] = {}
+    for view in board_tracks.footprints(data).values():
+        for pad in view.pads:
+            pads.setdefault(pad.net or "", []).append((view.reference, pad.number))
+    routes = [route(a, b) for net in pads.values() for a, b in zip(net, net[1:], strict=False)]
+    try:
+        routed = lay(workspace, data, *routes[:20])
+    except DevelopmentError as refused:
+        assert refused.reason == "route_blocked" and " to " in refused.detail
+        assert (workspace / BOARD).read_bytes() == data
+        return
+    assert clear_of_other_nets(routed)
+
+
+def test_a_wall_on_one_side_is_crossed_with_two_vias(workspace: Path) -> None:
+    wall = (
+        '\t(segment (start 20 10.2) (end 20 29.8) (width 0.3) (layer "F.Cu") (net "W")'
+        ' (uuid "w"))\n'
+    )
+    data = board_with(
+        outline(10, 10, 30, 30),
+        footprint("R1", "u-r1", at="14 20", nets=("X", "A")),
+        footprint("R2", "u-r2", at="26 20", nets=("A", "Y")),
+        wall,
+    )
+    routed = lay(workspace, data, route(("R1", "2"), ("R2", "1")))
+    assert len(nodes(workspace, "via")) == 2 and clear_of_other_nets(routed)
+
+    both = data.replace(
+        wall.encode(), (wall + wall.replace("F.Cu", "B.Cu").replace('"w"', '"w2"')).encode()
+    )
+    with pytest.raises(DevelopmentError) as refused:
+        lay(workspace, both, route(("R1", "2"), ("R2", "1")))
+    assert (refused.value.reason, refused.value.detail) == ("route_blocked", "R1.2 to R2.1")
+    message = refusal_message(refused.value.reason, refused.value.detail)
+    assert message.startswith("route_blocked: R1.2 to R2.1: this route")
+
+
+def test_tracks_and_vias_keep_off_the_board_edge(workspace: Path) -> None:
+    routed = lay(workspace, SENSOR_BOARD, *SENSOR_ROUTES)
+    for shape in board_copper(routed):
+        if shape.half is None:
+            for x, y in (shape.start, shape.end):
+                assert 10.5 <= x - shape.reach and x + shape.reach <= 31.5
+                assert 10.5 <= y - shape.reach and y + shape.reach <= 29.5
+
+
+def test_a_turned_pad_is_measured_as_kicad_draws_it() -> None:
+    long_pad = Shape("N", ("F.Cu",), (0, 0), (0, 0), 0.0, (2.0, 0.5), 90.0)
+    assert long_pad.distance((0, 3)) == pytest.approx(1.0)
+    assert long_pad.distance((3, 0)) == pytest.approx(2.5)
+    slanted = Shape("N", ("F.Cu",), (0, 0), (0, 0), 0.0, (2.0, 0.1), 45.0)
+    assert slanted.distance((1, -1)) < 0 < slanted.distance((1, 1))  # KiCad turns y up
+
+
+def test_a_custom_pad_counts_everything_it_draws() -> None:
+    # Live 2026-12-23: a solder jumper's pads are custom shapes around a 1 x 0.5 mm anchor.
+    drawn = (
+        '(pad "1" smd custom (at -0.825 0) (size 1 0.5) (layers "F.Cu") (primitives'
+        " (gr_circle (center 0 0.25) (end 0.5 0.25) (width 0) (fill yes))"
+        " (gr_poly (pts (xy 0.6 -0.75) (xy 0 -0.75) (xy 0 0.75)) (width 0.1) (fill yes)))"
+    )
+    plain = (
+        '(pad "1" smd roundrect (at -0.825 0) (size 0.8 0.95) (layers "F.Cu" "F.Mask" "F.Paste")'
+    )
+    part = footprint("R1", "u-r1")
+    assert plain in part
+    pad = next(s for s in board_copper(board_with(part.replace(plain, drawn))) if s.net == "N1")
+    assert pad.half == pytest.approx((0.65, 0.8))
+
+
+def test_a_repeated_plan_is_not_searched_again(workspace: Path) -> None:
+    (workspace / BOARD).write_bytes(SENSOR_BOARD)
+    first = call(*SENSOR_ROUTES, data=SENSOR_BOARD, dry_run=True)
+    began = time.monotonic()
+    assert call(*SENSOR_ROUTES, data=SENSOR_BOARD, dry_run=True) == first
+    assert time.monotonic() - began < 0.3

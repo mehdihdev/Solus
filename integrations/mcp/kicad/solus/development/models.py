@@ -12,8 +12,10 @@ MAX_SCHEMATIC_BYTES = 8 * 1024 * 1024
 class DevelopmentError(Exception):
     """A safe stable reason, without paths or design contents."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, detail: str = "") -> None:
         self.reason = reason
+        #: Which of the caller's own arguments it was, already validated (`J1.3 to R1.2`).
+        self.detail = detail
         super().__init__(reason)
 
 

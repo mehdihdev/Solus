@@ -33,6 +33,10 @@ REFUSAL_EXPLANATIONS = {
     "path_escapes_workspace": "the path is outside the linked project workspace",
     "property_not_found": "the symbol has no property with that name",
     "reference_not_found": "no symbol or footprint with that reference exists in the design",
+    "route_blocked": "this route touches another net's copper, or has no clear path; none of the "
+    "routes was written. Leave waypoints out so a clear path is found. If there still is none, "
+    "move or turn the parts so their pads face each other, or give them more room, and route "
+    "again",
     "stale_plan": "the design or library changed since it was read; read it again and retry",
     "unsupported_board_version": "the board file is older than KiCad 10's format; open it in "
     "KiCad 10 and save it, then retry",
@@ -42,6 +46,8 @@ REFUSAL_EXPLANATIONS = {
 }
 
 
-def refusal_message(reason: str) -> str:
+def refusal_message(reason: str, detail: str = "") -> str:
     explanation = REFUSAL_EXPLANATIONS.get(reason)
+    if explanation and detail:
+        explanation = f"{detail}: {explanation}"
     return f"{reason}: {explanation}" if explanation else reason

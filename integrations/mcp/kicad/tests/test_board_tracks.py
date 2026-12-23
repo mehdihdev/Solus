@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from board_support import board_with, footprint  # isort: skip
+from solus.development.board_router import board_copper
 from solus.development.board_structural import board_document
 from solus.development.board_tracks import add_tracks
 from solus.development.models import DevelopmentError, fingerprint
@@ -48,6 +49,25 @@ def call(*routes: dict[str, Any], data: bytes = DATA, dry_run: bool = False) -> 
     )
 
 
+def clear_of_other_nets(data: bytes, least: float = 0.2) -> bool:
+    """Every track and via keeps `least` from other nets' copper, sampled along its length."""
+    copper = board_copper(data)
+    laid = [shape for shape in copper if shape.half is None]
+    return all(
+        other.distance(
+            (
+                shape.start[0] + (shape.end[0] - shape.start[0]) * part / 200,
+                shape.start[1] + (shape.end[1] - shape.start[1]) * part / 200,
+            )
+        )
+        >= shape.reach + least - 1e-3
+        for shape in laid
+        for other in copper
+        if other.net != shape.net and set(other.layers) & set(shape.layers)
+        for part in range(201)
+    )
+
+
 def nodes(workspace: Path, name: str) -> list[Any]:
     return children(board_document((workspace / BOARD).read_bytes()), name)
 
@@ -76,10 +96,22 @@ def test_a_45_degree_route_becomes_connected_segments_with_the_net(workspace: Pa
     assert [c["kind"] for c in result["created"]] == ["segment", "segment"]
 
 
-def test_a_straight_route_with_no_waypoints(workspace: Path) -> None:
+def test_with_no_waypoints_the_track_goes_around_another_net(workspace: Path) -> None:
+    # R1.1 and R3.1 are net A at y = 10; R1.2, straight between them, is net B.
     call(route(("R1", "1"), ("R3", "1")))
-    (segment,) = nodes(workspace, "segment")
-    assert point(segment, "start") == (9.175, 10.0) and point(segment, "end") == (29.175, 10.0)
+    segments = nodes(workspace, "segment")
+    assert point(segments[0], "start") == (9.175, 10.0)
+    assert point(segments[-1], "end") == (29.175, 10.0)
+    assert len(segments) > 1 and clear_of_other_nets((workspace / BOARD).read_bytes())
+
+
+def test_a_given_track_through_another_net_is_refused_and_named(workspace: Path) -> None:
+    good = route(("R1", "2"), ("R2", "1"), {"x_mm": 14.825, "y_mm": 14})
+    short = route(("R1", "1"), ("R3", "1"), {"x_mm": 12, "y_mm": 10})
+    with pytest.raises(DevelopmentError) as raised:
+        call(good, short)
+    assert (raised.value.reason, raised.value.detail) == ("route_blocked", "R1.1 to R3.1")
+    assert (workspace / BOARD).read_bytes() == DATA
 
 
 def test_a_via_waypoint_changes_layer_and_ends_on_the_pad_layer(workspace: Path) -> None:
@@ -149,7 +181,8 @@ def test_only_insertions_change_the_board(workspace: Path) -> None:
         (route(("R1", "9"), ("R3", "1")), "not_found"),
         (route(("R1", "1"), ("R3", "1"), {"x_mm": 12, "y_mm": 11}), "invalid_geometry"),
         (route(("R1", "1"), ("R3", "1"), {"x_mm": 9.175, "y_mm": 10}), "invalid_geometry"),
-        (route(("R1", "2"), ("C1", "1")), "invalid_geometry"),  # F.Cu cannot end on a B.Cu pad
+        # F.Cu cannot end on a B.Cu pad
+        (route(("R1", "2"), ("C1", "1"), {"x_mm": 14, "y_mm": 10}), "invalid_geometry"),
         (route(("R1", "1"), ("R3", "1"), layer="B.Cu"), "invalid_geometry"),
         (route(("R1", "1"), ("R3", "1"), width_mm=0.01), "invalid_geometry"),
         (route(("R1", "1"), ("R3", "1"), width_mm=5), "invalid_geometry"),
