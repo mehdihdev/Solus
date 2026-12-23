@@ -66,6 +66,7 @@ from solus_api.agent.tools.shapes import (
 )
 from solus_api.agent.tools.tool import ToolException
 from solus_api.agent.tools.untrusted import call_display_paths, redact_text, redact_value
+from solus_api.bridge.allowlist import is_kicad_design_write
 from solus_api.models import (
     ConfirmationStatus,
     Conversation,
@@ -172,9 +173,12 @@ def _reasoned_refusal(
         error.code.value,
         required,
     )
-    if not required or error.code not in _REASONED_REFUSALS or reasons is None:
+    # SOLUSDEV-341: the pinned KiCad server's refusal too ("the board file is older than KiCad
+    # 10's format"). Without it SOL gave up on the reviewed tools and wrote the files by hand.
+    reasoned = error.code in _REASONED_REFUSALS or is_kicad_design_write(str(name))
+    if not required or not reasoned or reasons is None:
         return False
-    reasons.append(error.message[:_SUMMARY_CAP])
+    reasons.append(redact_text(_single_line(error.message, _SUMMARY_CAP)))
     return True
 
 

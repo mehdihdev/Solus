@@ -52,6 +52,7 @@ def read_netlist(data: bytes) -> Netlist:
     root = _root(data)
     values: dict[str, str] = {}
     unpopulated: set[str] = set()
+    from_power: set[str] = set()
     for part in root.findall("components/comp"):
         reference = part.get("ref") or ""
         values[reference] = part.findtext("value") or ""
@@ -59,7 +60,7 @@ def read_netlist(data: bytes) -> Netlist:
             unpopulated.add(reference)
         source = part.find("libsource")
         if source is not None and source.get("lib") == "power":
-            unpopulated.add(reference)  # a power port or PWR_FLAG: a drawing mark, not a part
+            from_power.add(reference)
     nets: dict[str, tuple[Pin, ...]] = {}
     for net in root.findall("nets/net"):
         pins = tuple(
@@ -67,6 +68,10 @@ def read_netlist(data: bytes) -> Netlist:
             for node in net.findall("node")
         )
         nets[net.get("name") or ""] = pins
+    # A power port or PWR_FLAG is a drawing mark, not a part. A library's name proves nothing on
+    # its own (a team may call its regulators "power"), so the mark's single pin is required too.
+    joined = [pin.reference for pins in nets.values() for pin in pins]
+    unpopulated |= {reference for reference in from_power if joined.count(reference) == 1}
     if len(values) > MAX_PARTS or sum(map(len, nets.values())) > MAX_PINS:
         raise DevelopmentError("file_too_large")
     return Netlist(values, nets, frozenset(unpopulated))

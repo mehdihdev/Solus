@@ -152,3 +152,42 @@ def test_no_other_mark_is_a_reference(name: str) -> None:
 
     with pytest.raises(DevelopmentError, match="unsupported_value"):
         reference(name)
+
+
+# ── a new sheet in a new folder ─────────────────────────────────────────────────────────────
+
+
+def _sheet(path: str, **changes: Any) -> dict[str, Any]:
+    from solus.development.schematic import create_schematic
+
+    return create_schematic(path, "New", True, **changes)
+
+
+def test_a_new_sheet_makes_its_folder_and_its_preview_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Live 2026-12-23: "in a new folder" was refused, and SOL hand-wrote the files instead.
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(tmp_path))
+    assert _sheet("a/b/new.kicad_sch", dry_run=True)["dry_run"] is True
+    assert list(tmp_path.iterdir()) == []
+    assert _sheet("a/b/new.kicad_sch")["changed"] is True
+    assert (tmp_path / "a/b/new.kicad_sch").is_file()
+    with pytest.raises(DevelopmentError, match="already_exists"):
+        _sheet("a/b/new.kicad_sch")
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_new_sheet_never_goes_through_a_link_or_out_of_the_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / "link").symlink_to(outside)
+    (root / "file").write_text("x")
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(root))
+    for path in ("link/new.kicad_sch", "link/deep/new.kicad_sch", "../new.kicad_sch",
+                 "file/new.kicad_sch"):  # fmt: skip
+        with pytest.raises(DevelopmentError):
+            _sheet(path, dry_run=dry_run)
+    assert list(outside.iterdir()) == []

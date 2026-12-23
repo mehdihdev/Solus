@@ -85,6 +85,18 @@ def test_a_power_flag_is_a_drawing_mark_not_an_unmodelled_part() -> None:
     assert build_circuit(parts, parse_bench(i2c_bench()), None).not_simulated == []
 
 
+def test_a_real_part_from_a_library_called_power_is_still_reported() -> None:
+    regulator = (
+        breakout()
+        .replace(b"</components>", b'<comp ref="U2"><value>LDO</value>'
+                 b'<libsource lib="power" part="LDO"/></comp></components>')
+        .replace(b'name="+3V3">', b'name="+3V3"><node ref="U2" pin="1"/>')
+        .replace(b'name="GND">', b'name="GND"><node ref="U2" pin="2"/>')
+    )  # fmt: skip
+    circuit = build_circuit(read_netlist(regulator), parse_bench(i2c_bench()), None)
+    assert [part["reference"] for part in circuit.not_simulated] == ["U2"]
+
+
 # ── values ──────────────────────────────────────────────────────────────────────────────────
 
 

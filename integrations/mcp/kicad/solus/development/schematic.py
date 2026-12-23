@@ -3,7 +3,7 @@
 from dataclasses import asdict
 from typing import Any
 
-from solus.development.commit import parent_directory, read_at, read_schematic
+from solus.development.commit import absent, read_schematic
 from solus.development.common import (
     entity_uuid,
     finish,
@@ -20,6 +20,7 @@ from solus.development.common import (
 from solus.development.geometry import project_pin
 from solus.development.library import LibraryResolver, _pins, find_symbol, installed_library_root
 from solus.development.models import DevelopmentError, Point, fingerprint, validate_fingerprint
+from solus.development.models import schematic_path as valid_sheet_path
 from solus.development.plan import MutationPlan
 from solus.development.structural import children, document, insert_nodes
 from solus.development.structural import value as node_value
@@ -32,9 +33,8 @@ def create_schematic(
     if expected_absent is not True:
         raise DevelopmentError("already_exists")
     text(title, 120)
-    with parent_directory(workspace(), schematic_path) as (directory, name):
-        if read_at(directory, name) is not None:
-            raise DevelopmentError("already_exists")
+    if not absent(workspace(), valid_sheet_path(schematic_path)):
+        raise DevelopmentError("already_exists")
     operation = {"operation": "create_schematic", "title": title}
     identity = entity_uuid(schematic_path, None, operation, "sheet")
     proposed = (
