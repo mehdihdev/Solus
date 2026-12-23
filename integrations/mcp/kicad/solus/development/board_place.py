@@ -1,8 +1,10 @@
 """`place_footprints`: move, rotate and flip named footprints; nothing else about them changes."""
 
+import math
 from typing import Any
 
 from solus.development.board_common import original_board
+from solus.development.board_courtyard import first_overlap
 from solus.development.board_inputs import (
     batch,
     board_reference,
@@ -69,5 +71,11 @@ def place_footprints(
     after = footprints(proposed)
     if any(_kept(views[e["reference"]]) != _kept(after[e["reference"]]) for e in normalized):
         raise DevelopmentError("guard_failed")
+    clash = first_overlap(proposed, replacements)
+    if clash is not None:
+        apart = math.ceil(clash.by_mm * 100) / 100
+        raise DevelopmentError(
+            "courtyards_overlap", f"{clash.first} and {clash.second}, by {format_number(apart)} mm"
+        )
     operation = {"operation": "place_footprints", "placements": normalized}
     return finish(MutationPlan.build(path, original, proposed, operation, rows), dry_run, [])

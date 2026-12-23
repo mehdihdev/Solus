@@ -308,8 +308,8 @@ def _length(
     stop = _number(bench.get("stop_s", usual), "stop_s", 1e-6, MAX_STOP_S)
     earliest = max((settled, *(signal.start_s for signal in signals)))
     if stop <= earliest:
-        stop = max(usual, 2 * earliest)  # a run that ends before anything settles tests nothing
-        stop = min(stop, MAX_STOP_S)
+        # a run that ends before anything settles tests nothing
+        stop = usual if usual > earliest else min(2 * earliest, MAX_STOP_S)
         if stop <= earliest:
             _refuse("stop_s", f"must be later than {earliest:g} s, when the supplies have settled")
     step = min([stop / 1000, *(1 / (STEPS_PER_CYCLE * signal.freq_hz) for signal in signals)])

@@ -35,7 +35,8 @@ from solus.development.board_router import (
     via,
 )
 from solus.development.board_structural import insert_board_nodes
-from solus.development.common import entity_uuid, finish, format_number, quoted
+from solus.development.commit import read_project
+from solus.development.common import entity_uuid, finish, format_number, quoted, workspace
 from solus.development.models import DevelopmentError
 from solus.development.plan import MutationPlan
 
@@ -45,6 +46,8 @@ VIA_SIZE_MM = 0.6
 VIA_DRILL_MM = 0.3
 MAX_WAYPOINTS = 16
 _TOLERANCE = 1e-6
+#: KiCad's own minimum, for a project that sets none.
+DEFAULT_MINIMUM_MM = 0.2
 _ROUTE_KEYS = {"start", "end"}
 _OPTIONAL = frozenset({"width_mm", "layer", "waypoints"})
 #: How often the routes are tried in a new order after one of them found no way through.
@@ -244,14 +247,32 @@ def _found(original: bytes, copper: list[Shape], order: list[_Route]) -> dict[in
     raise DevelopmentError("route_blocked", route.label)
 
 
+def minimum_width_mm(path: str) -> float:
+    """The project's own `min_track_width`; KiCad's default when it sets none that can be read."""
+    data = read_project(workspace(), path.removesuffix(".kicad_pcb") + ".kicad_pro")
+    try:
+        rules = json.loads(data or b"{}")["board"]["design_settings"]["rules"]
+        minimum = rules["min_track_width"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return DEFAULT_MINIMUM_MM
+    if type(minimum) not in (int, float) or not 0 <= minimum <= WIDTH_RANGE_MM[1]:
+        return DEFAULT_MINIMUM_MM
+    return float(minimum)
+
+
 @lru_cache(maxsize=2)
-def _planned(path: str, original: bytes, encoded: str) -> tuple[bytes, str, str]:
+def _planned(path: str, original: bytes, encoded: str, minimum: float) -> tuple[bytes, str, str]:
     """The new board, what was created and the preview rows (JSON, so a cached one is never
     shared). Cached: a preview, its repeat and the write itself ask for the same routes."""
     specs = json.loads(encoded)
     operation = {"operation": "add_tracks", "routes": specs}
     views = footprints(original)
     routes = [_asked(views, spec, index) for index, spec in enumerate(specs)]
+    for route in routes:
+        if route.width < minimum - _TOLERANCE:
+            raise DevelopmentError(
+                "track_too_thin", f"{route.label}, at least {format_number(minimum)} mm"
+            )
     laid = _all_laid(original, routes)
     nodes: list[bytes] = []
     created: list[dict[str, Any]] = []
@@ -291,7 +312,7 @@ def add_tracks(
         encoded = json.dumps(specs)
     except (TypeError, ValueError):  # not JSON, so not an argument a caller sent
         raise DevelopmentError("unsupported_value") from None
-    proposed, created, rows = _planned(path, original, encoded)
+    proposed, created, rows = _planned(path, original, encoded, minimum_width_mm(path))
     plan = MutationPlan.build(
         path, original, proposed, {"operation": "add_tracks", "routes": specs}, json.loads(rows)
     )

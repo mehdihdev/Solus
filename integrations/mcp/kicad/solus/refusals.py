@@ -11,6 +11,8 @@ REFUSAL_EXPLANATIONS = {
     "already_exists": "the target already exists; nothing was written",
     "ambiguous_target": "the reference, pin or pad is not unique in the design or library",
     "cli_failed": "the installed kicad-cli failed to run the check",
+    "courtyards_overlap": "these two parts would sit in each other's courtyard, which fails the "
+    "design rules check; no part was moved. Place them at least that much further apart",
     "file_too_large": "the file exceeds the size limit this tool will read",
     "guard_failed": "the file could not be read or written safely; nothing was changed",
     "invalid_arguments": "the arguments do not match the tool's schema",
@@ -38,6 +40,8 @@ REFUSAL_EXPLANATIONS = {
     "move or turn the parts so their pads face each other, or give them more room, and route "
     "again",
     "stale_plan": "the design or library changed since it was read; read it again and retry",
+    "track_too_thin": "the board's design rules allow no thinner track; no route was written. "
+    "Use at least that width, or leave width_mm out",
     "unsupported_board_version": "the board file is older than KiCad 10's format; open it in "
     "KiCad 10 and save it, then retry",
     "unsupported_symbol": "the symbol or schematic uses a construct this tool cannot edit "

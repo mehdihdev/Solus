@@ -165,9 +165,8 @@ def test_a_bad_bench_is_refused_by_field(change: dict[str, Any], path: str) -> N
 
 def test_a_run_too_short_to_test_anything_is_given_its_usual_length() -> None:
     # Live 2026-12-23: SOL asked for a few signal periods, forgetting the supply's ramp, each time.
-    short = parse_bench(i2c_bench(stop_s=1e-5))
-    assert short.stop_s == parse_bench(i2c_bench()).stop_s > 1e-3
-    assert parse_bench(i2c_bench(stop_s=0.02)).stop_s == 0.02
+    assert parse_bench(i2c_bench(stop_s=1e-5)).stop_s == parse_bench(i2c_bench()).stop_s > 1.5e-3
+    assert parse_bench(i2c_bench(stop_s=0.002)).stop_s == 0.002
 
 
 def test_a_refusal_never_repeats_the_bench_text() -> None:

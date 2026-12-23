@@ -60,8 +60,9 @@ DESCRIPTIONS = {
     'placements is [{"reference":"J1","x_mm":116,"y_mm":88,"rotation_deg":0,"side":"back"}]: '
     "x_mm/y_mm is the footprint origin in board mm (0-1000), rotation_deg is 0, 90, 180 or 270 "
     'as KiCad stores it, side is "front" or "back" (back is KiCad\'s exact flip). Reference, '
-    "value, nets and pad identities are kept. Requires the board's current fingerprint and "
-    "approval; dry_run writes nothing.",
+    "value, nets and pad identities are kept. Parts whose courtyards would overlap are refused, "
+    "naming the two. Requires the board's current fingerprint and approval; dry_run "
+    "writes nothing.",
     "add_tracks": "Route copper between two pads of the same net, at most 20 routes per call. "
     "Leave waypoints out and a clear path is found around the other nets, with vias if needed: "
     "send every connection of the board in one call, ground included, once the parts are placed "
@@ -73,7 +74,8 @@ DESCRIPTIONS = {
     'end pad) must be horizontal, vertical or exactly 45 degrees. A waypoint with "via":true '
     "places a 0.6/0.3 mm via and switches F.Cu/B.Cu there. The route starts on the start pad's "
     'copper layer (optional "layer":"F.Cu"|"B.Cu" for through-hole pads) and must end on a '
-    "layer the end pad has. width_mm is 0.1-2.0, default 0.2. Requires the board's current "
+    "layer the end pad has. width_mm is 0.1-2.0 but not under the "
+    "project's own minimum (0.2 unless it sets another), default 0.2. Requires the board's current "
     "fingerprint and approval; dry_run writes nothing.",
     "add_zone": 'Pour copper on one layer. net is an existing net name; layer is "F.Cu" or '
     '"B.Cu". The zone covers the board outline inset 0.5 mm (clearance 0.25 mm, minimum width '

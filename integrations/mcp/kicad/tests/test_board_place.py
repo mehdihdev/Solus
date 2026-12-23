@@ -156,3 +156,59 @@ def test_unsupported_footprint_content_is_refused_without_a_partial_write(
         call(placement("R2"), placement("R1"), expected=fingerprint(broken))
     assert raised.value.reason == "unsupported_symbol"
     assert (workspace / BOARD).read_bytes() == broken
+
+
+def yard(x0: float, y0: float, x1: float, y1: float, layer: str = "F.CrtYd") -> str:
+    return (
+        f"(fp_rect (start {x0} {y0}) (end {x1} {y1}) (stroke (width 0.05) (type solid))"
+        f' (fill no) (layer "{layer}"))'
+    )
+
+
+def with_yard(part: str, *shapes: str) -> str:
+    return part.replace("\t\t(pad", "".join(f"\t\t{shape}\n" for shape in shapes) + "\t\t(pad", 1)
+
+
+def crowded(workspace: Path, *shapes: str) -> bytes:
+    data = board_with(
+        with_yard(footprint("R1", "u-r1", at="10 10"), yard(-1.5, -0.75, 1.5, 0.75)),
+        with_yard(footprint("R2", "u-r2", at="20 10"), *shapes),
+    )
+    (workspace / BOARD).write_bytes(data)
+    return data
+
+
+def test_a_part_put_in_anothers_courtyard_is_refused_and_nothing_moves(workspace: Path) -> None:
+    """Live 2026-12-23: a capacitor went under the sensor's edge, and tracks cannot be undone."""
+    data = crowded(workspace, yard(-1.5, -0.75, 1.5, 0.75))
+    with pytest.raises(DevelopmentError) as refused:
+        call(placement(x_mm=18, y_mm=11, side="front"), expected=fingerprint(data))
+    # turned upright, R1 reaches x 18.75; R2 starts at 18.5
+    assert (refused.value.reason, refused.value.detail) == (
+        "courtyards_overlap",
+        "R1 and R2, by 0.25 mm",
+    )
+    assert (workspace / BOARD).read_bytes() == data
+
+
+@pytest.mark.parametrize(
+    ("change", "shapes"),
+    [
+        ({"x_mm": 17.75, "side": "front"}, [yard(-1.5, -0.75, 1.5, 0.75)]),  # touching
+        ({"x_mm": 20, "side": "back"}, [yard(-1.5, -0.75, 1.5, 0.75)]),  # on the other side
+        ({"x_mm": 20, "side": "front"}, []),  # R2 has no courtyard
+        (  # a shape that is not a rectangle is the design rules check's to judge
+            {"x_mm": 20, "side": "front"},
+            [
+                "(fp_circle (center 0 0) (end 2 0) (stroke (width 0.05) (type solid))"
+                ' (fill no) (layer "F.CrtYd"))'
+            ],
+        ),
+    ],
+)
+def test_parts_that_do_not_overlap_or_cannot_be_judged_are_placed(
+    workspace: Path, change: dict[str, Any], shapes: list[str]
+) -> None:
+    data = crowded(workspace, *shapes)
+    call(placement(y_mm=10, **change), expected=fingerprint(data))
+    assert (workspace / BOARD).read_bytes() != data

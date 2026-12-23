@@ -237,3 +237,32 @@ def test_stale_fingerprint_is_refused(workspace: Path) -> None:
     with pytest.raises(DevelopmentError) as raised:
         add_tracks(BOARD, "0" * 16 + (":" + "0" * 16) * 3, [route(("R1", "1"), ("R3", "1"))])
     assert raised.value.reason == "stale_plan"
+
+
+@pytest.mark.parametrize(
+    ("project", "width", "least"),
+    [
+        (None, 0.15, "0.2"),  # KiCad's own default, live 2026-12-23: 108 rule errors
+        ('{"board": {"design_settings": {"rules": {"min_track_width": 0.3}}}}', 0.25, "0.3"),
+        ('{"board": {"design_settings": {"rules": {"min_track_width": "x"}}}}', 0.15, "0.2"),
+        ("not json", 0.15, "0.2"),
+        ('{"board": {"design_settings": {"rules": {"min_track_width": 0.1}}}}', 0.15, None),
+        (None, 0.2, None),
+    ],
+)
+def test_a_track_under_the_boards_minimum_is_refused(
+    workspace: Path, project: str | None, width: float, least: str | None
+) -> None:
+    if project is not None:
+        (workspace / BOARD.replace(".kicad_pcb", ".kicad_pro")).write_text(project)
+    asked = route(("R1", "1"), ("R3", "1"), width_mm=width)
+    if least is None:
+        assert call(asked)["changed"]
+        return
+    with pytest.raises(DevelopmentError) as refused:
+        call(asked)
+    assert (refused.value.reason, refused.value.detail) == (
+        "track_too_thin",
+        f"R1.1 to R3.1, at least {least} mm",
+    )
+    assert (workspace / BOARD).read_bytes() == DATA
