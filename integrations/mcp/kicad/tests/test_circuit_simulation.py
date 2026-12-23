@@ -5,6 +5,7 @@ engines installed on this machine and skip without them.
 """
 
 import math
+import time
 from typing import Any
 
 import pytest
@@ -278,6 +279,18 @@ def test_a_wider_trace_has_less_resistance() -> None:
     assert total_ohms(wide) == pytest.approx(0.0945 / 5, rel=0.01)
 
 
+def test_a_board_whose_vias_and_fills_cost_too_much_is_refused_quickly() -> None:
+    """Raw traces are not the only cost: crafted vias and fill outlines are bounded too."""
+    vias = [
+        f'(via (at {10 + i / 1000} 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "MID"))'
+        for i in range(4000)
+    ]
+    started = time.monotonic()
+    with pytest.raises(DevelopmentError, match="file_too_large"):
+        copper_networks(two_resistors(track("10.825 10", "49.175 10", "MID"), *vias))
+    assert time.monotonic() - started < 5
+
+
 def test_a_gap_in_the_copper_is_unrouted() -> None:
     assert not copper_networks(two_resistors(track("10.825 10", "30 10", "MID")))["MID"].routed
 
@@ -338,6 +351,19 @@ def test_the_right_pull_up_passes_and_a_weak_one_fails(engine: str) -> None:
     weak = simulate(breakout("10k"), i2c_bench(), engine)
     assert verdicts(weak)["SDA rise"] == "fail"
     assert weak["status"] == "fail"
+
+
+@needs_engine
+def test_a_slow_signals_edge_is_measured_as_closely_as_a_fast_ones(engine: str) -> None:
+    slow = i2c_bench(signals=[{"at": "/SDA", "kind": "open_drain", "freq_hz": 10_000}])
+    result = simulate(breakout("1k"), slow, engine)
+    assert result["checks"][0]["value"] == pytest.approx(0.8473 * 1e3 * 200e-12, rel=0.08)
+
+
+def test_an_edge_too_fine_for_the_run_is_refused_not_misread() -> None:
+    slow = i2c_bench(signals=[{"at": "/SDA", "kind": "open_drain", "freq_hz": 1000}])
+    with pytest.raises(DevelopmentError, match="too long to resolve an edge limit"):
+        parse_bench(slow)
 
 
 @needs_engine

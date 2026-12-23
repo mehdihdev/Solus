@@ -489,3 +489,32 @@ for such a card and asks the route above; any other image opens a flat pan-and-z
 A new Solus-authored allowlist flag beside `returns_image`: the tool answers with a 3D model as its
 one artifact, is never offered to the model, and is read only through `consume_tool_model`.
 `export_board_glb` is the first such tool (fork `SECURITY_REVIEW.md`, 2026-12-02, PENDING).
+
+## Circuit simulation — SOLUSDEV-341
+
+Governed by ADR-048 and [circuit-simulation.md](../architecture/circuit-simulation.md).
+
+### `kicad.simulate_circuit` — read
+
+| argument | meaning |
+|---|---|
+| `schematic_path` | the workspace-relative `.kicad_sch` |
+| `bench` | the typed test bench; omitted, the design's last one runs again |
+| `include_board` | adds the trace resistance of the `.kicad_pcb` beside the schematic |
+
+It answers `{schematic_path, status, engine, scope, checks, not_simulated, waiting_for,
+unrouted_nets, leaves_out, reason?, fell_back?}`. Each check carries its measured `value`, its
+limits, and the `net` or `reference` it is about. The companion tool also takes `include_trace`;
+the API removes it from what SOL is offered, since samples are only for the chart.
+
+After a bench has run, every KiCad edit's result carries a `simulation` with the new verdict.
+
+When the schematic is the project file of one of the project's KiCad sources, each computed value
+is recorded as a rung-3 `sim_result` on the net or part it is about. A run that cannot be recorded
+is logged, and the answer is unchanged.
+
+### `show_simulation` — read, one artifact
+
+`{schematic_path, include_board}`. Runs the last bench again on the file as it is, draws the
+checked waveforms as an SVG, and returns an artifact reference with the verdicts. It is offered
+only where the companion offers `kicad.simulate_circuit`.

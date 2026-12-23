@@ -41,6 +41,8 @@ SOL ── show_simulation ──► API asks the fork for the trace ──► S
 
 Measures: `voltage_min`, `voltage_max`, `voltage_final`, `ripple`, `rise_time` and `fall_time` (30 % to 70 %), `current_max`, `current_final`.
 
+The time step follows the fastest signal and the tightest edge limit. A run too long to resolve an edge limit is refused with what to change, never measured coarsely.
+
 Resistors, capacitors and inductors are simulated from their schematic values with no declaration.
 
 ## Honesty rules
@@ -55,7 +57,7 @@ Resistors, capacitors and inductors are simulated from their schematic values wi
 - The deck holds only generated names (`n1`, `R1`) and formatted numbers. No design or model text reaches it.
 - The bench is validated for types, finite numbers and counts before anything is read.
 - LTspice is launched from a fixed path with a fixed argument list, never a shell, in a private directory with an empty environment. ngspice is loaded by a child Python process from the library beside the pinned `kicad-cli`. A path inside the workspace is refused.
-- Each run has a 20 s wall limit, and a waveform file over 256 MB is refused. The ngspice child also caps its CPU time, file size and core dumps. The output is parsed as untrusted bytes, through bounds.
+- Each run has a 20 s wall limit, and a waveform file over 256 MB is refused. The ngspice child also caps its CPU time, file size and core dumps. The output is parsed as untrusted bytes, through bounds. Reading a board's copper has its own work limit, over traces, vias, pads and fill outlines together.
 - LTspice failing for any reason falls back to ngspice, and the result says so.
 
 ## Turn limits

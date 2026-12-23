@@ -52,6 +52,7 @@ def _checks(circuit: Circuit, waves: engines.Waves | None) -> list[dict[str, Any
             "name": check.name,
             "status": NOT_SIMULATED,
             "measure": check.measure,
+            **circuit.subject(check),
         }
         limits = {"min": check.minimum, "max": check.maximum}
         row |= {"unit": _unit(check.measure), **{k: v for k, v in limits.items() if v is not None}}
@@ -82,7 +83,7 @@ def _trace(circuit: Circuit, waves: engines.Waves) -> dict[str, Any]:
     # A fast signal over a slow ramp is a solid block: show the start of the signal instead.
     begin, end = 0.0, circuit.bench.stop_s
     for signal in circuit.bench.signals:
-        if (end - signal.start_s) * signal.freq_hz > 20:
+        if (end - signal.start_s) * signal.freq_hz > 6:
             begin = max(signal.start_s - 0.5 / signal.freq_hz, 0.0)
             end = signal.start_s + 6 / signal.freq_hz
     first = max(bisect_left(waves.time, begin) - 1, 0)
@@ -90,7 +91,8 @@ def _trace(circuit: Circuit, waves: engines.Waves) -> dict[str, Any]:
     size = max(1, -(-(last - first) * 2 // TRACE_POINTS))
     series = []
     for vector, label in list(chosen.items())[:MAX_TRACES]:
-        wave = _wave(waves, vector)
+        # A current is drawn as its checks read it: its size, whichever way it flows.
+        wave = _wave(waves, vector) if vector[0] == "v" else [abs(a) for a in _wave(waves, vector)]
         points: list[list[float]] = []
         for start in range(first, last, size):
             bucket = range(start, min(start + size, last))
@@ -98,7 +100,9 @@ def _trace(circuit: Circuit, waves: engines.Waves) -> dict[str, Any]:
             points += [
                 [float(f"{waves.time[i]:.6g}"), float(f"{wave[i]:.4g}")] for i in sorted(ends)
             ]
-        series.append({"label": label, "unit": "V" if vector[0] == "v" else "A", "points": points})
+        named = [c.name for c in circuit.bench.checks if circuit.vectors.get(c.name) == vector]
+        unit = "V" if vector[0] == "v" else "A"
+        series.append({"label": label, "unit": unit, "checks": named, "points": points})
     return {"from_s": begin, "to_s": end, "series": series}
 
 

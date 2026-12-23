@@ -97,6 +97,8 @@ _DRY_RUN_TOOLS: Final = _COMPLETE_PREVIEW_TOOLS | frozenset(
 _RESULT_CAPS: Final = {
     "freecad.inspect_step": 16_000,
     "freecad.inspect_document": 16_000,
+    # SOLUSDEV-341: up to 24 checks with their limits, plus what was left out.
+    "kicad.simulate_circuit": 8_000,
 }
 
 
@@ -108,6 +110,11 @@ def result_cap(composed_name: str) -> int | None:
 def requires_complete_preview(composed_name: str) -> bool:
     """Solus-owned policy: argument-only approval cannot authorize these writes."""
     return composed_name in _COMPLETE_PREVIEW_TOOLS
+
+
+def is_kicad_design_write(composed_name: str) -> bool:
+    """A reviewed write to a KiCad schematic or board: it raises the turn's limits."""
+    return composed_name in _COMPLETE_PREVIEW_TOOLS and composed_name.startswith("kicad.")
 
 
 def supports_dry_run(composed_name: str) -> bool:

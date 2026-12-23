@@ -383,6 +383,14 @@ class Circuit:
         if check.name not in self.vectors:
             self._unprobed.add(check.name)
 
+    def subject(self, check: Check) -> dict[str, str]:
+        """What a check is about, as the schematic names it: a net, or the part a current is
+        through. Empty until it is drawn."""
+        if check.through in self.netlist.values:
+            return {"reference": str(check.through)}
+        net = self._net_at(check.at or Place(net=check.through))
+        return {} if net is None else {"net": net}
+
     def blocked(self, check_name: str) -> str | None:
         """Why this check cannot be answered, or None."""
         if self.waiting_for:

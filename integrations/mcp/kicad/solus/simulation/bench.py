@@ -19,6 +19,10 @@ MAX_STOP_S = 1.0
 #: The time step is a fiftieth of the fastest signal's cycle, and a run takes at most this many.
 STEPS_PER_CYCLE = 50
 MAX_STEPS = 200_000
+#: An edge check shrinks the step to a twentieth of its limit where MAX_STEPS allows, and is refused
+#: past a fifth: a coarser step would misread the edge itself.
+EDGE_STEPS_PER_LIMIT = 20
+FEWEST_EDGE_STEPS = 5
 
 VOLTAGE_MEASURES = (
     "voltage_min",
@@ -314,6 +318,23 @@ def _length(
     return stop, step
 
 
+def _edge_steps(checks: tuple[Check, ...], stop: float) -> list[float]:
+    """The step each limited edge needs."""
+    finest = stop / MAX_STEPS
+    limits = [
+        check.maximum
+        for check in checks
+        if check.maximum and check.measure in ("rise_time", "fall_time")
+    ]
+    if any(finest > limit / FEWEST_EDGE_STEPS for limit in limits):
+        _refuse(
+            "stop_s",
+            "is too long to resolve an edge limit: raise the signal's freq_hz (an edge does not "
+            "depend on it) or shorten stop_s",
+        )
+    return [max(limit / EDGE_STEPS_PER_LIMIT, finest) for limit in limits]
+
+
 def parse_bench(raw: Any) -> Bench:
     """The bench, or `DevelopmentError` with reason `invalid_bench: <field> <why>`."""
     names = {
@@ -356,7 +377,7 @@ def parse_bench(raw: Any) -> Bench:
         values=_values(bench.get("values", {})),
         stop_s=stop,
         checks=checks,
-        step_s=step,
+        step_s=min([step, *_edge_steps(checks, stop)]),
     )
 
 

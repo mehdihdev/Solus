@@ -90,6 +90,12 @@ model can say what is missing rather than fill it in. **Never invent a pin.**
 truncation adds a note, it does not silently drop. Nodes sort by `(label, id)`, wires by their tuple —
 the same graph renders the same bytes.
 
+### The simulation chart (SOLUSDEV-341)
+
+`show_simulation` draws a circuit simulation the same way (`agent/diagram/waveforms.py`): one row
+per signal with its own axis, limits as dashed lines, and each verdict in words beside its icon.
+The trace comes from the person's machine, so it is validated and bounded before it is drawn.
+
 ### SVG safety posture
 
 `agent/diagram/svg.py` emits a document with **no scripts, no `foreignObject`, no external

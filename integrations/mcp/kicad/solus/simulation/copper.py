@@ -23,6 +23,9 @@ TOUCH_MM = 0.005
 #: How far a zone's fill may stop short of a pad it feeds through thermal spokes.
 THERMAL_MM = 0.8
 MAX_SEGMENTS = 2000
+#: The most geometry tests one board may cost: a few seconds, so the run after an edit never holds
+#: the edit's result. Vias, pads and fill outlines all count, not only traces.
+MAX_TESTS = 6_000_000
 
 type Spot = tuple[float, float]
 #: A node, where it is, on which layer, and how far its copper reaches.
@@ -52,6 +55,18 @@ class _Net:
     traces: list[_Trace] = field(default_factory=list)
     vias: list[tuple[Spot, float]] = field(default_factory=list)
     fills: list[tuple[str, list[Spot]]] = field(default_factory=list)
+
+
+class _Work:
+    """The geometry tests a board has cost so far; past `MAX_TESTS` it is refused."""
+
+    def __init__(self) -> None:
+        self.spent = 0
+
+    def spend(self, tests: int) -> None:
+        self.spent += tests
+        if self.spent > MAX_TESTS:
+            raise DevelopmentError("file_too_large")
 
 
 class _Union:
@@ -149,8 +164,9 @@ def _touches(spot: Spot, polygon: list[Spot], reach: float) -> bool:
     return inside
 
 
-def _split(traces: list[_Trace], taps: list[tuple[Spot, str | None]]) -> list[_Trace]:
+def _split(traces: list[_Trace], taps: list[tuple[Spot, str | None]], work: _Work) -> list[_Trace]:
     """Every trace cut where another end or a via lands along it."""
+    work.spend(len(traces) * len(taps))
     pieces: list[_Trace] = []
     for trace in traces:
         cuts = [
@@ -169,8 +185,10 @@ def _split(traces: list[_Trace], taps: list[tuple[Spot, str | None]]) -> list[_T
 
 
 def _join_touching(
-    union: _Union, points: list[_Point], fills: list[tuple[str, list[Spot]]]
+    union: _Union, points: list[_Point], fills: list[tuple[str, list[Spot]]], work: _Work
 ) -> None:
+    corners = sum(len(polygon) for _, polygon in fills)
+    work.spend(len(points) * (len(points) // 2 + corners))
     for index, (node, spot, layer, reach) in enumerate(points):
         for other, where, on, far in points[index + 1 :]:
             if layer == on and math.dist(spot, where) <= max(reach, far):
@@ -185,7 +203,7 @@ def _join_touching(
             union.join(touching[0], node)
 
 
-def _network(net: _Net) -> Copper:
+def _network(net: _Net, work: _Work) -> Copper:
     union = _Union()
     points: list[_Point] = []
 
@@ -195,7 +213,7 @@ def _network(net: _Net) -> Copper:
         return node
 
     taps = [(end, trace.layer) for trace in net.traces for end in (trace.start, trace.end)]
-    traces = _split(net.traces, [*taps, *((spot, None) for spot, _ in net.vias)])
+    traces = _split(net.traces, [*taps, *((spot, None) for spot, _ in net.vias)], work)
     every_layer = tuple({*(t.layer for t in traces), *(layer for layer, _ in net.fills)})
     pads: dict[tuple[str, str], int] = {}
     for key, spot, layers, reach in net.pads:
@@ -207,7 +225,7 @@ def _network(net: _Net) -> Copper:
     ends = [
         (add(t.start, (t.layer,), TOUCH_MM), add(t.end, (t.layer,), TOUCH_MM), t) for t in traces
     ]
-    _join_touching(union, points, net.fills)
+    _join_touching(union, points, net.fills, work)
     resistors = [
         (union.find(a), union.find(b), SHEET_OHM * math.dist(t.start, t.end) / max(t.width, 0.01))
         for a, b, t in ends
@@ -225,7 +243,8 @@ def _network(net: _Net) -> Copper:
 
 def copper_networks(data: bytes) -> dict[str, Copper]:
     """Every net of the board that has a pad, by name."""
-    return {name: _network(net) for name, net in _collect(data).items() if net.pads}
+    work = _Work()
+    return {name: _network(net, work) for name, net in _collect(data).items() if net.pads}
 
 
 def has_copper(data: bytes) -> bool:

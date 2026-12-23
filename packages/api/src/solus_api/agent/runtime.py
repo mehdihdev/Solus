@@ -52,10 +52,11 @@ if TYPE_CHECKING:
     #: Parks a gated call for approval; None when the call is not gated.
     ParkFn = Callable[[_ToolCallHint], Awaitable[ParkedCall | None]]
 import asyncio
+import itertools
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -97,7 +98,13 @@ from solus_api.agent.tools import (
 from solus_api.agent.tools.exec import run_tool
 from solus_api.agent.tools.flash_history import record_tool_history
 from solus_api.agent.turn_budget import BudgetHit, TurnBudget
-from solus_api.agent.turn_limits import GUIDE_MODEL_ROUNDS, GUIDE_TOOL_CALLS, turn_limits
+from solus_api.agent.turn_limits import (
+    GUIDE_MODEL_ROUNDS,
+    GUIDE_TOOL_CALLS,
+    kicad_design_limits,
+    turn_limits,
+)
+from solus_api.bridge.allowlist import is_kicad_design_write
 from solus_api.models import SolMode
 from solus_api.orchestration import bump_complexity, estimate_complexity, gateway
 from solus_api.orchestration.enums import Complexity, InteractionContext, RouteType
@@ -929,8 +936,11 @@ def _register_bridge_tools(
     ]:
         registry.register(owned_tool)
 
+    plain = _register_circuit_tools(
+        registry, tools, session_factory, project_id, user_id, hub=graph_hub, store=artifact_store
+    )
     for bridged in _register_board_tools(
-        registry, tools, hardware_local, session_factory, project_id, user_id
+        registry, plain, hardware_local, session_factory, project_id, user_id
     ):
         registered = with_environment_recording(
             _owned_machine_tool(bridged), environments, session_factory, project_id, user_id
@@ -947,6 +957,29 @@ def _register_bridge_tools(
     if design_builds is not None:
         design_builds.extend(tools)
     return environments
+
+
+def _register_circuit_tools(
+    registry: ToolRegistry,
+    tools: "Sequence[Tool]",
+    session_factory: async_sessionmaker[AsyncSession],
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    hub: "LiveHub | None",
+    store: "ArtifactStore | None",
+) -> "list[Tool]":
+    """SOLUSDEV-341 (ADR-048): register the circuit simulation, which also records its runs on the
+    graph, with the tool that charts them; return every other tool."""
+    from solus_api.agent.tools.circuit_simulation import SIMULATE_CIRCUIT, circuit_tools
+
+    for tool in tools:
+        if tool.descriptor.name == SIMULATE_CIRCUIT:
+            for owned in circuit_tools(
+                tool, session_factory, project_id, user_id, hub=hub, store=store
+            ):
+                registry.register(owned)
+    return [tool for tool in tools if tool.descriptor.name != SIMULATE_CIRCUIT]
 
 
 def _register_board_tools(
@@ -1830,6 +1863,20 @@ async def _opening_events(
         yield event
 
 
+def _rounds(budget: TurnBudget) -> Iterator[int]:
+    """Each round the turn's limits allow, asked again every round: they may grow."""
+    for index in itertools.count():
+        if index >= budget.limits.model_rounds:
+            return
+        yield index
+
+
+def _note_design_edit(budget: TurnBudget, ctx: AgentRunContext, call: ToolCall) -> None:
+    """SOLUSDEV-341: a KiCad design write that ran gives the turn the design's limits."""
+    if call.call_id in ctx.executed_build_calls and is_kicad_design_write(call.tool):
+        budget.limits = kicad_design_limits(budget.limits, ctx.action_mode)
+
+
 class LlmRunner:
     """The real `AgentRunner`: a model chooses the tools, Solus code gates them.
 
@@ -1860,6 +1907,7 @@ class LlmRunner:
             else prompt.new_nonce()
         )
         from solus_api.agent.tools.bench_tool_types import LIST_RUNS, START_SESSION
+        from solus_api.agent.tools.circuit_simulation import SIMULATE_CIRCUIT
         from solus_api.agent.tools.hardware_cards import HARDWARE_CARDS
         from solus_api.agent.tools.hardware_onboarding import LIST_DEVICES
 
@@ -1880,6 +1928,7 @@ class LlmRunner:
             every_action_carded=ctx.force_confirmation,
             bench=LIST_RUNS in offered_names,
             bench_sessions=START_SESSION in offered_names,
+            circuit=SIMULATE_CIRCUIT in offered_names,
         )
         # P1-T5: the model is offered every tool but the ones only the server drives (research).
         # P7: a GUI tool's knowledge note is read for the release on the asker's own machine.
@@ -2028,7 +2077,6 @@ class LlmRunner:
             config=orchestration,
         )
 
-        limits = turn_budget.limits
         # P1-T5: what the MODEL proposes runs through the gated dispatcher minus the tools only the
         # server drives — a call it makes to one is an unknown tool, never a web query.
         from solus_api.agent.preferences import code_style_of  # P6, R134
@@ -2046,7 +2094,7 @@ class LlmRunner:
         )
         state = _RoundState(complexity, route_type)
         relay = ThinkingRelay()  # SOLUSDEV-326: one thought-summary cap for the whole turn
-        for round_index in range(limits.model_rounds):
+        for round_index in _rounds(turn_budget):
             # P1-T3: this round and its model call counted (a call counts against its own cap),
             # its whole request measured, then the first ceiling the turn has reached. A hit makes
             # this the closing round (no tools) and is announced before it runs; the last round
@@ -2107,7 +2155,9 @@ class LlmRunner:
                 ),
             )
             outcomes: list[ToolOutcome] = []
-            admitted = completion.tool_calls[: limits.tool_calls - turn_budget.tool_calls]
+            admitted = completion.tool_calls[
+                : turn_budget.limits.tool_calls - turn_budget.tool_calls
+            ]
             turn_budget.note_tool_calls(len(admitted))
             outcomes.extend(
                 _limit_outcome(use, ctx.tools) for use in completion.tool_calls[len(admitted) :]
@@ -2127,6 +2177,7 @@ class LlmRunner:
                 )
                 yield AgentEvent.tool_call(call, working=ctx.working(call))
                 result = await model_dispatch(call)  # gates, then invokes
+                _note_design_edit(turn_budget, ctx, call)
                 descriptor = next((d for d in offered if d.name == call.tool), None)
                 # Mutation flags still protect Guide; actual Build dispatch
                 # is recorded separately. A parked/refused write must never
