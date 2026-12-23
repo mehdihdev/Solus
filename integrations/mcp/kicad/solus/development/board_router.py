@@ -20,6 +20,7 @@ from solus.development.board_model import (
     point_of,
 )
 from solus.development.board_structural import board_document
+from solus.development.models import DevelopmentError
 from solus.development.structural import children, value
 
 CLEARANCE_MM = 0.2
@@ -32,6 +33,9 @@ VIA_COST_MM = 6.0
 #: Search steps one call may cost, all routes and tries together: about two seconds.
 MAX_STEPS = 500_000
 MAX_CELLS = 400_000
+#: Cells that may be measured against copper in one call, and the copper pieces it may hold.
+MAX_MEASURED = 3_000_000
+MAX_SHAPES = 5_000
 _STEPS_MM = (0.1, 0.2, 0.25, 0.5, 1.0)
 _MOVES = tuple((dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy)
 
@@ -105,6 +109,8 @@ def board_copper(data: bytes) -> list[Shape]:
         nets = children(node, "net")
         radius = number_of(node, "size") / 2
         shapes.append(via(value(nets[0]) if nets else None, point_of(node, "at"), radius))
+    if len(shapes) > MAX_SHAPES:
+        raise DevelopmentError("file_too_large")
     return shapes
 
 
@@ -112,6 +118,9 @@ def touches(shape: Shape, other: Shape) -> bool:
     """Whether two pieces of copper of different nets meet: a short, whatever the clearance."""
     if shape.net == other.net or not set(shape.layers) & set(other.layers):
         return False
+    mine, theirs = shape.box(0.0), other.box(0.0)
+    if any(mine[n] > theirs[n + 2] or theirs[n] > mine[n + 2] for n in (0, 1)):
+        return False  # nowhere near each other
     length = math.dist(shape.start, shape.end)
     steps = max(1, math.ceil(length / 0.05))
     return any(
@@ -141,6 +150,7 @@ class Grid:
     columns: int
     rows: int
     steps_left: int = MAX_STEPS
+    measured_left: int = MAX_MEASURED
     _covered: dict[tuple[Shape, float], frozenset[int]] = field(default_factory=dict)
 
     def at(self, cell: int) -> Spot:
@@ -161,16 +171,21 @@ class Grid:
 
     def _near(self, shape: Shape, reach: float) -> Iterator[int]:
         left, top, right, bottom = shape.box(reach)
-        first = max(0, math.floor((left - self.left) / self.step))
-        last = min(self.columns - 1, math.ceil((right - self.left) / self.step))
-        for row in range(
-            max(0, math.floor((top - self.top) / self.step)),
-            min(self.rows - 1, math.ceil((bottom - self.top) / self.step)) + 1,
-        ):
-            for column in range(first, last + 1):
+        columns = range(*self._span(left - self.left, right - self.left, self.columns))
+        rows = range(*self._span(top - self.top, bottom - self.top, self.rows))
+        self.measured_left -= len(columns) * len(rows)
+        if self.measured_left < 0:
+            raise DevelopmentError("file_too_large")
+        for row in rows:
+            for column in columns:
                 cell = row * self.columns + column
                 if shape.distance(self.at(cell)) < reach - 1e-6:
                     yield cell
+
+    def _span(self, low: float, high: float, count: int) -> tuple[int, int]:
+        """The indexes from `low` to `high`, kept on the grid."""
+        first = min(count, max(0, math.floor(low / self.step)))
+        return first, max(first, min(count - 1, math.ceil(high / self.step)) + 1)
 
 
 def board_grid(data: bytes, shapes: Iterable[Shape]) -> Grid:
@@ -188,7 +203,10 @@ def board_grid(data: bytes, shapes: Iterable[Shape]) -> Grid:
     left, top = max(0.0, bounds[0] + inset), max(0.0, bounds[1] + inset)
     width, height = max(0.0, bounds[2] - inset - left), max(0.0, bounds[3] - inset - top)
     sizes = [(step, int(width / step) + 1, int(height / step) + 1) for step in _STEPS_MM]
-    step, columns, rows = next((s for s in sizes if s[1] * s[2] <= MAX_CELLS), sizes[-1])
+    fitting = next((size for size in sizes if size[1] * size[2] <= MAX_CELLS), None)
+    if fitting is None:
+        raise DevelopmentError("file_too_large")
+    step, columns, rows = fitting
     return Grid(round(left, 4), round(top, 4), step, columns, rows)
 
 

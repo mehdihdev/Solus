@@ -16,6 +16,7 @@ from typing import Any
 from solus.development.board_common import original_board
 from solus.development.board_inputs import (
     MAX_BATCH,
+    MAX_COORDINATE_MM,
     batch,
     board_reference,
     coordinate,
@@ -163,6 +164,8 @@ def _asked(views: dict[str, FootprintView], spec: Any, index: int) -> _Route:
     start, start_label = _pad(views, entry["start"])
     end, end_label = _pad(views, entry["end"])
     if start_label == end_label or start.net is None or start.net != end.net:
+        raise DevelopmentError("invalid_geometry")
+    if not all(0 <= at <= MAX_COORDINATE_MM for pad in (start, end) for at in (pad.x_mm, pad.y_mm)):
         raise DevelopmentError("invalid_geometry")
     width = size_mm(entry.get("width_mm", DEFAULT_WIDTH_MM), *WIDTH_RANGE_MM)
     first = _start_layer(start, entry.get("layer"))

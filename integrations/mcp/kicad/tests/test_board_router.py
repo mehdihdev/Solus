@@ -162,6 +162,38 @@ def test_a_custom_pad_counts_everything_it_draws() -> None:
     assert pad.half == pytest.approx((0.65, 0.8))
 
 
+@pytest.mark.parametrize("case", ["huge outline", "huge copper", "far pad", "many pieces"])
+def test_a_hostile_board_is_refused_quickly(workspace: Path, case: str) -> None:
+    parts = [
+        footprint("R1", "u-r1", at="14 20", nets=("X", "A")),
+        footprint("R2", "u-r2", at="26 20", nets=("A", "Y")),
+    ]
+
+    def segment(n: int, end: str = "900 900", width: int = 900) -> str:
+        return (
+            f'\t(segment (start 0 0) (end {end}) (width {width}) (layer "F.Cu") (net "W")'
+            f' (uuid "s{n}"))\n'
+        )
+
+    data = {
+        "huge outline": board_with(outline(0, 0, 1e7, 1e7), *parts),
+        "huge copper": board_with(outline(0, 0, 600, 600), *parts, *map(segment, range(60))),
+        "far pad": board_with(
+            outline(0, 0, 100, 100), parts[0], parts[1].replace("26 20", "1e8 20")
+        ),
+        "many pieces": board_with(
+            outline(0, 0, 100, 100), *parts, *(segment(n, "1 1", 1) for n in range(5001))
+        ),
+    }[case]
+    began = time.monotonic()
+    for extra in ([], [{"x_mm": 20, "y_mm": 20}]):
+        if case == "huge outline" and extra:
+            continue  # given waypoints need no search
+        with pytest.raises(DevelopmentError):
+            lay(workspace, data, route(("R1", "2"), ("R2", "1"), *extra))
+    assert time.monotonic() - began < 8
+
+
 def test_a_repeated_plan_is_not_searched_again(workspace: Path) -> None:
     (workspace / BOARD).write_bytes(SENSOR_BOARD)
     first = call(*SENSOR_ROUTES, data=SENSOR_BOARD, dry_run=True)
