@@ -11,6 +11,7 @@ from solus.development.board_inputs import (
     coordinate,
     exact_keys,
     quarter_turn,
+    shown_reference,
 )
 from solus.development.board_model import FootprintView, footprints
 from solus.development.board_structural import replace_board_nodes
@@ -75,7 +76,9 @@ def place_footprints(
     if clash is not None:
         apart = math.ceil(clash.by_mm * 100) / 100
         raise DevelopmentError(
-            "courtyards_overlap", f"{clash.first} and {clash.second}, by {format_number(apart)} mm"
+            "courtyards_overlap",
+            f"{shown_reference(clash.first)} and {shown_reference(clash.second)}, "
+            f"by {format_number(apart)} mm",
         )
     operation = {"operation": "place_footprints", "placements": normalized}
     return finish(MutationPlan.build(path, original, proposed, operation, rows), dry_run, [])
