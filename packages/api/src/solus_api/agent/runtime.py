@@ -1325,6 +1325,9 @@ class AgentRunContext:
     #: stated levels winning); the system prompt's one register line comes from them alone.
     expertise: "Expertise | None" = None
     history: tuple[TurnView, ...] = ()
+    #: SOLUSDEV-341: the text the turn's difficulty is read from, when not the live message
+    #: (`carried_request`). It picks the model tier only; it is never sent as the question.
+    estimate_from: str | None = None
     #: SOLUSDEV-321 P0-T4: the turn's fences use `prompt.conversation_nonce` of this,
     #: so its prompt prefix is byte-stable across the conversation; None mints a fresh one.
     conversation_id: uuid.UUID | None = None
@@ -1750,7 +1753,7 @@ async def _routed_round(
                 query,
                 secret_store=ctx.secret_store,
                 context=ctx.interaction_context,
-                estimate_from=ctx.prompt,
+                estimate_from=ctx.estimate_from or ctx.prompt,
                 complexity=state.complexity,
                 type=state.route_type,
                 conversation=conversation,
@@ -1957,7 +1960,9 @@ class LlmRunner:
         # The tier the gateway will route this turn at — a finding's or "think harder"'s
         # explicit one, else the estimator's on the live message — so the context budget
         # matches the model that reads it.
-        tier = complexity or estimate_complexity(ctx.prompt, config=orchestration.estimator)
+        tier = complexity or estimate_complexity(
+            ctx.estimate_from or ctx.prompt, config=orchestration.estimator
+        )
         # P1-T3: this turn's ceilings for that tier and what it has spent against them. Counting
         # starts with the planner's tie-break below, so a first-tier answer (no model call at
         # all) leaves every counter at zero.
@@ -2312,7 +2317,9 @@ class LlmRunner:
         if not ctx.think_harder:
             return None
         estimator = gateway.default_orchestration_config().estimator
-        tier = bump_complexity(estimate_complexity(ctx.prompt, config=estimator))
+        tier = bump_complexity(
+            estimate_complexity(ctx.estimate_from or ctx.prompt, config=estimator)
+        )
         logger.info(
             "think harder: tier=%s user_id=%s project_id=%s",
             tier.value,

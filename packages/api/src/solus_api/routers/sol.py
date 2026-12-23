@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from solus_api.agent.cards import working_line
+from solus_api.agent.carried_request import request_to_estimate
 from solus_api.agent.command_gate import completion_events
 from solus_api.agent.confirmations import (
     ParkedCall,
@@ -1589,6 +1590,9 @@ async def post_message(
         robot_id=body.robot_id,
         history_entity_ids=prior_tool_entity_ids(prior),
         history=history,
+        estimate_from=request_to_estimate(
+            content, [(t.role.value, t.content, t.attrs) for t in prior]
+        ),
         # SOLUSDEV-321 P0-T4: the turn fences with this conversation's own token, so
         # its prompt prefix is byte-stable across turns (provider prompt caches hit).
         conversation_id=conversation_id,

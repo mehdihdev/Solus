@@ -224,3 +224,21 @@ def test_a_refusal_never_repeats_free_text_from_the_board(workspace: Path) -> No
     with pytest.raises(DevelopmentError) as refused:
         call(placement(x_mm=20, y_mm=10, side="front"), expected=fingerprint(data))
     assert refused.value.detail.startswith("R1 and another part, by ")
+
+
+def test_a_part_hanging_over_the_edge_is_placed_and_said_so(workspace: Path) -> None:
+    edge = (
+        "\t(gr_rect (start 5 5) (end 40 40) (stroke (width 0.05) (type solid)) (fill no)"
+        ' (layer "Edge.Cuts") (uuid "edge"))\n'
+    )
+    data = board_with(edge, footprint("R1", "u-r1", at="10 10"))
+    (workspace / BOARD).write_bytes(data)
+    inside = call(placement(x_mm=20, y_mm=20), expected=fingerprint(data), dry_run=True)
+    over = call(placement(x_mm=20, y_mm=39.5), expected=fingerprint(data), dry_run=True)
+    assert not [row for row in inside["preview"] if row["label"].startswith("Edge")]
+    (row,) = [row for row in over["preview"] if row["label"].startswith("Edge")]
+    assert row == {
+        "label": "Edge R1",
+        "before": None,
+        "after": "1 of its pads reach past the board outline",
+    }

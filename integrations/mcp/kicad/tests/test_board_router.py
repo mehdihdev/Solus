@@ -12,6 +12,7 @@ from test_board_tracks import BOARD, call, clear_of_other_nets, nodes, route  # 
 from solus.development import board_tracks
 from solus.development.board_router import Shape, board_copper, touches
 from solus.development.models import DevelopmentError
+from solus.development.structural import children, value
 from solus.refusals import refusal_message
 
 
@@ -235,21 +236,16 @@ def test_a_repeated_plan_is_not_searched_again(workspace: Path) -> None:
 
 
 def test_a_via_keeps_its_own_copper_from_the_edge(workspace: Path) -> None:
-    """It used to keep only the track's half-width, 0.2 mm short of KiCad's edge clearance."""
-    wall = "".join(
-        f'\t(segment (start {x} 10.6) (end {x} 13.4) (width 0.2) (layer "{layer}") (net "X{x}")'
-        f' (uuid "w{x}{layer[0]}"))\n'
-        for x, layer in ((17, "F.Cu"), (23, "B.Cu"))
-    )
+    """It used to keep only the track's half-width, short of KiCad's 0.5 mm edge clearance."""
     data = board_with(
-        outline(10, 10, 30, 14),
-        footprint("R1", "u-r1", at="12 12", nets=("P", "A")),
-        footprint("R2", "u-r2", at="28 12", nets=("A", "Q")),
-        wall,
+        outline(10, 10, 30, 30),
+        footprint("R1", "u-r1", at="14 10.7", nets=("X", "A")),
+        footprint("R2", "u-r2", at="26 10.7", nets=("A", "Y")),
+        '\t(segment (start 20 10.2) (end 20 29.8) (width 0.3) (layer "F.Cu") (net "W")'
+        ' (uuid "w"))\n',
     )
-    after = lay(workspace, data, route(("R1", "2"), ("R2", "1")))
-    vias = [s for s in board_copper(after) if s.half is None and s.start == s.end]
-    assert vias
-    for spot in (via.start for via in vias):
-        edge = min(spot[0] - 10, spot[1] - 10, 30 - spot[0], 14 - spot[1])
-        assert edge - 0.3 >= 0.5 - 1e-6
+    lay(workspace, data, route(("R1", "2"), ("R2", "1")))
+    vias = nodes(workspace, "via")
+    assert len(vias) == 2
+    for node in vias:
+        assert float(value(children(node, "at")[0], 2)) - 0.3 >= 10.5 - 1e-6

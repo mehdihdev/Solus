@@ -22,6 +22,12 @@ LEAVES_OUT = (
 )
 
 PASS, FAIL, NOT_SIMULATED = "pass", "fail", "not_simulated"
+#: Live 2026-12-23: a bare "never completes" was read as a missing result, and the part was kept.
+UNFINISHED_EDGE = (
+    "the line never finishes this edge: it is too slow to get there before the signal turns back, "
+    "or nothing drives it. This is a failure, not a missing result; on an open-drain line a "
+    "smaller pull-up or less capacitance speeds the rise"
+)
 
 
 def _unit(kind: str) -> str:
@@ -64,7 +70,7 @@ def _checks(circuit: Circuit, waves: engines.Waves | None) -> list[dict[str, Any
             row["value"] = None if value is None else float(f"{value:.4g}")
             row["status"] = PASS if passes(check, value) else FAIL
             if value is None:
-                row["why"] = "the waveform never completes that edge in the window"
+                row["why"] = UNFINISHED_EDGE
         elif reason is not None:
             row["why"] = reason
         rows.append(row)

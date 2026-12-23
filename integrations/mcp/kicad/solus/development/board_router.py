@@ -97,7 +97,7 @@ def via(net: str | None, at: Spot, radius: float = VIA_RADIUS_MM) -> Shape:
     return Shape(net, COPPER, at, at, radius)
 
 
-def _pad_shape(pad: PadView) -> Shape:
+def pad_shape(pad: PadView) -> Shape:
     at = (pad.x_mm, pad.y_mm)
     return Shape(pad.net, pad.copper_layers, at, at, 0.0, pad.half_mm, pad.angle_deg)
 
@@ -106,7 +106,7 @@ def board_copper(data: bytes) -> list[Shape]:
     """Every pad, track and via on the board; an arc counts as its chord."""
     root = board_document(data)
     shapes = [
-        _pad_shape(pad)
+        pad_shape(pad)
         for view in all_footprints(data)
         for pad in view.pads
         if pad.copper_layers and max(pad.size_mm) > 0
