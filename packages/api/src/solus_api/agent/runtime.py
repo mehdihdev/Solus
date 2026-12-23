@@ -70,6 +70,7 @@ from solus_api.agent.command_auto import (
     stream_view,
 )
 from solus_api.agent.context import Context, build_context
+from solus_api.agent.design_chain import DesignChain
 from solus_api.agent.deterministic import DeterministicAnswer, answer_first_tier, first_tier_events
 from solus_api.agent.dynamic_gate import (
     flow_unavailable_refusal,
@@ -2094,6 +2095,7 @@ class LlmRunner:
             code_style=code_style_of(ctx.engineering_preferences),
         )
         state = _RoundState(complexity, route_type)
+        chain = DesignChain()  # SOLUSDEV-341: several edits to one KiCad file in one reply
         relay = ThinkingRelay()  # SOLUSDEV-326: one thought-summary cap for the whole turn
         for round_index in _rounds(turn_budget):
             # P1-T3: this round and its model call counted (a call counts against its own cap),
@@ -2176,8 +2178,10 @@ class LlmRunner:
                     args=use.args,
                     call_id=use.id,
                 )
+                call = chain.carry(call)  # before anything shows, gates or records the call
                 yield AgentEvent.tool_call(call, working=ctx.working(call))
                 result = await model_dispatch(call)  # gates, then invokes
+                chain.note(call, result)
                 _note_design_edit(turn_budget, ctx, call)
                 descriptor = next((d for d in offered if d.name == call.tool), None)
                 # Mutation flags still protect Guide; actual Build dispatch

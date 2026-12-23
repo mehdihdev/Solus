@@ -57,6 +57,9 @@ def read_netlist(data: bytes) -> Netlist:
         values[reference] = part.findtext("value") or ""
         if any((item.get("name") or "").lower() == "dnp" for item in part.findall("property")):
             unpopulated.add(reference)
+        source = part.find("libsource")
+        if source is not None and source.get("lib") == "power":
+            unpopulated.add(reference)  # a power port or PWR_FLAG: a drawing mark, not a part
     nets: dict[str, tuple[Pin, ...]] = {}
     for net in root.findall("nets/net"):
         pins = tuple(

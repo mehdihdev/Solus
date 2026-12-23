@@ -40,7 +40,8 @@ def quoted(value: str) -> bytes:
 
 
 def reference(value: Any) -> str:
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", value):
+    """A symbol's reference; KiCad starts a power port's or flag's with `#`."""
+    if not isinstance(value, str) or not re.fullmatch(r"#?[A-Za-z][A-Za-z0-9_]{0,31}", value):
         raise DevelopmentError("unsupported_value")
     return value
 

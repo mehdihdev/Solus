@@ -137,3 +137,18 @@ def test_a_wrong_library_answers_with_the_right_one(
     }
     with pytest.raises(DevelopmentError, match="library_unavailable"):
         schematic.get_symbol_definition("Sensor:Nothing")
+
+
+@pytest.mark.parametrize("name", ["R1", "#PWR01", "#FLG01"])
+def test_a_power_symbol_may_carry_kicads_own_reference(name: str) -> None:
+    from solus.development.common import reference
+
+    assert reference(name) == name
+
+
+@pytest.mark.parametrize("name", ["#", "##A1", "R#1", "#1", "R1)", ""])
+def test_no_other_mark_is_a_reference(name: str) -> None:
+    from solus.development.common import reference
+
+    with pytest.raises(DevelopmentError, match="unsupported_value"):
+        reference(name)

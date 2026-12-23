@@ -72,6 +72,19 @@ def i2c_bench(**changes: Any) -> dict[str, Any]:
     }
 
 
+def test_a_power_flag_is_a_drawing_mark_not_an_unmodelled_part() -> None:
+    # Live 2026-12-23: PWR_FLAG placed as FLG1 turned every passing check into "not simulated".
+    flagged = (
+        breakout()
+        .replace(b"</components>", b'<comp ref="FLG1"><value>PWR_FLAG</value>'
+                 b'<libsource lib="power" part="PWR_FLAG"/></comp></components>')
+        .replace(b'name="+3V3">', b'name="+3V3"><node ref="FLG1" pin="1"/>')
+    )  # fmt: skip
+    parts = read_netlist(flagged)
+    assert any(pin.reference == "FLG1" for pin in parts.nets["+3V3"])
+    assert build_circuit(parts, parse_bench(i2c_bench()), None).not_simulated == []
+
+
 # ── values ──────────────────────────────────────────────────────────────────────────────────
 
 

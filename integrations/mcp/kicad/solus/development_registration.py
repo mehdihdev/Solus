@@ -24,6 +24,7 @@ DESCRIPTIONS = {
     "schematic first; supply both fingerprints. "
     'at is {"x_mm":101.6,"y_mm":50.8} (0-1000 mm sheet coordinates, each a multiple of '
     "1.27 so pins land on KiCad's connection grid); rotation_deg is 0, 90, 180 or 270. "
+    "References of power: symbols start with # (#PWR01, #FLG01). "
     "Requires approval; dry_run writes nothing.",
     "add_wire": "Connect two observed pins or existing wire endpoints with an orthogonal wire. "
     'Each start/end is {"pin":{"reference":"R1","pin_number":"1"}} or '

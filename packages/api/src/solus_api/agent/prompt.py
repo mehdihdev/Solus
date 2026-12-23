@@ -254,6 +254,11 @@ _SIMULATION_NOTE: Final = (
 #: SOLUSDEV-341 (ADR-048): only for a turn that can simulate the design files on the person's
 #: machine. Reasoning, not routing: the tools enforce every rule stated here.
 CIRCUIT_NOTE: Final = (
+    "Editing a KiCad design: send edits that do not depend on each other's results together, as "
+    "several calls in one reply: all the symbols, then all the labels, wires and footprint "
+    "fields. Give each the file's fingerprint as you last read it; Solus carries it forward "
+    "across your own edits. One edit a reply runs out of rounds before the board is routed. The "
+    "person already sees each change, so leave out dry_run. "
     "Circuit simulation: for a schematic or board file on this computer, use simulate_circuit "
     "instead of the order above. It is a read, so use it freely and without being asked. When "
     "you design or change a circuit, state the test bench early: the supplies, the loads, the "
