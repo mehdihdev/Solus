@@ -5,6 +5,8 @@ text, and SOL reads it — a bare code left the model guessing at the cause. The
 explanations are fixed strings: never paths or design contents.
 """
 
+from solus.development.models import NO_BOARD_FINGERPRINT
+
 REFUSAL_EXPLANATIONS = {
     "already_exists": "the target already exists; nothing was written",
     "ambiguous_target": "the reference, pin or pad is not unique in the design or library",
@@ -24,6 +26,9 @@ REFUSAL_EXPLANATIONS = {
     "open_in_editor": "the schematic or board is open in KiCad's Schematic Editor or PCB Editor, "
     "which would overwrite this change on its next save; ask the user to close that window in "
     "KiCad (the project window can stay open), then retry",
+    "no_board": "there is no board file at that path yet. Do not write one by hand: call "
+    "sync_board_from_schematic with this board_path and expected_fingerprint "
+    f"{NO_BOARD_FINGERPRINT}, which creates the board and adds the schematic's footprints",
     "not_found": "the referenced symbol, pin, wire, pad or net was not found in the design",
     "path_escapes_workspace": "the path is outside the linked project workspace",
     "property_not_found": "the symbol has no property with that name",

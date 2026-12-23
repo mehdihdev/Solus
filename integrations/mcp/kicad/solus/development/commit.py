@@ -74,7 +74,16 @@ def read_schematic(root: Path, relative: str) -> bytes:
 
 
 def read_board(root: Path, relative: str) -> bytes:
-    return _read_design(root, board_path(relative))
+    data = read_board_if_any(root, relative)
+    if data is None:
+        raise DevelopmentError("no_board")
+    return data
+
+
+def read_board_if_any(root: Path, relative: str) -> bytes | None:
+    """The board file, or None when its folder exists and the board does not yet."""
+    with parent_directory(root, board_path(relative)) as (directory, name):
+        return read_at(directory, name)
 
 
 def read_project(root: Path, relative: str) -> bytes | None:

@@ -2,7 +2,8 @@
 
 Connectivity comes from the installed kicad-cli's official netlist export of a private,
 no-follow snapshot of the schematic (never from a hand parse). Footprints already on the board are
-never changed or removed; the board is only ever added to.
+never changed or removed; the board is only ever added to. A project with no board file yet gets
+KiCad's empty one, when the caller expects none (`NO_BOARD_FINGERPRINT`).
 """
 
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from xml.etree import ElementTree as ET  # noqa: S405 - DTD/entities refused bef
 
 from solus.cli_detect import detect_kicad_cli
 from solus.development import board_common
+from solus.development.board_blank import BLANK_BOARD
 from solus.development.board_common import natural_key, original_board
 from solus.development.board_inputs import (
     MAX_BATCH,
@@ -21,12 +23,13 @@ from solus.development.board_inputs import (
 )
 from solus.development.board_model import footprints, outline_bounds
 from solus.development.board_structural import insert_board_nodes
-from solus.development.commit import read_schematic
+from solus.development.commit import read_board_if_any, read_schematic
 from solus.development.common import entity_uuid, finish, format_number, workspace
 from solus.development.common import text as checked_text
 from solus.development.footprint_library import FootprintDefinition
 from solus.development.footprint_transform import check_embeddable, embed_footprint, pad_extent
-from solus.development.models import DevelopmentError
+from solus.development.models import NO_BOARD_FINGERPRINT, DevelopmentError
+from solus.development.models import board_path as valid_board_path
 from solus.development.models import schematic_path as valid_schematic_path
 from solus.development.plan import MutationPlan
 from solus.netlist_export import _cli_export, _schematic_snapshot
@@ -220,13 +223,25 @@ def _resolvable(
     return definition, None
 
 
+def _board_to_fill(board_path: str, expected_fingerprint: str) -> tuple[str, bytes | None]:
+    """The board to add to, or None for a project that has no board file yet."""
+    path = valid_board_path(board_path)
+    if (
+        expected_fingerprint == NO_BOARD_FINGERPRINT
+        and read_board_if_any(workspace(), path) is None
+    ):
+        return path, None
+    return original_board(path, expected_fingerprint)
+
+
 def sync_board_from_schematic(
     board_path: str,
     schematic_path: str,
     expected_fingerprint: str,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    path, original = original_board(board_path, expected_fingerprint)
+    path, existing = _board_to_fill(board_path, expected_fingerprint)
+    original = BLANK_BOARD if existing is None else existing
     sheet = valid_schematic_path(schematic_path)
     read_schematic(workspace(), sheet)  # confined, no-follow existence check
     netlist = read_schematic_netlist(sheet)
@@ -248,6 +263,10 @@ def sync_board_from_schematic(
                  "references": [reference for reference, _c, _d in batch]}  # fmt: skip
     positions = _stage([d for _r, _c, d in batch], _staging_origin(original))
     nodes, created, rows = [], [], []
+    if existing is None:
+        rows.append(
+            {"label": "Create board", "before": None, "after": "two copper layers, no outline yet"}
+        )
     unmatched: dict[str, list[str]] = {}
     for (reference, component, definition), (x, y) in zip(batch, positions, strict=True):
         nets = {
@@ -255,7 +274,7 @@ def sync_board_from_schematic(
             for number in dict.fromkeys(definition.pad_numbers)
             if (reference, number) in netlist.pin_nets
         }
-        identity = entity_uuid(path, original, operation, f"footprint:{reference}")
+        identity = entity_uuid(path, existing, operation, f"footprint:{reference}")
         value = component.value or None
         nodes.append(
             embed_footprint(
@@ -307,5 +326,5 @@ def sync_board_from_schematic(
     if rest:
         rows.append({"label": "Remaining", "before": None, "after": f"{len(rest)} more; run again"})
     proposed = insert_board_nodes(original, nodes) if nodes else original
-    result = finish(MutationPlan.build(path, original, proposed, operation, rows), dry_run, created)
+    result = finish(MutationPlan.build(path, existing, proposed, operation, rows), dry_run, created)
     return {**result, "skipped": skipped, "remaining": len(rest), "unmatched_pins": unmatched}

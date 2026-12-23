@@ -22,6 +22,10 @@ def fingerprint(data: bytes) -> str:
     return ":".join(digest[index : index + 16] for index in range(0, 64, 16))
 
 
+#: What a caller expects when the project has no board file yet: the fingerprint of nothing.
+NO_BOARD_FINGERPRINT = "e3b0c44298fc1c14:9afbf4c8996fb924:27ae41e4649b934c:a495991b7852b855"
+
+
 def validate_fingerprint(value: Any) -> str:
     if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{16}(?::[a-f0-9]{16}){3}", value):
         raise DevelopmentError("stale_plan")

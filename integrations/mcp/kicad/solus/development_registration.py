@@ -6,12 +6,13 @@ from functools import wraps
 from pathlib import PurePosixPath
 from typing import Any
 
-from solus.development.models import DevelopmentError
+from solus.development.models import NO_BOARD_FINGERPRINT, DevelopmentError
 from solus.refusals import refusal_message
 from solus.trimming import SupportsToolDecorator
 
 DESCRIPTIONS = {
     "get_symbol_definition": "Read an installed library symbol's actual pins and fingerprint. "
+    "When that library lacks the symbol, found is false and installed_as lists where it is. "
     "Use its exact library_id and library_fingerprint when proposing placement.",
     "get_schematic_geometry": "Read schematic symbols, transformed pin positions, wires, labels "
     "and the current file fingerprint. Read before proposing a schematic change.",
@@ -43,7 +44,9 @@ DESCRIPTIONS = {
     "schematic (unconnected pads get none). Add-only: existing footprints are never changed. New "
     "parts are staged in a row below the board outline, at most 20 per call (the result's "
     "remaining count says how many are left; call again). Takes board_path, schematic_path and "
-    "the board's current fingerprint. Requires approval; dry_run writes nothing.",
+    "the board's current fingerprint. It also creates the board when there is no file yet: "
+    f"expected_fingerprint is then {NO_BOARD_FINGERPRINT}; never write a board file by hand. "
+    "Requires approval; dry_run writes nothing.",
     "set_board_outline": "Draw the board outline as one Edge.Cuts rectangle plus 0-4 M2 mounting "
     "holes (MountingHole:MountingHole_2.2mm_M2, references H1...). "
     'origin is {"x_mm":100,"y_mm":84} (top-left corner, 0-1000 mm); width_mm and height_mm are '

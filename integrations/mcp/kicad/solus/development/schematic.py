@@ -18,7 +18,7 @@ from solus.development.common import (
     reference as valid_reference,
 )
 from solus.development.geometry import project_pin
-from solus.development.library import LibraryResolver, _pins, installed_library_root
+from solus.development.library import LibraryResolver, _pins, find_symbol, installed_library_root
 from solus.development.models import DevelopmentError, Point, fingerprint, validate_fingerprint
 from solus.development.plan import MutationPlan
 from solus.development.structural import children, document, insert_nodes
@@ -56,7 +56,14 @@ def create_schematic(
 
 
 def get_symbol_definition(library_id: str) -> dict[str, Any]:
-    definition = LibraryResolver(installed_library_root()).resolve(library_id)
+    root = installed_library_root()
+    try:
+        definition = LibraryResolver(root).resolve(library_id)
+    except DevelopmentError as exc:
+        elsewhere = find_symbol(root, library_id) if exc.reason == "library_unavailable" else []
+        if not elsewhere:
+            raise
+        return {"library_id": library_id, "found": False, "installed_as": elsewhere}
     units = sorted({pin.unit for pin in definition.pins})
     return {
         "library_id": library_id,
