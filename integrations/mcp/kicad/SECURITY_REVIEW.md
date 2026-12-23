@@ -916,3 +916,45 @@ allowlist entry; re-sign PROVENANCE.md.
 ### Sign-off
 
 None — PENDING re-review by both developers (record the result in PROVENANCE.md).
+
+## 2026-12-23 — circuit simulation and board building (SOLUSDEV-341) — PENDING re-review
+
+> **STATUS: PENDING human re-review by BOTH developers.** A new read tool, two new programs run
+> (LTspice, ngspice), new files and folders created, and an allowlist widening are re-review
+> triggers. Nothing here is signed — signing is a human-only act. Governed by ADR-048.
+
+### What changed and why
+
+- **`simulate_circuit`** (`solus/simulation/`, read, no card; allowlist entry approved in chat with
+  ADR-048). The bench is typed and bounded; the deck holds only generated names and formatted
+  numbers, so no design or model text is ever SPICE. LTspice runs from a fixed path with fixed
+  arguments, no shell, an empty environment and a private directory; ngspice is loaded by a child
+  process from the library beside the pinned `kicad-cli`. 20 s limit; output size capped and parsed
+  as untrusted bytes. A program path inside the workspace is refused.
+- **Files created** (`development/commit.py`): a new sheet's missing folders and one `.kicad_pro`,
+  each opened relative to its parent without following links, exclusive-create, never overwritten.
+  A new board is created only against the fingerprint of nothing.
+- **Path finder, pours and courtyards** (`board_router.py`, `board_zone.py`, `board_courtyard.py`):
+  pure geometry over the board already read. Cells, search steps, measurements and copper pieces are
+  capped; over a cap a route is refused and a pour goes without its vias.
+- **Refusals**: `DevelopmentError` may carry which of the caller's arguments was at fault. A
+  reference read from the board file appears only when it matches the reference pattern.
+- **Cloud side**: the fixed refusal reason of a KiCad design write reaches the model, redacted.
+  Fingerprints are carried between the turn's own writes only; the fork still compares and refuses.
+
+### Re-review triggers — HIT
+
+- Allowlist widened by one entry (`simulate_circuit`, `requires_confirmation: false`).
+- New programs executed: LTspice; a Python child that loads KiCad's `libngspice`.
+- New write targets: folders and a `.kicad_pro` beside a new sheet; a board that did not exist.
+
+### Evidence
+
+`tests/test_circuit_*.py`, `test_board_router.py`, `test_board_place.py`, `test_board_zone.py`.
+Live, 2026-12-23: one prompt drew a BME280 breakout, the simulation failed its 4.7 kΩ pull-ups, SOL
+changed them to 1.1 kΩ, routed the board, and `kicad-cli` DRC reported 0 errors, 0 unconnected and 0
+parity issues. **PENDING(human):** re-sign PROVENANCE.md.
+
+### Sign-off
+
+None — PENDING re-review by both developers (record the result in PROVENANCE.md).

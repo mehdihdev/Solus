@@ -63,3 +63,5 @@ Resistors, capacitors and inductors are simulated from their schematic values wi
 ## Turn limits
 
 Build turns stop at 16 rounds, 24 tool calls and 5 minutes. From the first KiCad design write, that turn's limits rise to 48 rounds, 80 tool calls and 15 minutes, which is what one small board needs. Budgets and credit caps are unchanged and still stop a turn first. Reads alone, Guide turns and every other tool keep the normal limits. The 20 model calls a minute a person may make also stands: a design turn that reaches it waits (up to the one-minute window, inside its 15 minutes) instead of ending half-drawn.
+
+A short reply ("Continue", or the answer to SOL's own question) that follows work on a KiCad design is routed at the difficulty of the request it carries on, not its own: `agent/carried_request.py`. It changes the model tier only.

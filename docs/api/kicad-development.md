@@ -121,8 +121,11 @@ symbol's bounding box. Existing netlist reads remain the connectivity authority.
 
 Input: `{schematic_path,title:string,expected_absent:true,dry_run?:boolean}`.
 Title maximum 120 characters. Creates one standalone A4 root schematic, not a
-hierarchical child silently detached from its parent. Its parent directory must
-already exist and its destination must not exist. No overwrite option.
+hierarchical child silently detached from its parent. Its destination must not
+exist. No overwrite option. Since SOLUSDEV-341 its missing parent folders are made,
+one level at a time and never through a link, and when the folder holds no
+`.kicad_pro` a minimal one named after the sheet is written beside it (preview row
+"Create KiCad project"), so the board, the checks and the chart have a project.
 
 Construct a minimal valid root with a supported format version, owned generator,
 sheet UUID, title, empty `lib_symbols` and root `sheet_instances`. Version 20250114
@@ -515,6 +518,24 @@ is logged, and the answer is unchanged.
 
 ### `show_simulation` — read, one artifact
 
-`{schematic_path, include_board}`. Runs the last bench again on the file as it is, draws the
+`{schematic_path?, include_board}`. Without a path it is the design this person last simulated in
+this project (held in the API process; after a restart the path is needed). Runs the last bench again on the file as it is, draws the
 checked waveforms as an SVG, and returns an artifact reference with the verdicts. It is offered
 only where the companion offers `kicad.simulate_circuit`.
+
+### Board building — what SOLUSDEV-341 added to the board tools
+
+No tool gained an argument; these are changes in what a call accepts and does.
+
+| tool | behaviour |
+|---|---|
+| `sync_board_from_schematic` | With the fingerprint of an empty file it creates a board that does not exist yet. Reading an absent board answers `no_board`, which names that fingerprint. |
+| `place_footprints` | Two rectangular courtyards that would overlap are refused, `courtyards_overlap`, naming both parts and by how much. Other courtyard shapes are left to the DRC. A part with pads over the outline is placed, and a preview row says so. |
+| `add_tracks` | `waypoints` may be left out: a path clear of other nets by 0.2 mm is found on two layers. A call with any route that shorts, or has no path, is refused whole, `route_blocked`. A width under the project's `min_track_width` (0.2 mm when it sets none) is refused, `track_too_thin`. Tracks cannot be removed by these tools, so a bad one is refused rather than reported later. |
+| `add_zone` | Each pad of the net on the other side gets a short track and a via down to the pour where there is room, at most 16. A board too large to search is poured without them. |
+
+A refusal of a KiCad design write now reaches SOL with its fixed reason. Text from a design file is
+never part of it.
+
+Several edits to one file may be sent in one reply: Solus carries the file's fingerprint from each
+of the turn's own writes to the next. A change by anyone else is still refused, `stale_plan`.
