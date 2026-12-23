@@ -107,3 +107,8 @@ tools:
   - name: get_board_geometry
     requires_confirmation: false
     reason: reads the saved board's footprints, absolute pad centres, nets, outline, tracks, vias and zones with its current fingerprint, never writing the design
+  # approved in chat 2026-12-23 (SOLUSDEV-341, ADR-048)
+  - name: simulate_circuit
+    requires_confirmation: false
+    timeout_seconds: 90
+    reason: simulates the saved schematic (and, on request, its routed copper) with the installed LTspice or KiCad's own ngspice, launched from a fixed path with a fixed argv in a private directory, from a deck of generated names and numbers only, and returns pass, fail or not simulated for each limit, never writing the design; widens this allowlist, so it needs a human's ratification (integrations/mcp/CLAUDE.md rule 2); approved in chat 2026-12-23 (SOLUSDEV-341)

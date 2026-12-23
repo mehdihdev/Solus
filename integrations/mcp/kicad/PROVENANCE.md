@@ -117,6 +117,21 @@ network I/O and no installs.
   decision (integrations/mcp/CLAUDE.md rule 2) and a re-review trigger (below) that voids the
   sign-offs: neither entry nor this row is ratified until both reviewers re-sign against a dated
   `SECURITY_REVIEW.md` checklist. The packaged runtime now lists 18 tools.
+- **Allowlist addition, approved in chat 2026-12-23, awaiting both sign-offs (SOLUSDEV-341,
+  ADR-048):** `simulate_circuit` (`solus/simulation/`, `requires_confirmation: false`), a
+  Solus-authored read that simulates the saved schematic and answers a typed bench's limits. It
+  exports the netlist with the pinned `kicad-cli` over the no-follow snapshot `export_netlist`
+  uses, builds a deck that holds only generated names and formatted numbers, and runs it in a
+  private directory with a scrubbed environment: the installed LTspice from its standard place
+  (`LTspice -b deck.cir`), or KiCad's own `libngspice`, loaded by a separate
+  `python -I solus/simulation/ngspice_child.py` with CPU, file size and core limits. Both have a
+  20 s wall limit; an engine path inside the workspace is refused; waveform files are parsed as
+  bounded untrusted bytes. The last bench is kept in this process only and re-run after each
+  design write (`solus/development/common.py::finish`), adding `simulation` to that write's
+  result; a failed re-run never fails the write. New programs this fork starts: LTspice and the
+  Python child. The env allowlist, `bin/launch`, `upstream/` and `vendor/` are unchanged. It is a
+  re-review trigger (below): the 2026-12-02 sign-offs do not cover it until both reviewers
+  re-sign against a dated `SECURITY_REVIEW.md` checklist.
 - **Solus overlay shims** (T1a flags a–c + T1b findings d–e; all in `solus/`, zero `upstream/`
   bytes changed — the vendored tree hash is unaffected; full evidence in `SECURITY_REVIEW.md`
   §7):

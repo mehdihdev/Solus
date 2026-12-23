@@ -88,6 +88,11 @@ DESCRIPTIONS = {
     "written. Publishes the model (at most 8 MiB) as this call's artifact. Without a native "
     "kicad-cli, or without a board, the result carries degraded: true and a reason, with no "
     "artifact.",
+    "simulate_circuit": "Simulate the saved schematic on this machine (LTspice, or KiCad's "
+    "ngspice) and test it against limits. State the whole bench early; parts not drawn yet are "
+    "listed in waiting_for. Every later edit of the design runs it again and returns simulation. "
+    "Omit bench to reuse the last one. include_board adds routed copper; include_trace returns "
+    "waveforms. not_simulated is never a pass. Never writes the design.",
     "check_board_drc": "Run KiCad's design rules check on a saved board (zones refilled on a "
     "private copy; schematic parity when the project has a schematic). Returns error, warning, "
     "unconnected and parity counts, a bounded violation list and the board's current "
@@ -155,6 +160,7 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
         get_symbol_definition,
     )
     from solus.development.wiring import add_net_label, add_wire, mark_no_connect
+    from solus.simulation.tool import simulate_circuit
 
     def render_board(project_path: str) -> dict[str, Any]:
         return render_board_impl(project_path)
@@ -183,5 +189,6 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
         add_zone,
         check_board_drc,
         get_board_geometry,
+        simulate_circuit,
     ):
         mcp.tool(description=DESCRIPTIONS[function.__name__])(_guard(function))

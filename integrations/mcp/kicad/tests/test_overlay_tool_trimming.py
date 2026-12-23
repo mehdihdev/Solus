@@ -120,6 +120,8 @@ def test_exposed_upstream_names_exist_in_the_vendored_tree() -> None:
         "export_board_glb",
         # SOLUSDEV-330: the read SOL plans board edits from, approved in chat 2026-12-01
         "get_board_geometry",
+        # SOLUSDEV-341 (ADR-048): circuit simulation, approved in chat 2026-12-23
+        "simulate_circuit",
     }
     assert "export_netlist" not in UPSTREAM_REGISTERED_TOOLS
     assert "export_spice_netlist" not in UPSTREAM_REGISTERED_TOOLS

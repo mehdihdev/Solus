@@ -141,7 +141,9 @@ def _schematic_snapshot(schematic: Path) -> Iterator[Path]:
         yield snapshot_root / relative
 
 
-def _cli_export(cli: str, schematic: Path, filename: str) -> bytes | None:
+def _cli_export(
+    cli: str, schematic: Path, filename: str, timeout: float = _CLI_EXPORT_TIMEOUT_SECONDS
+) -> bytes | None:
     """Run the pinned kicad-cli with a FIXED argv; None on any failure so the
     caller degrades to the file parse instead of raising."""
     try:
@@ -161,12 +163,12 @@ def _cli_export(cli: str, schematic: Path, filename: str) -> bytes | None:
                 ],
                 input=_snapshot_payload(schematic),
                 capture_output=True,
-                timeout=_CLI_EXPORT_TIMEOUT_SECONDS + 5,
+                timeout=timeout + 5,
                 check=False,
             )
             data = completed.stdout if completed.returncode == 0 else None
         else:
-            data = _native_cli_export(cli, schematic)
+            data = _native_cli_export(cli, schematic, timeout)
         if data is not None and len(data) > _MAX_EXPORT_BYTES:
             raise DevelopmentError("file_too_large")
         return data
@@ -182,7 +184,7 @@ def _snapshot_payload(schematic: Path) -> bytes:
     return encode_snapshot(schematic.relative_to(root).as_posix(), files)
 
 
-def _native_cli_export(cli: str, schematic: Path) -> bytes | None:
+def _native_cli_export(cli: str, schematic: Path, timeout: float) -> bytes | None:
     with tempfile.TemporaryFile() as output:
         descriptor = output.fileno()
         descriptor_root = "/proc/self/fd" if Path("/proc/self/fd").is_dir() else "/dev/fd"
@@ -203,7 +205,7 @@ def _native_cli_export(cli: str, schematic: Path) -> bytes | None:
             pass_fds=(descriptor,),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=_CLI_EXPORT_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
         if completed.returncode != 0:

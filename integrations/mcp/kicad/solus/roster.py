@@ -35,7 +35,8 @@ EXPOSED_UPSTREAM_TOOLS: frozenset[str] = frozenset(
 # humans to ratify (integrations/mcp/CLAUDE.md rule 2). The PCB layout tools (SOLUSDEV-330: the
 # five board writes in WRITE_ROSTER plus `check_board_drc` and `render_board`) were approved in
 # chat 2026-11-30; `get_board_geometry` was approved in chat 2026-12-01 and
-# `export_board_glb` in chat 2026-12-02 (SOLUSDEV-330).
+# `export_board_glb` in chat 2026-12-02 (SOLUSDEV-330). `simulate_circuit` was approved in chat
+# 2026-12-23 (SOLUSDEV-341, ADR-048).
 SOLUS_AUTHORED_TOOLS: frozenset[str] = frozenset(
     {
         "export_netlist",
@@ -49,6 +50,7 @@ SOLUS_AUTHORED_TOOLS: frozenset[str] = frozenset(
         "render_board",
         "export_board_glb",
         "get_board_geometry",
+        "simulate_circuit",
     }
 )
 

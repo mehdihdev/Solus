@@ -1,0 +1,156 @@
+"""One simulation from start to finish: the circuit, an engine, and a verdict for each check."""
+
+from bisect import bisect_left
+from collections.abc import Sequence
+from typing import Any
+
+from solus.simulation import engines
+from solus.simulation.bench import Bench
+from solus.simulation.circuit import GROUND, Circuit, Vector, build_circuit
+from solus.simulation.copper import copper_networks
+from solus.simulation.measure import measure, passes
+from solus.simulation.netlist import Netlist
+
+TIMEOUT_S = 20.0
+TRACE_POINTS = 300
+MAX_TRACES = 8
+MAX_LISTED = 24
+ENGINE_NAMES = {"ltspice": "LTspice", "ngspice": "ngspice (KiCad)"}
+LEAVES_OUT = (
+    "temperature, part tolerances, trace inductance and coupling, capacitor ESR and bias "
+    "derating, and what an IC does beyond the current it was given"
+)
+
+PASS, FAIL, NOT_SIMULATED = "pass", "fail", "not_simulated"
+
+
+def _unit(kind: str) -> str:
+    return "s" if kind.endswith("_time") else "A" if kind.startswith("current") else "V"
+
+
+def _wave(waves: engines.Waves, vector: Vector) -> Sequence[float]:
+    return [0.0] * len(waves.time) if vector[1] == GROUND else waves.vectors[vector]
+
+
+def _full_level(circuit: Circuit, vector: Vector, waves: engines.Waves) -> float | None:
+    """The released level of a signal's line: what an edge has to climb to. A line that never gets
+    there must fail, so the level is read before the first edge, not from the edges."""
+    for signal in circuit.bench.signals:
+        if circuit.signals.get(str(signal.at)) != vector:
+            continue
+        if signal.kind == "push_pull":
+            return signal.high_v
+        first = bisect_left(waves.time, signal.start_s)
+        return _wave(waves, vector)[max(first - 1, 0)]
+    return None
+
+
+def _checks(circuit: Circuit, waves: engines.Waves | None) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for check in circuit.bench.checks:
+        row: dict[str, Any] = {
+            "name": check.name,
+            "status": NOT_SIMULATED,
+            "measure": check.measure,
+        }
+        limits = {"min": check.minimum, "max": check.maximum}
+        row |= {"unit": _unit(check.measure), **{k: v for k, v in limits.items() if v is not None}}
+        reason = circuit.blocked(check.name)
+        if reason is None and waves is not None:
+            vector = circuit.vectors[check.name]
+            full = _full_level(circuit, vector, waves)
+            value = measure(check, waves.time, _wave(waves, vector), full)
+            row["value"] = None if value is None else float(f"{value:.4g}")
+            row["status"] = PASS if passes(check, value) else FAIL
+            if value is None:
+                row["why"] = "the waveform never completes that edge in the window"
+        elif reason is not None:
+            row["why"] = reason
+        rows.append(row)
+    return rows
+
+
+def _trace(circuit: Circuit, waves: engines.Waves) -> dict[str, Any]:
+    """The checked waveforms, thinned: each bucket keeps its lowest and highest sample, so a spike
+    between two points still shows."""
+    chosen: dict[Vector, str] = {}
+    for check in circuit.bench.checks:
+        if circuit.blocked(check.name) is None:
+            chosen.setdefault(circuit.vectors[check.name], str(check.at or check.through))
+    for label, vector in circuit.signals.items():
+        chosen.setdefault(vector, label)
+    # A fast signal over a slow ramp is a solid block: show the start of the signal instead.
+    begin, end = 0.0, circuit.bench.stop_s
+    for signal in circuit.bench.signals:
+        if (end - signal.start_s) * signal.freq_hz > 20:
+            begin = max(signal.start_s - 0.5 / signal.freq_hz, 0.0)
+            end = signal.start_s + 6 / signal.freq_hz
+    first = max(bisect_left(waves.time, begin) - 1, 0)
+    last = min(bisect_left(waves.time, end) + 1, len(waves.time))
+    size = max(1, -(-(last - first) * 2 // TRACE_POINTS))
+    series = []
+    for vector, label in list(chosen.items())[:MAX_TRACES]:
+        wave = _wave(waves, vector)
+        points: list[list[float]] = []
+        for start in range(first, last, size):
+            bucket = range(start, min(start + size, last))
+            ends = {min(bucket, key=wave.__getitem__), max(bucket, key=wave.__getitem__)}
+            points += [
+                [float(f"{waves.time[i]:.6g}"), float(f"{wave[i]:.4g}")] for i in sorted(ends)
+            ]
+        series.append({"label": label, "unit": "V" if vector[0] == "v" else "A", "points": points})
+    return {"from_s": begin, "to_s": end, "series": series}
+
+
+def _run(
+    circuit: Circuit, order: Sequence[str], timeout: float
+) -> tuple[str | None, engines.Waves | None, list[str]]:
+    vectors = sorted(
+        v for v in {*circuit.vectors.values(), *circuit.signals.values()} if v[1] != GROUND
+    )
+    failures: list[str] = []
+    for engine in order:
+        try:
+            return (
+                engine,
+                engines.run_deck(engine, circuit.deck(engine), vectors, timeout),
+                failures,
+            )
+        except engines.EngineError as failed:
+            failures.append(f"{ENGINE_NAMES[engine]}: {failed}")
+    return None, None, failures
+
+
+def simulate(
+    netlist: Netlist,
+    bench: Bench,
+    board: bytes | None,
+    *,
+    order: Sequence[str] | None = None,
+    timeout: float = TIMEOUT_S,
+    include_trace: bool = False,
+) -> dict[str, Any]:
+    circuit = build_circuit(netlist, bench, None if board is None else copper_networks(board))
+    answerable = any(circuit.blocked(check.name) is None for check in bench.checks)
+    chosen = engines.installed() if order is None else order
+    engine, waves, failures = _run(circuit, chosen, timeout) if answerable else (None, None, [])
+    checks = _checks(circuit, waves)
+    states = {row["status"] for row in checks}
+    status = next((state for state in (FAIL, NOT_SIMULATED) if state in states), PASS)
+    result: dict[str, Any] = {
+        "status": status,
+        "engine": engine,
+        "scope": "schematic" if board is None else "schematic and board copper",
+        "checks": checks,
+        "not_simulated": circuit.not_simulated[:MAX_LISTED],
+        "waiting_for": circuit.waiting_for[:MAX_LISTED],
+        "unrouted_nets": circuit.unrouted_nets[:MAX_LISTED],
+        "leaves_out": LEAVES_OUT,
+    }
+    if answerable and engine is None:
+        result["reason"] = "; ".join(failures) or "no simulator found: install KiCad or LTspice"
+    elif failures:
+        result["fell_back"] = "; ".join(failures)
+    if include_trace and waves is not None:
+        result["trace"] = _trace(circuit, waves)
+    return result
