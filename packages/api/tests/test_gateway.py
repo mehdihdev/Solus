@@ -863,11 +863,28 @@ def _blocking(waits: list[int]) -> object:
     return gate
 
 
-async def _admit(sleep: Callable[[float], Awaitable[None]]) -> None:
+async def _admit(sleep: Callable[[float], Awaitable[None]], **kwargs: Any) -> None:
     session: Any = object()
     await gateway.admit_frequency(
-        uuid.uuid4(), redis=None, limits=LimitsConfig(), session=session, sleep=sleep
+        uuid.uuid4(), redis=None, limits=LimitsConfig(), session=session, sleep=sleep, **kwargs
     )
+
+
+async def test_a_long_design_turn_waits_for_the_window_and_never_skips_the_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # SOLUSDEV-341, live 2026-12-23: a board turn died at its 21st model call within a minute.
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(gateway, "check_frequency_cap", _blocking([34, 5]))
+    await _admit(sleep, wait_seconds=60)
+    assert slept == [34, 5]
+    monkeypatch.setattr(gateway, "check_frequency_cap", _blocking([61]))
+    with pytest.raises(FrequencyCapExceededError):
+        await _admit(sleep, wait_seconds=60)
 
 
 async def test_a_round_blocked_for_a_few_seconds_waits_and_is_admitted(

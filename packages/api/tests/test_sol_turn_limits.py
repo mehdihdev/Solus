@@ -6,6 +6,7 @@ from typing import Any, cast
 import pytest
 from solus_api.agent.modes import ActionMode
 from solus_api.agent.stream import AgentEventType
+from solus_api.orchestration import gateway
 from solus_api.orchestration.providers import ToolUse, Usage
 from test_sol_reasoner import _ctx, _run
 
@@ -23,8 +24,8 @@ from test_sol_reasoner import _ctx, _run
         # with the routine host bound too, so `hardware.run_routine` counts: 27,000; the merge
         # of main into the Onshape branch, both tool sets together: 32,000;
         # re-measured by SOLUSDEV-341: 33,000).
-        (ActionMode.GUIDE, (5, 8, 120, 65_000, 6, 1, 2)),
-        (ActionMode.DO, (16, 24, 300, 81_000, 18, 1, 2)),
+        (ActionMode.GUIDE, (5, 8, 120, 65_000, 6, 1, 2, 5)),
+        (ActionMode.DO, (16, 24, 300, 81_000, 18, 1, 2, 5)),
     ],
 )
 def test_server_owned_limits(mode: ActionMode, expected: tuple[int, ...]) -> None:
@@ -310,6 +311,9 @@ def test_a_kicad_design_turn_gets_its_own_ceilings_and_nothing_else_moves() -> N
     raised = kicad_design_limits(normal, ActionMode.DO)
     assert (raised.model_rounds, raised.tool_calls, raised.timeout_seconds) == (48, 80, 900.0)
     assert raised.max_model_calls == 50
+    assert normal.cap_wait_seconds == 5
+    window = gateway.default_orchestration_config().limits.frequency_window_seconds
+    assert raised.cap_wait_seconds == window
     assert raised.max_input_tokens == normal.max_input_tokens + (80 - 24) * 1_000
     assert kicad_design_limits(raised, ActionMode.DO) == raised
     assert (raised.web_searches, raised.web_fetches) == (normal.web_searches, normal.web_fetches)
@@ -347,8 +351,11 @@ async def test_the_runner_goes_on_only_for_a_kicad_write_that_ran(
 
     from solus_api.agent.tools.shapes import ToolCall, ToolDescriptor, ToolResult
 
-    async def admit(*args: Any, **kwargs: Any) -> None:
-        """This model answers at once; a real one is slower than the per-minute cap."""
+    waits: list[int] = []
+
+    async def admit(*args: Any, wait_seconds: int, **kwargs: Any) -> None:
+        """This model answers at once, faster than the per-minute cap allows."""
+        waits.append(wait_seconds)
 
     monkeypatch.setattr("solus_api.orchestration.gateway.admit_frequency", admit)
     executed: set[str] = set()
@@ -371,6 +378,9 @@ async def test_the_runner_goes_on_only_for_a_kicad_write_that_ran(
     await _run(model, ctx)
     assert len(model.seen) == rounds
     assert model.seen[-1].tool_choice == "none"
+    # The person's own request is still refused at once; only the work it started waits.
+    assert waits[0] == 5
+    assert set(waits[1:]) == ({60} if ran else {5})
 
 
 @pytest.mark.parametrize("ran", [True, False])

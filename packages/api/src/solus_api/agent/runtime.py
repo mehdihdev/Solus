@@ -1765,6 +1765,7 @@ async def _routed_round(
                 project_id=ctx.project_id,
                 # SOLUSDEV-326: the round's thought summary streams as `thinking` frames.
                 show_thinking=True,
+                cap_wait_seconds=turn_budget.limits.cap_wait_seconds,
             )
             try:
                 async for event in _round_events(stream, hit, ctx, relay):

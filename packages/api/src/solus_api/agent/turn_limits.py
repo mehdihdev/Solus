@@ -63,7 +63,8 @@ FIXED_PROMPT_TOKENS: Final = 33_000
 class TurnLimits:
     """What one turn may spend. `max_input_tokens` caps each round's whole request, not the turn's
     sum; `max_model_calls` counts every gateway call carrying the turn's id (the rounds, the
-    planner's tie-break, a screen read); the web caps are the research tool's (P1-T5)."""
+    planner's tie-break, a screen read); the web caps are the research tool's (P1-T5).
+    `cap_wait_seconds` is how long a round waits for the per-minute model-call cap."""
 
     model_rounds: int
     tool_calls: int
@@ -73,6 +74,7 @@ class TurnLimits:
     max_model_calls: int
     web_searches: int
     web_fetches: int
+    cap_wait_seconds: int = gateway.SHORT_CAP_WAIT_SECONDS
 
 
 #: Model rounds, tool calls, wall-clock seconds and model calls (the rounds plus room for the
@@ -149,4 +151,7 @@ def kicad_design_limits(limits: TurnLimits, mode: ActionMode) -> TurnLimits:
         timeout_seconds=seconds,
         max_model_calls=model_calls,
         max_input_tokens=limits.max_input_tokens + gained * _one_result(),
+        # A design's rounds are quick reads and writes, more than the cap allows a minute. The
+        # cap stands; the turn waits its window out, inside its own clock (live 2026-12-23).
+        cap_wait_seconds=gateway.default_orchestration_config().limits.frequency_window_seconds,
     )
