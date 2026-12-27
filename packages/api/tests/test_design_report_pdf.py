@@ -3,7 +3,9 @@ the companion answered for a real KiCad 10 board (`bme280-qwiic`), drawings incl
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from dataclasses import replace
 from datetime import date
 from io import BytesIO
@@ -14,7 +16,7 @@ import pypdfium2 as pdfium  # type: ignore[import-untyped]
 import pytest
 from PIL import Image
 from solus_api.agent.diagram.waveforms import Run
-from solus_api.reports import drawings
+from solus_api.reports import drawings, layout
 from solus_api.reports.drawings import DrawingError
 from solus_api.reports.facts import (
     Board,
@@ -264,3 +266,43 @@ def test_words_wrap_and_a_word_wider_than_its_column_is_cut() -> None:
 def test_a_picture_is_cut_to_the_board_and_made_smaller() -> None:
     with Image.open(BytesIO(prepared(png(), 100))) as image:
         assert image.size == (100, 100)
+
+
+def test_a_report_too_large_shrinks_its_pictures_then_gives_up(
+    report: Report, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tried: list[int] = []
+    monkeypatch.setattr(layout, "prepared", lambda data, side: (tried.append(side), data)[1])
+    monkeypatch.setattr(layout, "MAX_REPORT_BYTES", 10)
+    with pytest.raises(DrawingError, match="larger than 8 MB"):
+        layout.lay_out(report)
+    assert sorted(set(tried), reverse=True) == [1600, 900, 500]
+
+
+async def test_the_layout_runs_in_its_own_process_and_answers_the_same(report: Report) -> None:
+    pdf, sheets = await layout.lay_out_isolated(report)
+    assert sheets == 8 and len(pdfium.PdfDocument(pdf)) == 8
+
+
+async def test_a_refusal_crosses_back_from_the_process(report: Report) -> None:
+    with pytest.raises(DrawingError):
+        await layout.lay_out_isolated(replace(report, schematic_pdf=b"%PDF-1.7 nonsense"))
+
+
+async def test_a_stalled_layout_is_killed_and_the_app_keeps_running(
+    report: Report, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(layout, "TIMEOUT_SECONDS", 0.05)
+    started = time.monotonic()
+    ticked = asyncio.create_task(asyncio.sleep(0.01))
+    with pytest.raises(DrawingError, match="too complex or damaged"):
+        await layout.lay_out_isolated(report)
+    assert ticked.done() and time.monotonic() - started < 5
+
+
+def test_the_process_sees_no_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SOLUS_ANTHROPIC_API_KEY", "not-a-real-key")
+    monkeypatch.setenv("PYTHONPATH", "/x")
+    assert set(layout._child_env()) <= {
+        "PATH", "LANG", "LC_ALL", "PYTHONPATH", "VIRTUAL_ENV", "LD_LIBRARY_PATH",
+    }  # fmt: skip

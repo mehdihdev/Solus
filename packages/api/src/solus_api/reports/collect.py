@@ -25,8 +25,7 @@ from solus_api.bridge.registry import BridgeSession
 from solus_api.bridge.service import consume_tool_document, consume_tool_image, dispatch
 from solus_api.reports.drawings import DrawingError
 from solus_api.reports.facts import Board, Report, RuleCheck, Schematic, Section, Text
-from solus_api.reports.pictures import prepared
-from solus_api.reports.sections import build_report
+from solus_api.reports.layout import lay_out_isolated
 from solus_api.storage import ArtifactStore
 
 logger = logging.getLogger("solus.design_reports")
@@ -36,10 +35,6 @@ DRAWINGS: Final = "kicad.export_design_drawings"
 RENDER: Final = "kicad.render_board"
 CHECK_ERC: Final = "kicad.check_erc"
 CHECK_DRC: Final = "kicad.check_board_drc"
-#: The store's default upload bound, which the desktop's reader also holds a report to.
-MAX_REPORT_BYTES: Final = 8 * 1024 * 1024
-#: The longest side of a board picture, tried in turn until the report fits.
-_PICTURE_SIDES: Final = (1600, 900, 500)
 _CALL_SECONDS: Final = 180.0
 _VIEWS: Final = ("isometric", "top", "bottom")
 
@@ -321,18 +316,9 @@ def _unchanged(drawn: _Drawings, check: RuleCheck | None) -> None:
 
 async def _laid_out(report: Report) -> Finished:
     try:
-        for longest in _PICTURE_SIDES if report.pictures else _PICTURE_SIDES[:1]:
-            pdf, sheets = await asyncio.to_thread(_built_with, report, longest)
-            if len(pdf) <= MAX_REPORT_BYTES:
-                return Finished(pdf, sheets, report)
+        return Finished(*await lay_out_isolated(report), report)
     except DrawingError as exc:
         raise ReportError("drawing_refused", f"The report could not be made: {exc}.") from None
-    raise ReportError("report_too_large", "The report would be larger than 8 MB.")
-
-
-def _built_with(report: Report, longest: int) -> tuple[bytes, int]:
-    pictures = {view: prepared(png, longest) for view, png in report.pictures.items()}
-    return build_report(replace(report, pictures=pictures))
 
 
 type Outcome = Literal["pass", "warning", "fail", "not_run"]

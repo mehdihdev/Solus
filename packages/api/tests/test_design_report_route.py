@@ -23,6 +23,8 @@ from solus_api.bridge.service import ingest_result
 from solus_api.models import Artifact, DataEvent, User
 from solus_api.reports import collect
 from solus_api.reports.collect import NO_BENCH, outcomes
+from solus_api.reports.facts import Report
+from solus_api.reports.layout import lay_out_isolated
 from solus_api.routers import design_reports
 from solus_api.services.artifacts import create_artifact
 from sqlalchemy import select, update
@@ -299,9 +301,13 @@ async def test_parts_that_fail_leave_a_report_that_says_so(
         "check_board_drc": {"checked": "maybe"},
         "export_design_drawings:board": {"degraded": True, "reason": "too big", "facts": {}},
     }
-    seen = []
-    real = collect.build_report
-    monkeypatch.setattr(collect, "build_report", lambda r: (seen.append(r), real(r))[1])
+    seen: list[Report] = []
+
+    async def kept(report: Report) -> tuple[bytes, int]:
+        seen.append(report)
+        return await lay_out_isolated(report)
+
+    monkeypatch.setattr(collect, "lay_out_isolated", kept)
     assert (await desk.frames())[-1][0] == "report"
     why = seen[0].why
     assert why["simulation"] == NO_BENCH and why["board"] == "too big"
@@ -320,22 +326,6 @@ async def test_a_file_that_is_no_pdf_is_refused(desk: Desk) -> None:
     forged.bind(desk.user, desk.team, desk.project)
     kind, data = (await desk.frames())[-1]
     assert (kind, data["code"]) == ("error", "schematic_unavailable")
-
-
-async def test_a_report_too_large_shrinks_its_pictures_then_gives_up(
-    desk: Desk, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    tried: list[int] = []
-    real = collect._built_with
-
-    def built(report: Any, longest: int) -> tuple[bytes, int]:
-        tried.append(longest)
-        return real(report, longest)
-
-    monkeypatch.setattr(collect, "_built_with", built)
-    monkeypatch.setattr(collect, "MAX_REPORT_BYTES", 10)
-    kind, data = (await desk.frames())[-1]
-    assert (kind, data["code"]) == ("error", "report_too_large") and tried == [1600, 900, 500]
 
 
 async def test_one_report_at_a_time_and_closing_it_stops_the_work(desk: Desk, app: FastAPI) -> None:
@@ -370,10 +360,10 @@ async def test_reports_are_limited_by_the_hour_and_a_question_is_not_one(
 async def test_an_unexpected_failure_shows_no_detail(
     desk: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def boom(_: Any) -> None:
+    async def boom(_: Report) -> None:
         raise RuntimeError("secret path /Users/x")
 
-    monkeypatch.setattr(collect, "build_report", boom)
+    monkeypatch.setattr(collect, "lay_out_isolated", boom)
     kind, data = (await desk.frames())[-1]
     assert (kind, data["code"]) == ("error", "report_failed") and "secret" not in str(data)
 

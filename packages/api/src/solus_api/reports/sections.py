@@ -9,7 +9,6 @@ from string import ascii_uppercase
 from typing import Any, Final
 
 from solus_api.agent.diagram.waveforms import Check, quantity, wanted
-from solus_api.agent.documents.pdf import PDFIUM_LOCK
 from solus_api.reports.chart import draw_waveforms
 from solus_api.reports.drawings import (
     POINTS_PER_MM,
@@ -616,12 +615,7 @@ def _source(report: Report) -> str:
 
 
 def build_report(report: Report) -> tuple[bytes, int]:
-    """The PDF and how many sheets it has. Blocking: call it from a worker thread."""
-    with PDFIUM_LOCK:
-        return _built(report)
-
-
-def _built(report: Report) -> tuple[bytes, int]:
+    """The PDF and how many sheets it has. Runs in `layout.py`'s own process."""
     paper = Paper()
     _cover(paper, report)
     _schematic(paper, report)
