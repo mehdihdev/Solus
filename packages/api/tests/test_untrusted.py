@@ -765,6 +765,7 @@ def test_the_bypass_rules_stay_linear_on_crafted_input() -> None:
         ("boards/a8Kq2ZxW9vLm4Rt7Yp1Nc6Bd3Fg5Hj0QsUeTiOwX.kicad_pro", False),
         ("boards/../a8Kq2ZxW9vLm4Rt7Yp1Nc6Bd3Fg5Hj0Q/x.kicad_pro", False),
         ("robotics-projects/arm-v2/SensorBoards/bme280-qwiic/bme280-qwiic.env", False),
+        ("robotics-projects/arm-v2/SecretBoards/bme280-qwiic/bme280-qwiic.kicad_pro", False),
     ],
 )
 def test_only_a_plain_project_path_is_spared_in_a_project_listing(path: str, kept: bool) -> None:

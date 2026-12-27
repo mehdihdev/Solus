@@ -483,5 +483,24 @@ async def test_nobody_else_reaches_alices_companion_or_chat(
     assert desk.companion.calls == []
 
 
+async def test_a_person_removed_from_the_team_meanwhile_gets_nothing_stored(
+    desk: Desk, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def meanwhile(report: Report) -> tuple[bytes, int]:
+        await db.execute(
+            update(Membership)
+            .where(Membership.user_id == uuid.UUID(desk.user))
+            .values(deleted_at=datetime.now(UTC))
+        )
+        await db.commit()
+        return await lay_out_isolated(report)
+
+    monkeypatch.setattr(collect, "lay_out_isolated", meanwhile)
+    kind, data = (await desk.frames())[-1]
+    assert (kind, data["code"]) == ("error", "no_access")
+    kept = await db.scalars(select(Artifact).where(Artifact.source_tool == "design_report"))
+    assert kept.all() == []
+
+
 async def test_unknown_fields_are_refused(desk: Desk) -> None:
     assert (await desk.post(tools=["kicad.write"])).status_code == 422

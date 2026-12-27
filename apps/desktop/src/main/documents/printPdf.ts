@@ -2,9 +2,8 @@
 // in a hidden, sandboxed window with no preload that can go nowhere else, from a private temporary
 // file that is removed afterwards. It must be the default session: the viewer does not load in any
 // other, and the print is blank.
-import { BrowserWindow } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pageCount, whenDrawn } from './pdfReady'
 import { PRINT_FOLDER } from './oldPrints'
@@ -13,7 +12,7 @@ import { PRINT_FOLDER } from './oldPrints'
 const CANCELLED = /cancel/i
 
 export async function printPdf(bytes: Uint8Array): Promise<boolean> {
-  const folder = await mkdtemp(join(tmpdir(), PRINT_FOLDER))
+  const folder = await mkdtemp(join(app.getPath('temp'), PRINT_FOLDER))
   const window = new BrowserWindow({
     show: false,
     width: 1100,

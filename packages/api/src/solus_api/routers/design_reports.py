@@ -204,9 +204,7 @@ async def _count(asked: _Request, budget: str, limit: int) -> None:
                 payload={"budget": budget, "retry_after_seconds": _HOUR},
             )
             await session.commit()
-    raise ReportError(
-        "rate_limited", f"You can make {REPORTS_PER_HOUR} reports an hour. Try later."
-    )
+    raise ReportError("rate_limited", f"{limit} an hour is the limit for this. Try again later.")
 
 
 async def _still_allowed(session: AsyncSession, asked: _Request) -> User:
@@ -220,7 +218,11 @@ async def _still_allowed(session: AsyncSession, asked: _Request) -> User:
         require_role(await get_project_context(collector.project_id, user, session), Role.MEMBER)
     except APIError:
         raise gone from None
-    if conversation_id is not None and not await _SERVICE.get_owned(
+    if conversation_id is None:
+        return user
+    # Held until the card is stored, so the chat cannot be deleted in between.
+    await lock_conversation(session, conversation_id, collector.project_id)
+    if not await _SERVICE.get_owned(
         session,
         conversation_id=conversation_id,
         project_id=collector.project_id,
@@ -279,7 +281,6 @@ async def _add_to_chat(
     conversation_id: uuid.UUID,
     card: dict[str, Any],
 ) -> None:
-    await lock_conversation(session, conversation_id, collector.project_id)
     turns: tuple[tuple[TurnRole, str, dict[str, Any] | None], ...] = (
         (TurnRole.USER, "/report", None),
         (TurnRole.ASSISTANT, f"{card['title']}.", {"artifacts": [card]}),

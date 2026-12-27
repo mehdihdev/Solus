@@ -361,6 +361,7 @@ def _listed_project_path(value: object) -> bool:
     return not _names_provider_key(value) and all(
         re.fullmatch(r"[A-Za-z0-9_. -]+", part) is not None
         and part not in {".", ".."}
+        and _SECRET_KEY.search(part) is None
         and not _entropic_token(part)
         for part in parts
     )
