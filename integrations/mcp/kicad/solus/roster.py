@@ -36,7 +36,7 @@ EXPOSED_UPSTREAM_TOOLS: frozenset[str] = frozenset(
 # five board writes in WRITE_ROSTER plus `check_board_drc` and `render_board`) were approved in
 # chat 2026-11-30; `get_board_geometry` was approved in chat 2026-12-01 and
 # `export_board_glb` in chat 2026-12-02 (SOLUSDEV-330). `simulate_circuit` was approved in chat
-# 2026-12-23 (SOLUSDEV-341, ADR-048).
+# 2026-12-23 (SOLUSDEV-341, ADR-048) and `export_design_drawings` in chat 2026-12-26 (ADR-049).
 SOLUS_AUTHORED_TOOLS: frozenset[str] = frozenset(
     {
         "export_netlist",
@@ -51,6 +51,7 @@ SOLUS_AUTHORED_TOOLS: frozenset[str] = frozenset(
         "export_board_glb",
         "get_board_geometry",
         "simulate_circuit",
+        "export_design_drawings",
     }
 )
 

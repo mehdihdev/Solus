@@ -970,3 +970,25 @@ None — PENDING re-review by both developers (record the result in PROVENANCE.m
   piece, with the stub to its pad, is checked for touching another net.
 - **False verdicts.** A tried value is neither kept nor recorded. A net nothing drives, and a pad a
   pour does not reach, can no longer pass.
+
+## Delta review: design report drawings, 2026-12-26 (SOLUSDEV-341, ADR-049)
+
+- **New read-only tool** `export_design_drawings` (`development/design_drawings.py`, readers in
+  `design_facts.py`). The pinned `kicad-cli` with fixed argvs, one run after another, on the same
+  no-follow private snapshot the PDF exports use. The only caller-chosen argument is which of two
+  drawings to make. On the board's private copy only, the paper is set to A0 so nothing is cut off.
+- **Output**: one PDF of at most 4 MiB, published as this call's one artifact. Every export is read
+  back no-follow and bounded. Facts are plain text of at most 160 characters, at most 500 parts and
+  2,000 holes; what is cut or missing is named in `missing`.
+- **`render_board`** takes an optional `view` from a closed list of three.
+- **`simulate_circuit`** with `include_trace` also states the bench's assumptions as plain lines.
+- **Cloud side**: `returns_document` keeps the tool off the model's list.
+
+### Re-review triggers — HIT
+
+- Allowlist widened by one entry (`export_design_drawings`, `requires_confirmation: false`) and by
+  an argument of `render_board`. No new program, write target or network access.
+
+### Sign-off
+
+None — PENDING re-review by both developers (record the result in PROVENANCE.md).

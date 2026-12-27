@@ -10,7 +10,7 @@ cloud's bound it is re-rendered smaller. The design itself is never written.
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from solus.cli_detect import detect_kicad_cli
 from solus.development.board_snapshot import run_cli
@@ -27,6 +27,16 @@ MAX_IMAGE_BYTES = 2 * 1024 * 1024
 SIZES = ((1600, 1200), (1200, 900), (800, 600))
 ISOMETRIC = "-45,0,45"
 ZOOM = "0.8"
+View = Literal["isometric", "top", "bottom"]
+#: How each picture is taken. None is the chat's: lit, with shadows, on KiCad's own backdrop. The
+#: named views are for a printed page, where a shadow is a grey smear.
+_PLAIN = ["--quality", "basic", "--background", "transparent"]
+CAMERAS: dict[View | None, list[str]] = {
+    None: ["--quality", "high", "--rotate", ISOMETRIC, "--zoom", ZOOM, "--background", "opaque"],
+    "isometric": [*_PLAIN, "--rotate", ISOMETRIC, "--zoom", ZOOM],
+    "top": [*_PLAIN, "--side", "top", "--zoom", "0.95"],
+    "bottom": [*_PLAIN, "--side", "bottom", "--zoom", "0.95"],
+}
 FILL_TIMEOUT_S = 60
 RENDER_TIMEOUT_S = 120
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -116,14 +126,14 @@ def _read_png(directory: Path) -> bytes | None:
     return data if data.startswith(_PNG_MAGIC) else None
 
 
-def _render(cli: str, source: Path) -> tuple[bytes, tuple[int, int]] | None:
+def _render(cli: str, source: Path, view: View | None) -> tuple[bytes, tuple[int, int]] | None:
     directory = source.parent
     fill = ["pcb", "drc", "--format", "json", "--refill-zones", "--save-board"]
     run_cli(cli, [*fill, "--output", str(directory / "fill.json"), str(source)], FILL_TIMEOUT_S)
     for width, height in SIZES:
         argv = ["pcb", "render", "--output", str(directory / _OUTPUT)]
-        argv += ["--width", str(width), "--height", str(height), "--quality", "high"]
-        argv += ["--rotate", ISOMETRIC, "--zoom", ZOOM, "--background", "opaque", str(source)]
+        argv += ["--width", str(width), "--height", str(height)]
+        argv += [*CAMERAS[view], str(source)]
         if not run_cli(cli, argv, RENDER_TIMEOUT_S):
             return None
         image = _read_png(directory)
@@ -132,10 +142,10 @@ def _render(cli: str, source: Path) -> tuple[bytes, tuple[int, int]] | None:
     return None
 
 
-def render_board_impl(project_path: str) -> dict[str, Any]:
+def render_board_impl(project_path: str, view: View | None = None) -> dict[str, Any]:
     project = _project_file(project_path)
     board = project.with_suffix(".kicad_pcb")
-    filename = f"{project.stem}-board-3d.png"
+    filename = f"{project.stem}-board-{view or '3d'}.png"
     cli = detect_kicad_cli()
     if cli is None:
         return _result(filename, None, 0, (0, 0), RENDER_CLI_UNAVAILABLE_REASON)
@@ -145,7 +155,7 @@ def render_board_impl(project_path: str) -> dict[str, Any]:
         return _result(filename, None, 0, (0, 0), NO_BOARD_REASON)
     with _board_snapshot(board) as source:
         source.write_bytes(strip_foreign_models(source.read_bytes()))
-        rendered = _render(cli, source)
+        rendered = _render(cli, source, view)
     if rendered is None:
         return _result(filename, None, 0, (0, 0), RENDER_FAILED_REASON)
     image, shape = rendered

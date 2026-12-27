@@ -24,6 +24,8 @@ MAX_STEPS = 200_000
 EDGE_STEPS_PER_LIMIT = 20
 FEWEST_EDGE_STEPS = 5
 
+_PREFIXES = ((1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "µ"), (1e-9, "n"), (1e-12, "p"))
+
 VOLTAGE_MEASURES = (
     "voltage_min",
     "voltage_max",
@@ -107,6 +109,28 @@ class Bench:
     stop_s: float
     checks: tuple[Check, ...]
     step_s: float
+
+
+def _scaled(value: float, unit: str) -> str:
+    """3e-10 F as `300 pF`: four significant digits, the prefix that leaves 1 to 999."""
+    for scale, prefix in _PREFIXES:
+        if abs(value) >= scale:
+            return f"{value / scale:.4g} {prefix}{unit}"
+    return f"{value:.4g} {unit}"
+
+
+def stated(bench: Bench) -> list[str]:
+    """What the bench assumes, one plain line each: a verdict holds only under these."""
+    lines = [f"{_scaled(supply.volts, 'V')} supply at {supply.at}" for supply in bench.supplies]
+    lines += [f"{_scaled(load.amps, 'A')} load at {load.at}" for load in bench.loads]
+    lines += [
+        f"{signal.kind.replace('_', '-')} signal at {signal.at}, {_scaled(signal.freq_hz, 'Hz')}"
+        for signal in bench.signals
+    ]
+    lines += [f"{_scaled(farads, 'F')} at {place}" for place, farads in bench.capacitance]
+    lines += [f"{part.reference} modelled as a {part.model}" for part in bench.parts]
+    lines += [f"{reference} taken as drawing no current" for reference in bench.high_impedance]
+    return lines
 
 
 def _refuse(path: str, why: str) -> NoReturn:

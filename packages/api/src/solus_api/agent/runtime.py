@@ -785,9 +785,13 @@ def _internal_only(spec: "BridgeToolSpec") -> bool:
     # The separate general machine.read_file remains confirmation-gated.
     # SOLUSDEV-321 P5 (D2, R125): a `returns_image` export is reached only through
     # `render_view`, which consumes and checks its one artifact; never the model. SOLUSDEV-330:
-    # a `returns_model` export likewise, through the board model route.
+    # a `returns_model` export likewise, through the board model route. ADR-049: a
+    # `returns_document` export likewise, through a design report.
     return (
-        spec.descriptor.name == "machine.read_code_file" or spec.returns_image or spec.returns_model
+        spec.descriptor.name == "machine.read_code_file"
+        or spec.returns_image
+        or spec.returns_model
+        or spec.returns_document
     )
 
 

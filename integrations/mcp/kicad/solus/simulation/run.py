@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from solus.simulation import engines
-from solus.simulation.bench import Bench, Check, Signal
+from solus.simulation.bench import Bench, Check, Signal, stated
 from solus.simulation.circuit import GROUND, Circuit, Vector, build_circuit
 from solus.simulation.copper import copper_networks
 from solus.simulation.measure import measure, passes
@@ -185,6 +185,8 @@ def simulate(
         result["reason"] = "; ".join(failures) or "no simulator found: install KiCad or LTspice"
     elif failures:
         result["fell_back"] = "; ".join(failures)
+    if include_trace:
+        result["conditions"] = stated(bench)[:MAX_LISTED]
     if include_trace and waves is not None:
         result["trace"] = _trace(circuit, waves)
     return result

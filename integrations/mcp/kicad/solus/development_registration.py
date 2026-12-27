@@ -95,6 +95,7 @@ DESCRIPTIONS = {
     "render_board": "Render the KiCad project's saved board as a high-quality isometric 3D "
     "picture (PNG). project_path is the project's .kicad_pro. Zones are refilled on a private "
     "copy and only models from KiCad's own 3D library are drawn; the design is never written. "
+    "view (isometric, top or bottom) draws it plain on a clear background, for a page. "
     "Publishes the image (at most 2 MiB) as this call's artifact. Without a native kicad-cli, "
     "or without a board, the result carries degraded: true and a reason, with no artifact.",
     "export_board_glb": "Export the KiCad project's saved board as a binary glTF (GLB) 3D model "
@@ -103,6 +104,12 @@ DESCRIPTIONS = {
     "written. Publishes the model (at most 8 MiB) as this call's artifact. Without a native "
     "kicad-cli, or without a board, the result carries degraded: true and a reason, with no "
     "artifact.",
+    "export_design_drawings": "Export the KiCad project's saved schematic or board as one PDF of "
+    "vector drawings, with the facts a design report states (title block, parts list, size, holes, "
+    "part positions, layers). project_path is the project's .kicad_pro. Works on a private copy; "
+    "the design is never written. Publishes the PDF (at most 4 MiB) as this call's artifact. "
+    "Without a native kicad-cli, or without a board, the result carries degraded: true and a "
+    "reason, with no artifact.",
     "simulate_circuit": "Simulate the saved schematic on this machine (LTspice, or KiCad's "
     "ngspice) and test it against limits. State the whole bench early; parts not drawn yet are "
     "listed in waiting_for. Every later edit of the design runs it again and returns simulation. "
@@ -163,10 +170,11 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
     from solus.development.board_glb import export_board_glb_impl
     from solus.development.board_outline import set_board_outline
     from solus.development.board_place import place_footprints
-    from solus.development.board_render import render_board_impl
+    from solus.development.board_render import View, render_board_impl
     from solus.development.board_sync import sync_board_from_schematic
     from solus.development.board_tracks import add_tracks
     from solus.development.board_zone import add_zone
+    from solus.development.design_drawings import export_design_drawings
     from solus.development.erc import check_erc
     from solus.development.schematic import (
         add_symbol,
@@ -177,8 +185,8 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
     from solus.development.wiring import add_net_label, add_wire, mark_no_connect
     from solus.simulation.tool import simulate_circuit
 
-    def render_board(project_path: str) -> dict[str, Any]:
-        return render_board_impl(project_path)
+    def render_board(project_path: str, view: View | None = None) -> dict[str, Any]:
+        return render_board_impl(project_path, view)
 
     # The render takes the project's absolute .kicad_pro path as given (confined by the registrar).
     mcp.tool(description=DESCRIPTIONS["render_board"])(_guard(render_board, path_keys=()))
@@ -187,6 +195,9 @@ def register_development_tools(mcp: SupportsToolDecorator) -> None:
         return export_board_glb_impl(project_path)
 
     mcp.tool(description=DESCRIPTIONS["export_board_glb"])(_guard(export_board_glb, path_keys=()))
+
+    drawings = _guard(export_design_drawings, path_keys=())
+    mcp.tool(description=DESCRIPTIONS["export_design_drawings"])(drawings)
 
     for function in (
         get_symbol_definition,
