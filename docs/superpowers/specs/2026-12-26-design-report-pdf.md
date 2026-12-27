@@ -79,7 +79,7 @@ A warning is never shown as a pass. The cover has no overall verdict.
 
 - PDF at most 8 MiB (the store's limit). Pictures shrink first. Schematics over 40 sheets are refused with a clear message.
 - One report at a time per person, and 10 an hour.
-- No companion, no KiCad, or an unsaved or changed design: a plain message says which. The report records a hash of the files it read. If they change while it is being made, it stops and says so.
+- No companion or no KiCad: a plain message says which. The report reads the files as last saved, so unsaved KiCad edits are not in it. It records a hash of the files it read. If they change while it is being made, it stops and says so.
 - Closing the pop-up during the work cancels it.
 
 ## Security
