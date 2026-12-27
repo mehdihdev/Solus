@@ -61,9 +61,10 @@ def validate_media_type(value: str | None) -> str:
     return value
 
 
-#: SOLUSDEV-330: the pictures SOL shows in the chat. A reopened chat shows them again, so they live
+#: SOLUSDEV-330: the pictures SOL shows in the chat, and since ADR-049 a design report. A reopened
+#: chat shows them again, so they live
 #: `CHAT_PICTURE_TTL_SECONDS` rather than the hand-off TTL; every other artifact is unchanged.
-CHAT_PICTURE_TOOLS: Final = frozenset({"render_view", "make_diagram"})
+CHAT_PICTURE_TOOLS: Final = frozenset({"render_view", "make_diagram", "design_report"})
 CHAT_PICTURE_TTL_SECONDS: Final = 60 * 24 * 3600
 
 

@@ -67,6 +67,8 @@ PDF_MEDIA_TYPE: Final = "application/pdf"
 #: SOLUSDEV-330: the most a `returns_model` export (the board as GLB) may be: the artifact store's
 #: default upload bound, so a model the upload could refuse is never asked for.
 MAX_TOOL_MODEL_BYTES: Final = 8 * 1024 * 1024
+#: SOLUSDEV-341: a design's drawings (the fork publishes at most 4 MiB).
+MAX_TOOL_DOCUMENT_BYTES: Final = 4 * 1024 * 1024
 #: What a companion may call a GLB: its registered type, or the fallback when its platform has none.
 GLB_MEDIA_TYPES: Final = frozenset({"model/gltf-binary", "application/octet-stream"})
 _GLB_HEADER: Final = struct.Struct("<4sII")
@@ -159,32 +161,22 @@ async def consume_tool_image(
     renderer rasterises it). Anything else is dropped with a log line naming the types, never the
     bytes."""
     name = spec.descriptor.name
-    value = result.value if result.ok else None
-    if not spec.returns_image or value is None:
+    if not spec.returns_image:
         return None
-    try:
-        ref = ArtifactRef.model_validate(value.get("artifact_ref"))
-    except ValidationError:
-        logger.warning("bridge tool %s returned no usable artifact_ref", name)
+    found = await _consumed(
+        session,
+        store,
+        spec,
+        result,
+        MAX_TOOL_IMAGE_BYTES,
+        project_id=project_id,
+        team_id=team_id,
+        user_id=user_id,
+        ttl_seconds=ttl_seconds,
+    )
+    if found is None:
         return None
-    if ref.size_bytes is not None and ref.size_bytes > MAX_TOOL_IMAGE_BYTES:
-        logger.warning("bridge tool %s artifact dropped: it claims %d bytes", name, ref.size_bytes)
-        return None
-    try:
-        data, claimed = await consume_tool_artifact(
-            session,
-            store,
-            project_id=project_id,
-            team_id=team_id,
-            artifact_id=ref.artifact_id,
-            requester_id=user_id,
-            source_tool=name,
-            tool_call_id=result.call_id,
-            ttl_seconds=ttl_seconds,
-        )
-    except APIError:
-        logger.warning("bridge tool %s artifact missing, expired or not this call's", name)
-        return None
+    data, claimed = found
     return _checked_tool_image(name, data, claimed)
 
 
@@ -204,19 +196,99 @@ async def consume_tool_model(
     most `MAX_TOOL_MODEL_BYTES` and a GLB by their own header (`is_glb`), whatever type the
     companion claimed within `GLB_MEDIA_TYPES`. Only types and sizes are logged, never bytes."""
     name = spec.descriptor.name
+    if not spec.returns_model:
+        return None
+    found = await _consumed(
+        session,
+        store,
+        spec,
+        result,
+        MAX_TOOL_MODEL_BYTES,
+        project_id=project_id,
+        team_id=team_id,
+        user_id=user_id,
+        ttl_seconds=ttl_seconds,
+    )
+    if found is None:
+        return None
+    data, claimed = found
+    plausible = len(data) <= MAX_TOOL_MODEL_BYTES and claimed.lower() in GLB_MEDIA_TYPES
+    if not plausible or not is_glb(data):
+        logger.warning(
+            "bridge tool %s model refused: claimed %r, %d bytes", name, claimed[:64], len(data)
+        )
+        return None
+    return data
+
+
+async def consume_tool_document(
+    session: AsyncSession,
+    store: "ArtifactStore",
+    *,
+    spec: BridgeToolSpec,
+    result: ToolResult,
+    project_id: uuid.UUID,
+    team_id: uuid.UUID,
+    user_id: uuid.UUID,
+    ttl_seconds: int,
+) -> bytes | None:
+    """SOLUSDEV-341 (ADR-049): the one PDF a `returns_document` tool uploaded for this call, read
+    once and checked by its size and header, or None."""
+    if not spec.returns_document:
+        return None
+    found = await _consumed(
+        session,
+        store,
+        spec,
+        result,
+        MAX_TOOL_DOCUMENT_BYTES,
+        project_id=project_id,
+        team_id=team_id,
+        user_id=user_id,
+        ttl_seconds=ttl_seconds,
+    )
+    if found is None:
+        return None
+    data, claimed = found
+    if len(data) > MAX_TOOL_DOCUMENT_BYTES or sniffed_media_type(data) != PDF_MEDIA_TYPE:
+        logger.warning(
+            "bridge tool %s document refused: claimed %r, %d bytes",
+            spec.descriptor.name,
+            claimed[:64],
+            len(data),
+        )
+        return None
+    return data
+
+
+async def _consumed(
+    session: AsyncSession,
+    store: "ArtifactStore",
+    spec: BridgeToolSpec,
+    result: ToolResult,
+    max_bytes: int,
+    *,
+    project_id: uuid.UUID,
+    team_id: uuid.UUID,
+    user_id: uuid.UUID,
+    ttl_seconds: int,
+) -> tuple[bytes, str] | None:
+    """This call's one artifact and the type the companion claimed for it, under every
+    anti-forgery condition of `consume_tool_artifact`; None when there is none to read."""
+    name = spec.descriptor.name
     value = result.value if result.ok else None
-    if not spec.returns_model or value is None:
+    if value is None:
         return None
     try:
         ref = ArtifactRef.model_validate(value.get("artifact_ref"))
     except ValidationError:
         logger.warning("bridge tool %s returned no usable artifact_ref", name)
         return None
-    if ref.size_bytes is not None and ref.size_bytes > MAX_TOOL_MODEL_BYTES:
-        logger.warning("bridge tool %s model dropped: it claims %d bytes", name, ref.size_bytes)
+    if ref.size_bytes is not None and ref.size_bytes > max_bytes:
+        logger.warning("bridge tool %s artifact dropped: it claims %d bytes", name, ref.size_bytes)
         return None
     try:
-        data, claimed = await consume_tool_artifact(
+        return await consume_tool_artifact(
             session,
             store,
             project_id=project_id,
@@ -230,13 +302,6 @@ async def consume_tool_model(
     except APIError:
         logger.warning("bridge tool %s artifact missing, expired or not this call's", name)
         return None
-    plausible = len(data) <= MAX_TOOL_MODEL_BYTES and claimed.lower() in GLB_MEDIA_TYPES
-    if not plausible or not is_glb(data):
-        logger.warning(
-            "bridge tool %s model refused: claimed %r, %d bytes", name, claimed[:64], len(data)
-        )
-        return None
-    return data
 
 
 def is_glb(data: bytes) -> bool:

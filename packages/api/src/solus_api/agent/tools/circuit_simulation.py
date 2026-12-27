@@ -103,6 +103,11 @@ def _remember(project_id: uuid.UUID, user_id: uuid.UUID, path: object) -> None:
         _LAST.popitem(last=False)
 
 
+def last_simulated(project_id: uuid.UUID, user_id: uuid.UUID) -> str | None:
+    """The schematic this person simulated last in the project, while this process has run."""
+    return _LAST.get((project_id, user_id))
+
+
 def _without_trace(descriptor: ToolDescriptor) -> ToolDescriptor:
     """The tool as SOL is offered it: samples are for the chart, never for the prompt."""
     properties = descriptor.params.get("properties")
@@ -262,7 +267,7 @@ def _show_tool(
     user_id: uuid.UUID,
 ) -> Tool:
     async def handler(args: dict[str, Any]) -> dict[str, Any]:
-        path = args.get("schematic_path") or _LAST.get((project_id, user_id))
+        path = args.get("schematic_path") or last_simulated(project_id, user_id)
         if path is None:
             raise ToolException(
                 "No design was simulated lately: find it with kicad.list_projects, run "

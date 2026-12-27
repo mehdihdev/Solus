@@ -86,6 +86,9 @@ class Run(BaseModel):
     scope: _Text
     checks: tuple[Check, ...] = Field(max_length=24)
     not_simulated: tuple[Unmodelled, ...] = Field(default=(), max_length=100)
+    #: What the bench assumed, one plain line each; answered with a trace only.
+    conditions: tuple[_Text, ...] = Field(default=(), max_length=100)
+    leaves_out: _Text | None = None
     trace: Trace | None = None
 
     @property
@@ -99,7 +102,7 @@ def quantity(value: float, unit: str) -> str:
     return f"0 {unit}" if value == 0 else f"{value / scale:.4g} {prefix}{unit}"
 
 
-def _wanted(check: Check) -> str:
+def wanted(check: Check) -> str:
     low, high = check.minimum, check.maximum
     if low is not None and high is not None:
         return f"wanted {quantity(low, check.unit)} to {quantity(high, check.unit)}"
@@ -118,22 +121,22 @@ def _verdict(check: Check, y: float) -> list[str]:
     icon, color = _VERDICT[check.status]
     word = {"pass": "Pass", "fail": "Fail", "not_simulated": "Not simulated"}[check.status]
     found = None if check.value is None else quantity(check.value, check.unit)
-    said = ", ".join(part for part in (found, _wanted(check), check.why) if part)
+    said = ", ".join(part for part in (found, wanted(check), check.why) if part)
     return [
         f'<text x="{_LEFT}" y="{y:.1f}" style="fill:{color};font-weight:700">{icon}</text>',
         _text(_LEFT + 16, y, f"{word}: {check.name}" + (f" ({said})" if said else "")),
     ]
 
 
-def _ticks(low: float, high: float, wanted: int) -> list[float]:
-    raw = (high - low) / wanted
+def ticks(low: float, high: float, count: int) -> list[float]:
+    raw = (high - low) / count
     size = 10 ** math.floor(math.log10(raw))
     step = next(size * m for m in (1, 2, 5, 10) if size * m >= raw * 0.999)
     first, last = math.ceil(low / step - 1e-9), math.floor(high / step + 1e-9)
     return [n * step for n in range(first, last + 1)]
 
 
-def _domain(series: Series, checks: list[Check]) -> tuple[float, float]:
+def domain(series: Series, checks: list[Check]) -> tuple[float, float]:
     limits = [v for c in checks for v in (c.minimum, c.maximum) if v is not None]
     values = [*(v for _, v in series.points), *limits]
     low, high = min(values), max(values)
@@ -145,7 +148,7 @@ def _plot(series: Series, checks: list[Check], span: tuple[float, float], top: f
     start, end = span
     # A time check's limits are seconds: they are written in its verdict, not drawn here.
     drawn = [check for check in checks if check.unit == series.unit]
-    low, high = _domain(series, drawn)
+    low, high = domain(series, drawn)
 
     def at_y(value: float) -> float:
         return top + _PLOT * (high - value) / (high - low)
@@ -155,7 +158,7 @@ def _plot(series: Series, checks: list[Check], span: tuple[float, float], top: f
         return _LEFT + (_RIGHT - _LEFT) * (inside - start) / (end - start)
 
     out: list[str] = []
-    for tick in _ticks(low, high, 3):
+    for tick in ticks(low, high, 3):
         y = at_y(tick)
         out.append(f'<line class="grid" x1="{_LEFT}" x2="{_RIGHT}" y1="{y:.1f}" y2="{y:.1f}"/>')
         out.append(
@@ -183,7 +186,7 @@ def _time_axis(span: tuple[float, float], y: float) -> list[str]:
             "tick",
             ' text-anchor="middle"',
         )
-        for tick in _ticks(start, end, 6)
+        for tick in ticks(start, end, 6)
     ]
 
 

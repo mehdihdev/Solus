@@ -10,6 +10,7 @@ width so a vision call never receives a poster-sized bitmap.
 from __future__ import annotations
 
 import struct
+import threading
 import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -22,6 +23,8 @@ RENDER_WIDTH: Final = 1400
 #: that would make it taller than this (SOLUSDEV-321 P5 fix 1, M7).
 MAX_PAGE_HEIGHT: Final = 4096
 _PDF_MAGIC: Final = b"%PDF-"
+#: pdfium keeps global state: only one thread of this process may be inside it.
+PDFIUM_LOCK: Final = threading.Lock()
 _TITLE_CAP: Final = 200
 
 
@@ -107,22 +110,23 @@ def render_pages(
         raise DocumentError(
             f"PDF rendering is unavailable on this machine ({type(exc).__name__})"
         ) from None
-    try:
-        document = pdfium.PdfDocument(pdf_bytes)
-    except pdfium.PdfiumError as exc:
-        raise DocumentError("document could not be opened as a PDF") from exc
-    try:
-        page_count = len(document)
-        title = document.get_metadata_value("Title") or None
-        rendered = [
-            _render_page(document[n - 1], n, width)
-            for n in _selected(pages, page_count, min(max_pages, MAX_PAGES_PER_CALL))
-        ]
-    except pdfium.PdfiumError as exc:
-        raise DocumentError(f"page could not be rendered ({type(exc).__name__})") from None
-    finally:
-        document.close()
-    return Rendered(rendered, page_count, title[:_TITLE_CAP] if title else None)
+    with PDFIUM_LOCK:
+        try:
+            document = pdfium.PdfDocument(pdf_bytes)
+        except pdfium.PdfiumError as exc:
+            raise DocumentError("document could not be opened as a PDF") from exc
+        try:
+            page_count = len(document)
+            title = document.get_metadata_value("Title") or None
+            rendered = [
+                _render_page(document[n - 1], n, width)
+                for n in _selected(pages, page_count, min(max_pages, MAX_PAGES_PER_CALL))
+            ]
+        except pdfium.PdfiumError as exc:
+            raise DocumentError(f"page could not be rendered ({type(exc).__name__})") from None
+        finally:
+            document.close()
+        return Rendered(rendered, page_count, title[:_TITLE_CAP] if title else None)
 
 
 __all__ = [

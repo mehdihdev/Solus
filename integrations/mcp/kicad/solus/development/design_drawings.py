@@ -6,12 +6,16 @@
 
 `schematic`: every sheet without its frame; the title block and KiCad's bill of materials.
 `board`: three pages at full scale (front assembly, back assembly, outline); size, holes,
-placements, layers. The pinned kicad-cli works with a fixed argv on a private no-follow copy, one
+placements, layers. `absent` says the design has no board.
+
+The pinned kicad-cli works with a fixed argv on a private no-follow copy, one
 export after another: two runs on one copy fail on the project's lock. The PDF is this call's one
 artifact. A fact KiCad could not export is named in `missing`; the design is never written.
 """
 
 import os
+import re
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -46,7 +50,8 @@ _PARTS += ["--group-by", "Value,Footprint,${DNP},MPN"]
 _BOARD_PDF = ["pcb", "export", "pdf", "--mode-multipage", "--layers", ",".join(BOARD_PAGES)]
 _BOARD_PDF += ["--common-layers", "Edge.Cuts", "--black-and-white", "--exclude-value"]
 _BOARD_PDF += ["--sketch-pads-on-fab-layers", "--crossout-DNP-footprints-on-fab-layers"]
-_BOARD_PDF += ["--scale", "1"]
+# Holes are left out: the report marks each one from the drill file.
+_BOARD_PDF += ["--scale", "1", "--drill-shape-opt", "0"]
 _NUMBERS = ["pcb", "export", "stats", "--format", "json", "--units", "mm"]
 _PLACED = ["pcb", "export", "pos", "--format", "csv", "--units", "mm", "--side", "both"]
 _DRILL = ["pcb", "export", "drill", "--format", "excellon", "--excellon-units", "mm"]
@@ -57,7 +62,7 @@ class _Exports:
     """The exports of one private copy, and the names of those KiCad did not deliver."""
 
     def __init__(self, cli: str, source: Path) -> None:
-        self._cli = cli
+        self.cli = cli
         self.source = source
         self.missing: list[str] = []
 
@@ -66,7 +71,7 @@ class _Exports:
         export takes a directory and KiCad gives the file its `name` there."""
         directory = self.source.parent
         target = f"{directory}{os.sep}" if into else str(directory / name)
-        if not run_cli(self._cli, [*operation, "--output", target, str(self.source)], TIMEOUT_S):
+        if not run_cli(self.cli, [*operation, "--output", target, str(self.source)], TIMEOUT_S):
             return None
         descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -97,11 +102,24 @@ def _rows(exports: _Exports, label: str, raw: bytes | None, read: Callable[[str]
     return rows
 
 
+def _kicad_version(cli: str) -> str | None:
+    """The version the pinned kicad-cli states, `10.0.1`; None when it states none."""
+    try:
+        done = subprocess.run(  # noqa: S603 - pinned binary, fixed argument, no shell
+            [cli, "version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.match(rb"\d{1,3}(?:\.\d{1,4}){1,3}", done.stdout)
+    return found[0].decode() if found else None
+
+
 def _schematic(exports: _Exports) -> tuple[bytes | None, dict[str, Any]]:
     data = exports.source.read_bytes()
     pdf = exports.file(_SCHEMATIC_PDF, "drawings.pdf")
     parts = exports.file(_PARTS, "parts.csv")
     return pdf, {
+        "kicad_version": _kicad_version(exports.cli),
         "title_block": exports.fact("title block", data, facts.schematic_title),
         "parts": _rows(exports, "parts list", parts, facts.parts_list),
     }
@@ -130,6 +148,7 @@ def _result(filename: str, drawing: str, reason: str | None, **known: Any) -> di
         "artifact_path": None,
         "fingerprint": None,
         "facts": {},
+        "absent": False,
         "missing": [],
     }
     return {
@@ -156,7 +175,7 @@ def export_design_drawings(
         return _result(filename, drawing, reason)
     board = project.with_suffix(".kicad_pcb")
     if drawing == "board" and not board.exists() and not board.is_symlink():
-        return _result(filename, drawing, NO_BOARD_REASON)
+        return _result(filename, drawing, NO_BOARD_REASON, absent=True)
     snapshot = (
         _board_snapshot(board)
         if drawing == "board"

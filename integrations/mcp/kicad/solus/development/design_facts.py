@@ -72,9 +72,7 @@ def _leaf(node: Node, name: str) -> str | None:
 def title_block(root: Node) -> dict[str, str | None]:
     blocks = children(root, "title_block")
     names = {"title": "title", "revision": "rev", "date": "date", "company": "company"}
-    if not blocks:
-        return dict.fromkeys(names)
-    return {name: _leaf(blocks[0], token) for name, token in names.items()}
+    return {name: _leaf(blocks[0], token) if blocks else None for name, token in names.items()}
 
 
 def schematic_title(data: bytes) -> dict[str, str | None]:

@@ -72,6 +72,8 @@ def project(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 FAKE = """#!{python}
 import json, os, sys
 argv = sys.argv[1:]
+if argv == ["version"]:
+    sys.exit(print("10.0.1-rc"))
 open({record!r}, "a").write(json.dumps(argv) + "\\n")
 kind, target = argv[2], argv[argv.index("--output") + 1]
 payload = {payloads!r}.get(kind)
@@ -184,7 +186,8 @@ def test_without_kicad_or_a_board_the_reason_is_plain(
     assert export_design_drawings(str(project), "board")["reason"] == PDF_CLI_UNAVAILABLE_REASON
     pin(monkeypatch, tmp_path, {})
     (project.parent / "board.kicad_pcb").unlink()
-    assert export_design_drawings(str(project), "board")["reason"] == NO_BOARD_REASON
+    without = export_design_drawings(str(project), "board")
+    assert (without["reason"], without["absent"]) == (NO_BOARD_REASON, True)
 
 
 def test_a_board_that_is_a_link_out_of_the_workspace_is_refused(
@@ -249,5 +252,5 @@ def test_real_kicad_draws_a_board_and_a_schematic(
     ]
     schematic = export_design_drawings(pro, "schematic")
     assert schematic["degraded"] is False and schematic["missing"] == []
-    assert schematic["facts"]["parts"]
+    assert schematic["facts"]["parts"] and schematic["facts"]["kicad_version"][0].isdigit()
     assert (ws / schematic["artifact_path"]).read_bytes().startswith(b"%PDF-")
