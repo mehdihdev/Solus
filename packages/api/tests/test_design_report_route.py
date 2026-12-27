@@ -20,9 +20,9 @@ from solus_api.agent.tools.shapes import ToolDescriptor, ToolResult
 from solus_api.bridge.allowlist import BridgeToolSpec
 from solus_api.bridge.registry import BridgeSession
 from solus_api.bridge.service import ingest_result
-from solus_api.models import Artifact, DataEvent, User
+from solus_api.models import Artifact, DataEvent, Membership, Role, User
 from solus_api.reports import collect
-from solus_api.reports.collect import NO_BENCH, outcomes
+from solus_api.reports.collect import NO_BENCH, NOT_SIMULATED, outcomes
 from solus_api.reports.facts import Report
 from solus_api.reports.layout import lay_out_isolated
 from solus_api.routers import design_reports
@@ -54,6 +54,7 @@ class Companion:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.replies: dict[str, dict[str, Any] | ToolResult] = {}
         self.projects = [entry(PROJECT)]
+        self.saved: dict[str, str] = {}
         self.running, self.most_running = 0, 0
         self.hold: asyncio.Event | None = None
         self.session: BridgeSession | None = None
@@ -86,6 +87,10 @@ class Companion:
             return {"format": "png", "degraded": False, "reason": None, "artifact_ref": ref}
         if name == "export_design_drawings":
             drawing = args["drawing"]
+            if args.get("fingerprint_only"):
+                return {"degraded": False, "fingerprint": self.saved.get(
+                    drawing, ANSWERS[drawing]["fingerprint"]
+                )}  # fmt: skip
             data = (FIXTURES / f"{drawing}.pdf").read_bytes()
             return {
                 **ANSWERS[drawing],
@@ -197,6 +202,7 @@ async def test_a_report_is_made_one_export_at_a_time_and_kept_in_the_chat(
     assert [name for name, _ in desk.companion.calls] == [
         "list_projects", "export_design_drawings", "export_design_drawings", "simulate_circuit",
         "render_board", "render_board", "render_board", "check_erc", "check_board_drc",
+        "export_design_drawings", "export_design_drawings",
     ]  # fmt: skip
     simulated = dict(desk.companion.calls)["simulate_circuit"]
     assert simulated == {
@@ -268,12 +274,11 @@ async def test_an_empty_folder_says_so(desk: Desk) -> None:
     assert (kind, data["code"]) == ("error", "no_design")
 
 
-@pytest.mark.parametrize("tool", ["check_erc", "check_board_drc"])
+@pytest.mark.parametrize("drawing", ["schematic", "board"])
 async def test_a_design_that_changed_meanwhile_stops_the_report(
-    desk: Desk, db: AsyncSession, tool: str
+    desk: Desk, db: AsyncSession, drawing: str
 ) -> None:
-    answer = ANSWERS["erc" if tool == "check_erc" else "drc"]
-    desk.companion.replies[tool] = {**answer, "fingerprint": "0000:1111"}
+    desk.companion.saved[drawing] = "0000:1111"
     kind, data = (await desk.frames())[-1]
     assert (kind, data["code"]) == ("error", "design_changed")
     kept = await db.scalars(select(Artifact).where(Artifact.source_tool == "design_report"))
@@ -310,7 +315,7 @@ async def test_parts_that_fail_leave_a_report_that_says_so(
     monkeypatch.setattr(collect, "lay_out_isolated", kept)
     assert (await desk.frames())[-1][0] == "report"
     why = seen[0].why
-    assert why["simulation"] == NO_BENCH and why["board"] == "too big"
+    assert why["simulation"] == NOT_SIMULATED and why["board"] == "too big"
     assert "several sheets" in why["erc"] and set(why) == {
         "simulation", "board", "pictures", "erc", "drc",
     }  # fmt: skip
@@ -347,14 +352,84 @@ async def test_one_report_at_a_time_and_closing_it_stops_the_work(desk: Desk, ap
 
 
 async def test_reports_are_limited_by_the_hour_and_a_question_is_not_one(
-    desk: Desk, monkeypatch: pytest.MonkeyPatch
+    desk: Desk, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    await db.execute(update(User).values(data_collection_consent=True))
+    await db.commit()
     monkeypatch.setattr(design_reports, "REPORTS_PER_HOUR", 1)
     desk.companion.projects.append(entry("b/b.kicad_pro"))
     assert (await desk.frames())[-1][0] == "designs"
     assert (await desk.frames(project_path=PROJECT))[-1][0] == "report"
     kind, data = (await desk.frames(project_path=PROJECT))[-1]
     assert (kind, data["code"]) == ("error", "rate_limited")
+    events = await db.scalars(
+        select(DataEvent).where(DataEvent.event_type == "rate_limit.exceeded")
+    )
+    assert [event.payload for event in events] == [
+        {"budget": "design_reports", "retry_after_seconds": 3600}
+    ]
+
+
+async def test_asking_which_design_has_a_limit_of_its_own(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(design_reports, "LISTINGS_PER_HOUR", 1)
+    desk.companion.projects.append(entry("b/b.kicad_pro"))
+    assert (await desk.frames())[-1][0] == "designs"
+    kind, data = (await desk.frames())[-1]
+    assert (kind, data["code"]) == ("error", "rate_limited")
+    assert len(desk.companion.calls) == 1
+
+
+async def test_a_long_path_of_ordinary_names_makes_a_report(desk: Desk) -> None:
+    path = "robotics-projects/arm-v2/SensorBoards/bme280-qwiic/bme280-qwiic.kicad_pro"
+    desk.companion.projects = [entry(path)]
+    assert (await desk.frames())[-1][0] == "report"
+    assert desk.companion.calls[1][1]["project_path"] == path
+
+
+async def test_a_path_that_looks_like_a_key_stays_hidden_and_says_why(desk: Desk) -> None:
+    opaque = "a8Kq2ZxW9vLm4Rt7Yp1Nc6Bd3Fg5Hj0QsUeTiOwX"
+    desk.companion.projects = [entry(f"boards/{opaque}.kicad_pro")]
+    response = await desk.post()
+    ((kind, data),) = frames(response.text)
+    assert (kind, data["code"]) == ("error", "unusable_path") and opaque not in response.text
+
+
+async def test_a_design_without_a_test_bench_says_so_and_is_asked_once(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    message = "invalid_bench: bench is needed: none was run on this design"
+    desk.companion.replies["simulate_circuit"] = ToolResult.model_validate(
+        {"call_id": "x", "ok": False, "error": {"code": "tool_error", "message": message}}
+    )
+    seen: list[Report] = []
+
+    async def kept(report: Report) -> tuple[bytes, int]:
+        seen.append(report)
+        return await lay_out_isolated(report)
+
+    monkeypatch.setattr(collect, "lay_out_isolated", kept)
+    assert (await desk.frames())[-1][0] == "report"
+    assert seen[0].why["simulation"] == NO_BENCH
+    assert [name for name, _ in desk.companion.calls].count("simulate_circuit") == 1
+
+
+async def test_a_person_who_lost_the_chat_meanwhile_gets_nothing_stored(
+    desk: Desk, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = f"/api/v1/projects/{desk.project}/sol/conversations"
+    chat = (await desk.client.post(base, headers=desk.headers, json={})).json()["data"]["id"]
+
+    async def meanwhile(report: Report) -> tuple[bytes, int]:
+        await desk.client.delete(f"{base}/{chat}", headers=desk.headers)
+        return await lay_out_isolated(report)
+
+    monkeypatch.setattr(collect, "lay_out_isolated", meanwhile)
+    kind, data = (await desk.frames(conversation_id=chat))[-1]
+    assert (kind, data["code"]) == ("error", "no_access")
+    kept = await db.scalars(select(Artifact).where(Artifact.source_tool == "design_report"))
+    assert kept.all() == []
 
 
 async def test_an_unexpected_failure_shows_no_detail(
@@ -379,7 +454,7 @@ async def test_without_a_companion_or_its_drawings_tool_it_is_a_plain_409(
 
 
 async def test_nobody_else_reaches_alices_companion_or_chat(
-    desk: Desk, bob_headers: dict[str, str]
+    desk: Desk, db: AsyncSession, bob_headers: dict[str, str]
 ) -> None:
     assert (await desk.post(bob_headers)).status_code == 404
     assert (
@@ -389,10 +464,21 @@ async def test_nobody_else_reaches_alices_companion_or_chat(
     created = await desk.client.post(f"{base}/sol/conversations", headers=desk.headers, json={})
     chat = created.json()["data"]["id"]
 
-    # Now on the team, Bob still has only his own companion and his own chats.
+    # A viewer makes no report; a member has only their own companion and their own chats.
     await add_member(desk.client, desk.headers, bob_headers, BOB, desk.team, "viewer")
+    assert (await desk.post(bob_headers)).status_code == 403
+    bob = (await desk.client.get("/api/v1/users/me", headers=bob_headers)).json()["data"]["id"]
+    await db.execute(
+        update(Membership).where(Membership.user_id == uuid.UUID(bob)).values(role=Role.MEMBER)
+    )
+    await db.commit()
     assert (await desk.post(bob_headers)).json()["error"]["code"] == "companion_offline"
-    assert (await desk.post(bob_headers, conversation_id=chat)).status_code in (403, 404)
+    own = Companion(desk.companion.app)
+    own.bind(bob, desk.team, desk.project)
+    assert (await desk.post(bob_headers, conversation_id=chat)).status_code == 404
+    assert own.calls == []
+    turns = await desk.client.get(f"{base}/sol/conversations/{chat}/turns", headers=desk.headers)
+    assert turns.json()["data"] == []
     assert (await desk.post(conversation_id=str(uuid.uuid4()))).status_code == 404
     assert desk.companion.calls == []
 

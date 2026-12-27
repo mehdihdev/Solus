@@ -25,6 +25,11 @@ describe('whenDrawn', () => {
     await expect(waiting).rejects.toThrow('not drawn')
   })
 
+  it('gives up on a trial print that never answers', async () => {
+    const waiting = whenDrawn(() => new Promise(() => undefined), 9, { everyMs: 1, withinMs: 20 })
+    await expect(waiting).rejects.toThrow('not drawn')
+  })
+
   it('refuses a file whose pages cannot be counted', async () => {
     await expect(whenDrawn(async () => pdf(1), 0)).rejects.toThrow('pages')
   })

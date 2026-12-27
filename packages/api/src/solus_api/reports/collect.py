@@ -20,6 +20,7 @@ from solus_api.agent.diagram.waveforms import Run
 from solus_api.agent.tools.circuit_simulation import SIMULATE_CIRCUIT
 from solus_api.agent.tools.shapes import ToolResult
 from solus_api.agent.tools.tool import ToolException
+from solus_api.agent.tools.untrusted import REDACTED
 from solus_api.bridge.allowlist import BridgeToolSpec
 from solus_api.bridge.registry import BridgeSession
 from solus_api.bridge.service import consume_tool_document, consume_tool_image, dispatch
@@ -42,6 +43,12 @@ NO_BENCH: Final = (
     "No simulation has been run on this design since Solus was last started. Ask SOL to simulate "
     "it, then make the report again."
 )
+NOT_SIMULATED: Final = (
+    "The simulation did not finish. Ask SOL to simulate this design to see why, then make the "
+    "report again."
+)
+#: How the companion says that no test bench is kept for the design.
+_BENCH_NEEDED: Final = "bench is needed"
 NOT_ANSWERED: Final = "The companion did not finish this step."
 
 
@@ -58,7 +65,7 @@ class Design(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 
-    name: Text
+    name: Text = ""
     relative_path: Text
     modified: Text | None = None
     open_in_kicad: bool = False
@@ -130,12 +137,24 @@ class Collector:
         if value is None:
             raise ReportError("companion_failed", "Solus could not list your KiCad projects.")
         rows = value.get("result") if isinstance(value, dict) else None
-        found = []
+        found: list[Design] = []
+        hidden = False
         for row in rows if isinstance(rows, list) else ():
             try:
-                found.append(Design.model_validate(row))
+                design = Design.model_validate(row)
             except ValidationError:
                 continue
+            if REDACTED in design.relative_path:
+                hidden = True
+                continue
+            name = PurePosixPath(design.relative_path).stem
+            found.append(design.model_copy(update={"name": name}))
+        if hidden and not found:
+            raise ReportError(
+                "unusable_path",
+                "The KiCad project's folder or file name looks like a secret key, so Solus hid it. "
+                "Give it a shorter name and try again.",
+            )
         last = _stem(last_schematic) if last_schematic else None
         recent = sorted(found, key=lambda design: design.modified or "", reverse=True)
         return sorted(recent, key=lambda d: (_stem(d.relative_path) != last, not d.open_in_kicad))
@@ -189,16 +208,38 @@ class Collector:
         except ValidationError:
             return None
 
-    async def _simulation(self, schematic: str, include_board: bool) -> Run | None:
-        """The design's last test bench, run again on the files as saved."""
+    async def _files(self, project: str, drawing: str) -> str | None:
+        """The fingerprint of the saved files as they are now."""
+        arguments = {"project_path": project, "drawing": drawing, "fingerprint_only": True}
+        result = await self._call(DRAWINGS, arguments)
+        try:
+            answer = _Drawings.model_validate(result.value) if result and result.ok else None
+        except ValidationError:
+            return None
+        return answer.fingerprint if answer else None
+
+    async def _unchanged(self, project: str, drawing: str, drawn: _Drawings) -> None:
+        """Every sheet and the board must still be what was drawn first."""
+        if drawn.fingerprint is None or await self._files(project, drawing) != drawn.fingerprint:
+            raise ReportError(
+                "design_changed",
+                "The design changed while the report was being made. Save it in KiCad and try "
+                "again.",
+            )
+
+    async def _simulation(self, schematic: str, include_board: bool) -> tuple[Run | None, str]:
+        """The design's last test bench, run again on the files as saved, or why there is none."""
         result = await self._call(
             SIMULATE_CIRCUIT,
             {"schematic_path": schematic, "include_board": include_board, "include_trace": True},
         )
+        if result is not None and result.error and _BENCH_NEEDED in result.error.message:
+            return None, NO_BENCH
         try:
-            return Run.model_validate(result.value) if result and result.ok else None
+            run = Run.model_validate(result.value) if result and result.ok else None
         except ValidationError:
-            return None
+            run = None
+        return run, NOT_SIMULATED
 
     async def events(self, design: Design) -> AsyncIterator[Progress | Finished]:
         """Each step as it starts, then the finished PDF. Closing the iterator stops the work."""
@@ -223,10 +264,11 @@ class Collector:
         board, board_pdf = await self._drawings(project, "board")
         report = _with_board(report, board, board_pdf)
         yield step("Simulating the circuit")
-        run = await self._simulation(schematic, report.has_board)
-        if run is None and report.has_board:
-            run = await self._simulation(schematic, include_board=False)
-        report = replace(report, run=run, why=_why(report, "simulation", run is None, NO_BENCH))
+        run, unsimulated = await self._simulation(schematic, report.has_board)
+        if run is None and report.has_board and unsimulated != NO_BENCH:
+            run, unsimulated = await self._simulation(schematic, include_board=False)
+        why = _why(report, "simulation", run is None, unsimulated)
+        report = replace(report, run=run, why=why)
         if report.has_board:
             pictures = {}
             for view in _VIEWS:
@@ -236,17 +278,16 @@ class Collector:
                     pictures[view] = png
             why = _why(report, "pictures", not pictures, "KiCad could not take the 3D pictures.")
             report = replace(report, pictures=pictures, why=why)
-        # The checks run last, and answer with the fingerprint of the file they read: it must be
-        # the one that was drawn first.
         yield step("Checking the rules")
         erc = await self._rules(CHECK_ERC, {"schematic_path": schematic})
         report = replace(report, erc=erc, why=_why(report, "erc", not _ran(erc), _unrun(erc)))
-        _unchanged(drawn, erc)
         if report.has_board:
             path = str(PurePosixPath(project).with_suffix(".kicad_pcb"))
             drc = await self._rules(CHECK_DRC, {"board_path": path})
             report = replace(report, drc=drc, why=_why(report, "drc", not _ran(drc), _unrun(drc)))
-            _unchanged(board, drc)
+        await self._unchanged(project, "schematic", drawn)
+        if board_pdf is not None:
+            await self._unchanged(project, "board", board)
         yield step("Laying out the pages")
         yield await _laid_out(report)
 
@@ -304,14 +345,6 @@ def _unrun(check: RuleCheck | None) -> str:
     if check is None:
         return NOT_ANSWERED
     return _REASONS.get(check.reason or "", "KiCad could not run this check.")
-
-
-def _unchanged(drawn: _Drawings, check: RuleCheck | None) -> None:
-    if check and check.fingerprint and drawn.fingerprint and check.fingerprint != drawn.fingerprint:
-        raise ReportError(
-            "design_changed",
-            "The design changed while the report was being made. Save it in KiCad and try again.",
-        )
 
 
 async def _laid_out(report: Report) -> Finished:

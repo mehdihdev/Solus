@@ -5,10 +5,16 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../lib/api/envelope.types'
 import { streamDesignReport, type ReportDesign, type ReportEvent } from './designReport'
 import { PdfViewer } from './PdfViewer'
-import { addReport, reportConversation, type ChatArtifact } from './solChatStore'
+import { addReport, discardReportChat, reportConversation, type ChatArtifact } from './solChatStore'
 import { ViewerDialog } from './ViewerDialog'
 
 const FAILED = 'The report could not be made. Please try again.'
+const VIEWER = 'You can view this project but not make reports in it. Ask a team admin for access.'
+
+function failure(error: unknown): string {
+  if (!(error instanceof ApiError)) return FAILED
+  return error.status === 403 ? VIEWER : error.message
+}
 
 /** Runs one report at a time and keeps the newest event; leaving the pop-up aborts it. */
 function useReport(projectId: string): {
@@ -17,6 +23,8 @@ function useReport(projectId: string): {
 } {
   const [event, setEvent] = useState<ReportEvent | null>(null)
   const running = useRef<AbortController | null>(null)
+  /** The chat opened for this report, until the report is in it. */
+  const unused = useRef<string | null>(null)
   const start = useCallback(
     (projectPath?: string) => {
       running.current?.abort()
@@ -25,9 +33,10 @@ function useReport(projectId: string): {
       const { signal } = controller
       setEvent(null)
       const run = async (): Promise<void> => {
-        const conversationId = await reportConversation(projectId)
+        const { id: conversationId, isNew } = await reportConversation(projectId)
         let last: ReportEvent | null = null
-        if (signal.aborted) return
+        if (signal.aborted) return isNew ? discardReportChat(projectId, conversationId) : undefined
+        if (isNew) unused.current = conversationId
         await streamDesignReport({
           projectId,
           conversationId,
@@ -37,7 +46,9 @@ function useReport(projectId: string): {
             if (signal.aborted) return
             last = next
             setEvent(next)
-            if (next.type === 'report') addReport(projectId, conversationId, next.artifact)
+            if (next.type !== 'report') return
+            unused.current = null
+            addReport(projectId, conversationId, next.artifact)
           }
         })
         if ((last as ReportEvent | null)?.type === 'progress' || last === null) {
@@ -46,7 +57,7 @@ function useReport(projectId: string): {
       }
       run().catch((error: unknown) => {
         if (signal.aborted) return
-        setEvent({ type: 'error', message: error instanceof ApiError ? error.message : FAILED })
+        setEvent({ type: 'error', message: failure(error) })
       })
     },
     [projectId]
@@ -57,8 +68,10 @@ function useReport(projectId: string): {
     return () => {
       clearTimeout(timer)
       running.current?.abort()
+      if (unused.current) discardReportChat(projectId, unused.current)
+      unused.current = null
     }
-  }, [start])
+  }, [start, projectId])
   return { event, start }
 }
 

@@ -17,6 +17,8 @@ from solus.development.structural import children, document, head
 from solus.write.sexpr import Node
 
 MAX_TEXT = 160
+#: One row's references: a design can hold hundreds of one capacitor.
+MAX_REFERENCES = 4000
 MAX_ROWS = 500
 MAX_HOLES = 2000
 #: How far KiCad's stated size may sit from the corners read off the outline (mm): farther, the
@@ -80,15 +82,18 @@ def schematic_title(data: bytes) -> dict[str, str | None]:
 
 
 def parts_list(exported: str) -> tuple[list[dict[str, Any]], bool]:
-    """KiCad's own bill of materials, one row per group of like parts."""
+    """KiCad's own bill of materials, one row per group of like parts; True when any was cut."""
     rows: list[dict[str, Any]] = []
+    cut = False
     for row in csv.DictReader(io.StringIO(exported)):
         if len(rows) == MAX_ROWS:
             return rows, True
+        references, shortened = _references(row.get("Reference"))
+        cut = cut or shortened
         quantity = row.get("${QUANTITY}") or row.get("QUANTITY") or ""
         rows.append(
             {
-                "references": (text(row.get("Reference")) or "").replace(",", ", "),
+                "references": references,
                 "quantity": int(quantity) if quantity.isdigit() else None,
                 "value": text(row.get("Value")),
                 "footprint": text(row.get("Footprint")),
@@ -97,7 +102,16 @@ def parts_list(exported: str) -> tuple[list[dict[str, Any]], bool]:
                 "part_number": _first(row, PART_NUMBER_FIELDS),
             }
         )
-    return rows, False
+    return rows, cut
+
+
+def _references(raw: Any) -> tuple[str, bool]:
+    """`C1, C2`, and whether some were left out: whole references only."""
+    listed = [kept for part in str(raw or "").split(",") if (kept := text(part))]
+    found = ", ".join(listed)
+    if len(found) <= MAX_REFERENCES:
+        return found, False
+    return found[:MAX_REFERENCES].rpartition(", ")[0], True
 
 
 def _first(row: dict[str, Any], names: tuple[str, ...]) -> str | None:

@@ -6,13 +6,16 @@
 
 `schematic`: every sheet without its frame; the title block and KiCad's bill of materials.
 `board`: three pages at full scale (front assembly, back assembly, outline); size, holes,
-placements, layers. `absent` says the design has no board.
+placements of the parts to fit, layers. `absent` says the design has no board.
+`fingerprint_only` answers with the fingerprint of the saved files (every sheet), so a report can
+tell that nothing changed while it was made.
 
 The pinned kicad-cli works with a fixed argv on a private no-follow copy, one
 export after another: two runs on one copy fail on the project's lock. The PDF is this call's one
 artifact. A fact KiCad could not export is named in `missing`; the design is never written.
 """
 
+import csv
 import os
 import re
 import subprocess
@@ -46,7 +49,8 @@ _SCHEMATIC_PDF += ["--exclude-pdf-property-popups", "--exclude-pdf-hierarchical-
 _SCHEMATIC_PDF += ["--exclude-pdf-metadata"]
 _PARTS = ["sch", "export", "bom", "--fields", ",".join(facts.BOM_FIELDS)]
 _PARTS += ["--labels", ",".join(facts.BOM_FIELDS), "--ref-range-delimiter", ""]
-_PARTS += ["--group-by", "Value,Footprint,${DNP},MPN"]
+_GROUPED = ("Value", "Footprint", "${DNP}", *facts.MANUFACTURER_FIELDS, *facts.PART_NUMBER_FIELDS)
+_PARTS += ["--group-by", ",".join(_GROUPED)]
 _BOARD_PDF = ["pcb", "export", "pdf", "--mode-multipage", "--layers", ",".join(BOARD_PAGES)]
 _BOARD_PDF += ["--common-layers", "Edge.Cuts", "--black-and-white", "--exclude-value"]
 _BOARD_PDF += ["--sketch-pads-on-fab-layers", "--crossout-DNP-footprints-on-fab-layers"]
@@ -54,6 +58,7 @@ _BOARD_PDF += ["--sketch-pads-on-fab-layers", "--crossout-DNP-footprints-on-fab-
 _BOARD_PDF += ["--scale", "1", "--drill-shape-opt", "0"]
 _NUMBERS = ["pcb", "export", "stats", "--format", "json", "--units", "mm"]
 _PLACED = ["pcb", "export", "pos", "--format", "csv", "--units", "mm", "--side", "both"]
+_PLACED += ["--exclude-dnp"]
 _DRILL = ["pcb", "export", "drill", "--format", "excellon", "--excellon-units", "mm"]
 _DRILL += ["--excellon-zeros-format", "decimal", "--excellon-oval-format", "alternate"]
 
@@ -86,7 +91,7 @@ class _Exports:
         try:
             if raw is not None:
                 return read(raw)
-        except (ValueError, KeyError, TypeError, AttributeError, DevelopmentError):
+        except (ValueError, KeyError, TypeError, AttributeError, DevelopmentError, csv.Error):
             pass
         self.missing.append(label)
         return None
@@ -162,27 +167,38 @@ def _result(filename: str, drawing: str, reason: str | None, **known: Any) -> di
     }
 
 
+def _digest(source: Path) -> str:
+    """The snapshot's fingerprint: every sheet of a schematic, not only the first."""
+    files = sorted(source.parent.rglob(f"*{source.suffix}"))
+    return fingerprint(b"\0".join(p.name.encode() + b"\0" + p.read_bytes() for p in files))
+
+
 def export_design_drawings(
     project_path: str,
     drawing: Annotated[
         Literal["schematic", "board"], Field(description="Which file of the design to draw.")
     ] = "schematic",
+    fingerprint_only: Annotated[
+        bool, Field(description="Answer with the saved files' fingerprint alone, no drawing.")
+    ] = False,
 ) -> dict[str, Any]:
     project = _project_file(project_path)
     filename = f"{project.stem}-{drawing}-drawings.pdf"
-    cli, reason = _cli_or_reason()
-    if cli is None:
-        return _result(filename, drawing, reason)
     board = project.with_suffix(".kicad_pcb")
     if drawing == "board" and not board.exists() and not board.is_symlink():
         return _result(filename, drawing, NO_BOARD_REASON, absent=True)
+    cli, reason = _cli_or_reason()
+    if cli is None and not fingerprint_only:
+        return _result(filename, drawing, reason)
     snapshot = (
         _board_snapshot(board)
         if drawing == "board"
         else _schematic_snapshot(_find_schematic(project))
     )
     with snapshot as source:
-        digest = fingerprint(source.read_bytes())
+        digest = _digest(source)
+        if cli is None or fingerprint_only:
+            return _result(filename, drawing, None, fingerprint=digest)
         exports = _Exports(cli, source)
         pdf, known = _board(exports) if drawing == "board" else _schematic(exports)
     if pdf is None or not pdf.startswith(b"%PDF-") or len(pdf) > MAX_DRAWINGS_BYTES:

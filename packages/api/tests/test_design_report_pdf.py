@@ -16,7 +16,7 @@ import pypdfium2 as pdfium  # type: ignore[import-untyped]
 import pytest
 from PIL import Image
 from solus_api.agent.diagram.waveforms import Run
-from solus_api.reports import drawings, layout
+from solus_api.reports import drawings, layout, pictures
 from solus_api.reports.drawings import DrawingError
 from solus_api.reports.facts import (
     Board,
@@ -292,6 +292,45 @@ def test_a_report_too_large_shrinks_its_pictures_then_gives_up(
     assert sorted(set(tried), reverse=True) == [1600, 900, 500]
 
 
+def test_a_picture_with_too_many_pixels_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pictures, "MAX_PIXELS", 100)
+    with pytest.raises(drawings.DrawingError, match="too large"):
+        pictures.prepared(png(), 1600)
+
+
+def test_every_reference_is_printed_even_when_a_row_outgrows_the_sheet(report: Report) -> None:
+    names = [f"C{n}" for n in range(1, 601)]
+    assert report.schematic.parts
+    row = report.schematic.parts[0].model_dump() | {"references": ", ".join(names), "quantity": 600}
+    text = " ".join(
+        pages(replace(report, schematic=Schematic(parts=(PartRow.model_validate(row),))))
+    )
+    printed = set(text.replace(",", " ").split())
+    assert set(names) <= printed and "Incomplete" not in text
+
+
+def test_a_cut_table_says_so_on_its_own_sheet(report: Report) -> None:
+    cut = ("the rest of the parts list", "the rest of the drill table")
+    texts = pages(replace(report, missing=cut))
+    assert sum("Incomplete: the parts list" in t for t in texts) == 1
+    assert sum("Incomplete: the drill table" in t for t in texts) == 1
+
+
+def test_a_cut_list_of_findings_never_reads_as_none_found(report: Report) -> None:
+    assert report.erc is not None and report.drc is not None
+    erc = report.erc.model_copy(update={"violations": (), "warnings": 900})
+    drc = report.drc.model_copy(update={"violations": ()})
+    text = " ".join(pages(replace(report, erc=erc, drc=drc)))
+    assert "nothing to report" not in text
+
+
+def test_the_boards_switched_off_rules_are_listed(report: Report) -> None:
+    assert report.drc is not None
+    off = [{"key": "silk_overlap", "description": "Silkscreen overlap"}]
+    drc = RuleCheck.model_validate(report.drc.model_dump() | {"ignored_checks": off})
+    assert "Silkscreen overlap" in " ".join(pages(replace(report, drc=drc)))
+
+
 async def test_the_layout_runs_in_its_own_process_and_answers_the_same(report: Report) -> None:
     pdf, sheets = await layout.lay_out_isolated(report)
     assert sheets == 8 and len(pdfium.PdfDocument(pdf)) == 8
@@ -313,7 +352,7 @@ async def test_a_stalled_layout_is_killed_and_the_app_keeps_running(
     assert ticked.done() and time.monotonic() - started < 5
 
 
-async def test_only_so_many_layouts_run_at_once_and_a_wait_has_an_end(
+async def test_one_layout_runs_at_a_time_and_a_wait_has_an_end(
     report: Report, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     running = most = 0
@@ -329,13 +368,26 @@ async def test_only_so_many_layouts_run_at_once_and_a_wait_has_an_end(
 
     monkeypatch.setattr(layout, "_in_child", child)
     monkeypatch.setattr(layout, "WAIT_SECONDS", 0.05)
-    held = [asyncio.create_task(layout.lay_out_isolated(report)) for _ in range(2)]
+    held = [asyncio.create_task(layout.lay_out_isolated(report)) for _ in range(1)]
     await asyncio.sleep(0.01)
     with pytest.raises(DrawingError, match="busy"):
         await layout.lay_out_isolated(report)
     hold.set()
-    assert await asyncio.gather(*held) == [(b"%PDF-", 1)] * 2 and most == 2
+    assert await asyncio.gather(*held) == [(b"%PDF-", 1)] and most == 1
     assert await layout.lay_out_isolated(report) == (b"%PDF-", 1)
+
+
+def test_the_memory_limit_is_headroom_over_what_the_process_starts_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import resource
+
+    limits: dict[int, tuple[int, int]] = {}
+    monkeypatch.setattr(resource, "setrlimit", lambda kind, limit: limits.update({kind: limit}))
+    monkeypatch.setattr(layout, "_mapped_bytes", lambda: 300 * 1024**2)
+    layout._limit_resources()
+    assert limits[resource.RLIMIT_AS] == (layout._HEADROOM_BYTES + 300 * 1024**2,) * 2
+    assert layout._HEADROOM_BYTES * layout.MAX_WORKERS <= 512 * 1024**2
 
 
 def test_the_process_sees_no_secret(monkeypatch: pytest.MonkeyPatch) -> None:

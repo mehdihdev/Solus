@@ -103,8 +103,11 @@ the bytes are fetched with the bearer and drawn by pdf.js in a worker, never han
 **Save** and **Print** hand those bytes to Electron's main process, which checks that they come from
 Solus's own window, start as a PDF and are at most 8 MiB. The person picks the path in the system's
 dialog. Print draws the file in a hidden sandboxed window and waits, by a trial print to memory,
-until every page is there. An unfiled report is gone after the TTL like any artifact; the viewer
-then says to run `/report` again.
+until every page is there. An unfiled report is kept for 60 days, like a chat's pictures; the
+viewer then says to run `/report` again.
+
+The layout runs one report at a time in a child process, held to 60 s and, on Linux, to 512 MB over
+what it starts with. A real report took 73 MB in all.
 
 pdf.js is its **legacy** build: the normal one needs a newer Chromium than Electron 39 has.
 

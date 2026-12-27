@@ -4,6 +4,36 @@
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 
+const FOCUSABLE = 'button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]'
+
+/** Escape closes and Tab stays inside, wherever the focus is: a button that was pressed may be
+ *  gone or disabled by now. The focus goes back to where it was when the dialog closes. */
+function useModalKeys(dialog: React.RefObject<HTMLElement | null>, onClose: () => void): void {
+  useEffect(() => {
+    const before = document.activeElement
+    return () => {
+      if (before instanceof HTMLElement && before.isConnected) before.focus()
+    }
+  }, [])
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        onClose()
+      }
+      if (event.key !== 'Tab' || !dialog.current) return
+      const stops = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)]
+      const at = stops.indexOf(document.activeElement as HTMLElement)
+      const leaves = at === -1 || at === (event.shiftKey ? 0 : stops.length - 1)
+      if (!leaves) return
+      event.preventDefault()
+      stops.at(event.shiftKey ? -1 : 0)?.focus()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [dialog, onClose])
+}
+
 export function ViewerDialog({
   title,
   hint,
@@ -18,6 +48,8 @@ export function ViewerDialog({
   children: React.ReactNode
 }): React.JSX.Element {
   const close = useRef<HTMLButtonElement>(null)
+  const dialog = useRef<HTMLDivElement>(null)
+  useModalKeys(dialog, onClose)
   useEffect(() => close.current?.focus(), [])
   return createPortal(
     <div
@@ -25,16 +57,11 @@ export function ViewerDialog({
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}
     >
       <div
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-label={title}
         className="sol-viewer popover-in"
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation()
-            onClose()
-          }
-        }}
       >
         <header className="sol-viewer-head">
           <span className="sol-viewer-title">{title}</span>

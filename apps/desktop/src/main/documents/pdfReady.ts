@@ -7,6 +7,21 @@ export function pageCount(bytes: Uint8Array): number {
   return Buffer.from(bytes).toString('latin1').match(PAGE)?.length ?? 0
 }
 
+const LATE = 'the PDF was not drawn in time'
+
+/** `work`, or an error at `end`: a trial print that never answers must not hold the viewer. */
+async function before<T>(end: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(LATE)), Math.max(0, end - Date.now()))
+  })
+  try {
+    return await Promise.race([work, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function whenDrawn(
   trialPrint: () => Promise<Uint8Array>,
   pages: number,
@@ -14,8 +29,8 @@ export async function whenDrawn(
 ): Promise<void> {
   if (pages === 0) throw new Error('the PDF has no pages that can be counted')
   const end = Date.now() + withinMs
-  while (pageCount(await trialPrint()) < pages) {
-    if (Date.now() > end) throw new Error('the PDF was not drawn in time')
+  while (pageCount(await before(end, trialPrint())) < pages) {
+    if (Date.now() > end) throw new Error(LATE)
     await new Promise((done) => setTimeout(done, everyMs))
   }
 }

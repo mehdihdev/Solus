@@ -8,11 +8,14 @@ answer is read back as a number and a PDF, never unpickled."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 import os
 import pickle
 import sys
 import tempfile
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
@@ -28,10 +31,14 @@ MAX_REPORT_BYTES: Final = 8 * 1024 * 1024
 PICTURE_SIDES: Final = (1600, 900, 500)
 TIMEOUT_SECONDS: Final = 60
 #: Layouts at once in this API process, and how long a report waits for its turn.
-MAX_WORKERS: Final = 2
+MAX_WORKERS: Final = 1
 WAIT_SECONDS: Final = 90
-_MEMORY_BYTES: Final = 2 * 1024**3
+#: What the child may take beyond what its imports map. It shares the API task's memory (2 GB in
+#: the launch plan).
+_HEADROOM_BYTES: Final = 512 * 1024**2
 _IMPORT_PATHS: Final = ("PYTHONPATH", "VIRTUAL_ENV", "LD_LIBRARY_PATH")
+logger = logging.getLogger("solus.design_reports")
+
 _STOPPED: Final = "the drawings are too complex or damaged"
 
 
@@ -87,16 +94,20 @@ async def _in_child(report: Report) -> tuple[bytes, int]:
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL, env=_child_env(),
         )  # fmt: skip
+        started = time.monotonic()
         try:
             async with asyncio.timeout(TIMEOUT_SECONDS):
                 code = await process.wait()
         except TimeoutError:
+            logger.warning("report layout stopped after %d s", TIMEOUT_SECONDS)
             raise DrawingError(_STOPPED) from None
         finally:
             if process.returncode is None:
                 process.kill()
                 await process.wait()
         if code or not target.is_file() or target.stat().st_size > MAX_REPORT_BYTES + 1024:
+            took = time.monotonic() - started
+            logger.warning("report layout failed: exit %d after %.1f s", code, took)
             raise DrawingError(_STOPPED)
         head, _, pdf = target.read_bytes().partition(b"\n")
     answer = json.loads(head)
@@ -107,18 +118,29 @@ async def _in_child(report: Report) -> tuple[bytes, int]:
     return pdf, int(answer["sheets"])
 
 
+def _mapped_bytes() -> int:
+    """This process's address space (Linux), which `RLIMIT_AS` counts, libraries included."""
+    try:
+        return int(Path("/proc/self/statm").read_text().split()[0]) * os.sysconf("SC_PAGE_SIZE")
+    except OSError:
+        return 0
+
+
 def _limit_resources() -> None:
     """macOS refuses `RLIMIT_AS`: there the deadline and the input bounds hold alone."""
     import resource
 
     for kind, limit in (
-        (resource.RLIMIT_AS, _MEMORY_BYTES),
+        (resource.RLIMIT_AS, _mapped_bytes() + _HEADROOM_BYTES),
         (resource.RLIMIT_CPU, TIMEOUT_SECONDS),
     ):
         try:
             resource.setrlimit(kind, (limit, limit))
         except (ValueError, OSError):
             continue
+    # Linux: when the container runs out of memory, this process goes before the API does.
+    with contextlib.suppress(OSError):
+        Path("/proc/self/oom_score_adj").write_text("1000")
 
 
 def _main() -> None:

@@ -16,6 +16,7 @@ TIMEOUT_S = 20.0
 TRACE_POINTS = 300
 MAX_TRACES = 8
 MAX_LISTED = 24
+MAX_CONDITIONS = 100
 ENGINE_NAMES = {"ltspice": "LTspice", "ngspice": "ngspice (KiCad)"}
 LEAVES_OUT = (
     "temperature, part tolerances, trace inductance and coupling, capacitor ESR and bias "
@@ -155,6 +156,14 @@ def _run(
     return None, None, failures
 
 
+def _bounded(lines: list[str]) -> list[str]:
+    """Every assumption, or the first ones and how many more there are."""
+    if len(lines) <= MAX_CONDITIONS:
+        return lines
+    kept = lines[: MAX_CONDITIONS - 1]
+    return [*kept, f"and {len(lines) - len(kept)} more assumptions, not listed here"]
+
+
 def simulate(
     netlist: Netlist,
     bench: Bench,
@@ -186,7 +195,7 @@ def simulate(
     elif failures:
         result["fell_back"] = "; ".join(failures)
     if include_trace:
-        result["conditions"] = stated(bench)[:MAX_LISTED]
+        result["conditions"] = _bounded(stated(bench))
     if include_trace and waves is not None:
         result["trace"] = _trace(circuit, waves)
     return result

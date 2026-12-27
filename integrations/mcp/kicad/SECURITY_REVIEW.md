@@ -992,3 +992,15 @@ None — PENDING re-review by both developers (record the result in PROVENANCE.m
 ### Sign-off
 
 None — PENDING re-review by both developers (record the result in PROVENANCE.md).
+
+### Added after the agents' code and security review, 2026-12-26
+
+- `export_design_drawings` takes `fingerprint_only`: it reads the same private snapshot, runs no
+  program and publishes nothing. The fingerprint now covers every sheet of a schematic.
+- One parts-list row may carry 4,000 characters of references; a cut is at a whole reference and is
+  named in `missing`. A field Python's CSV reader refuses makes the list missing, not the export fail.
+- Rows are grouped by every part-number and manufacturer spelling, so two parts are never one line.
+  Parts marked not fitted are left out of the positions.
+- The bench's stated assumptions now include load steps, ramps, amplitudes and source resistances.
+  `check_board_drc` also lists the rules the project switched off.
+- Sign-off is unchanged: PENDING.

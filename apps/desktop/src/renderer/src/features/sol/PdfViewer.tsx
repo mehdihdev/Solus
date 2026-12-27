@@ -17,7 +17,7 @@ type State =
   | { kind: 'ready'; pdf: PdfDocument; bytes: Uint8Array }
   | { kind: 'error'; note: string }
 
-/** The store keeps an unfiled report for an hour; after that it answers 404. */
+/** The store keeps an unfiled report for 60 days; after that it answers 404. */
 function failure(error: unknown): string {
   return error instanceof ApiError && error.status === 404
     ? 'This report is no longer stored. Run /report to make it again, and save or file the ones to keep.'

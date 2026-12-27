@@ -121,16 +121,30 @@ def _scaled(value: float, unit: str) -> str:
 
 def stated(bench: Bench) -> list[str]:
     """What the bench assumes, one plain line each: a verdict holds only under these."""
-    lines = [f"{_scaled(supply.volts, 'V')} supply at {supply.at}" for supply in bench.supplies]
-    lines += [f"{_scaled(load.amps, 'A')} load at {load.at}" for load in bench.loads]
-    lines += [
-        f"{signal.kind.replace('_', '-')} signal at {signal.at}, {_scaled(signal.freq_hz, 'Hz')}"
-        for signal in bench.signals
+    lines = [
+        f"{_scaled(supply.volts, 'V')} supply at {supply.at}, up in {_scaled(supply.ramp_s, 's')} "
+        f"through {_scaled(supply.source_ohm, 'Ω')}"
+        for supply in bench.supplies
     ]
+    lines += [_stated_load(load) for load in bench.loads]
+    lines += [_stated_signal(signal) for signal in bench.signals]
     lines += [f"{_scaled(farads, 'F')} at {place}" for place, farads in bench.capacitance]
     lines += [f"{part.reference} modelled as a {part.model}" for part in bench.parts]
     lines += [f"{reference} taken as drawing no current" for reference in bench.high_impedance]
     return lines
+
+
+def _stated_load(load: Load) -> str:
+    steps = [f", {_scaled(amps, 'A')} from {_scaled(at, 's')}" for at, amps in load.steps]
+    return f"{_scaled(load.amps, 'A')} load at {load.at}{''.join(steps)}"
+
+
+def _stated_signal(signal: Signal) -> str:
+    swing = f"0 to {_scaled(signal.high_v, 'V')}, " if signal.kind == "push_pull" else ""
+    return (
+        f"{signal.kind.replace('_', '-')} signal at {signal.at}, {swing}"
+        f"{_scaled(signal.freq_hz, 'Hz')}, {_scaled(signal.source_ohm, 'Ω')} driver"
+    )
 
 
 def _refuse(path: str, why: str) -> NoReturn:

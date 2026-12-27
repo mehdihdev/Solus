@@ -81,13 +81,17 @@ Use the board from Flow 1, in the same run of the app (the simulation is remembe
 
 ## Report edge cases
 
-- [ ] **Cancel:** run `/report` and press Escape after two seconds. The pop-up closes and no card appears. `/report` works again straight away.
+- [ ] **Cancel:** run `/report` and press Escape after two seconds. The pop-up closes, no card appears, and no empty "Design report" chat is left in the list. `/report` works again straight away.
 - [ ] **Several designs:** link a folder that holds two KiCad projects. The pop-up lists both; the one you pick is reported.
 - [ ] **No simulation yet:** restart the app and run `/report`. The simulation page says none was run; the other pages are complete.
-- [ ] **Changed while reporting:** save the board in KiCad while the pictures are being taken. The pop-up says the design changed, or the report shows one consistent version.
+- [ ] **Changed while reporting:** save the board in KiCad while the pictures are being taken. The pop-up says the design changed. The same holds for a change to any sheet of the schematic.
 - [ ] **No KiCad project:** in an empty linked folder the pop-up says there is none.
 - [ ] **No link:** in a project with no linked folder the pop-up says to open the project's folder.
-- [ ] **An hour later:** the card of a report you did not file says it is no longer stored.
+- [ ] **The next day:** the card of a report you did not file still opens it (it is kept for 60 days).
+- [ ] **Long folder names:** report a design whose path is over 40 characters, such as `robotics-projects/arm-v2/SensorBoards/bme280-qwiic/`. It works like any other.
+- [ ] **While SOL is replying:** type `/report`. The list says to wait, and nothing is sent.
+- [ ] **Keyboard only:** press Tab repeatedly in the viewer. The focus stays in the pop-up. Escape closes it, also after a click on Save or on a page.
+- [ ] **Viewer role:** someone who may only view the project is told they cannot make reports.
 - [ ] **Floating pill:** `/report` there says to open SOL in the main window.
 - [ ] **Another person:** a teammate cannot open your report's card or see your chat.
 

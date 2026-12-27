@@ -86,8 +86,8 @@ function MentionList({
 }
 
 /** SOLUSDEV-341: `/report`, offered while it is typed. `onRun` is absent where it cannot open (the
- *  floating pill): the row then says where it can. */
-function CommandList({ onRun }: { onRun?: () => void }): React.JSX.Element {
+ *  floating pill, or while SOL is replying): the row then says when it can. */
+function CommandList({ onRun, pill }: { onRun?: () => void; pill: boolean }): React.JSX.Element {
   return (
     <ul id="sol-command-list" role="listbox" aria-label="Commands" className="sol-command-list">
       <li
@@ -105,7 +105,9 @@ function CommandList({ onRun }: { onRun?: () => void }): React.JSX.Element {
         <span className="sol-command-hint">
           {onRun
             ? 'Make a PDF of the KiCad design: pictures, simulation, schematic, drawings'
-            : 'Open SOL in the main Solus window to make a report'}
+            : pill
+              ? 'Open SOL in the main Solus window to make a report'
+              : 'Wait until SOL has finished replying'}
         </span>
       </li>
     </ul>
@@ -157,7 +159,7 @@ function MessageInput({
   const offered = offersReport(value) && !dismissed && !mention.listOpen
   return (
     <>
-      {offered && <CommandList onRun={onReport} />}
+      {offered && <CommandList onRun={onReport} pill={pill} />}
       {mention.listOpen && (
         <MentionList
           results={mention.results}

@@ -29,6 +29,7 @@ from solus_api.deps import (
     SessionDep,
     SessionMakerDep,
     SettingsDep,
+    get_project_context,
     require_role,
 )
 from solus_api.extensions.ratelimit import get_or_create_limiter
@@ -53,6 +54,8 @@ router = APIRouter(prefix="/api/v1/projects/{project_id}/design-reports")
 SOURCE_TOOL: Final = "design_report"
 #: A report runs about ten exports on the person's machine.
 REPORTS_PER_HOUR: Final = 10
+#: Each unanswered "which design?" walks the folder, so asking has a limit of its own.
+LISTINGS_PER_HOUR: Final = 60
 _HOUR: Final = 3600
 _SERVICE: Final = ConversationService()
 _RUNNING: Final = "A report is already being made."
@@ -92,8 +95,8 @@ async def create_design_report(
     settings: SettingsDep,
     bridge: BridgeSessionsDep,
 ) -> StreamingResponse:
-    # A chat takes a member's turns; a viewer still gets the report itself.
-    require_role(ctx, Role.VIEWER if body.conversation_id is None else Role.MEMBER)
+    # As binding a companion and reading a stored artifact do.
+    require_role(ctx, Role.MEMBER)
     if body.conversation_id is not None:
         owned = await _SERVICE.get_owned(
             session,
@@ -162,6 +165,7 @@ async def _stream(asked: _Request) -> AsyncIterator[str]:
 
 async def _made(asked: _Request) -> AsyncIterator[str]:
     collector, wanted = asked.collector, asked.body.project_path
+    await _count(asked, "design_listings", LISTINGS_PER_HOUR)
     designs = await collector.designs(last_simulated(collector.project_id, collector.user_id))
     if not designs:
         raise ReportError("no_design", "This folder has no KiCad project.")
@@ -172,11 +176,7 @@ async def _made(asked: _Request) -> AsyncIterator[str]:
         yield _frame("designs", {"designs": [design.model_dump() for design in designs]})
         return
     chosen = chosen or designs[0]
-    limiter = get_or_create_limiter(asked.app_state, "design_report_limiter", _HOUR)
-    if limiter.bump(str(collector.user_id)) > REPORTS_PER_HOUR:
-        raise ReportError(
-            "rate_limited", f"You can make {REPORTS_PER_HOUR} reports an hour. Try later."
-        )
+    await _count(asked, "design_reports", REPORTS_PER_HOUR)
     async for event in collector.events(chosen):
         if isinstance(event, Progress):
             yield _frame(
@@ -186,10 +186,55 @@ async def _made(asked: _Request) -> AsyncIterator[str]:
             yield _frame("report", await _kept(asked, chosen, event))
 
 
+async def _count(asked: _Request, budget: str, limit: int) -> None:
+    """One more of `budget` for this person; past `limit` it is recorded and refused."""
+    collector = asked.collector
+    limiter = get_or_create_limiter(asked.app_state, f"{budget}_limiter", _HOUR)
+    if limiter.bump(str(collector.user_id)) <= limit:
+        return
+    async with asked.sessions() as session:
+        user = await session.get(User, collector.user_id)
+        if user is not None:
+            emit_event(
+                session,
+                user=user,
+                event_type="rate_limit.exceeded",
+                team_id=collector.team_id,
+                project_id=collector.project_id,
+                payload={"budget": budget, "retry_after_seconds": _HOUR},
+            )
+            await session.commit()
+    raise ReportError(
+        "rate_limited", f"You can make {REPORTS_PER_HOUR} reports an hour. Try later."
+    )
+
+
+async def _still_allowed(session: AsyncSession, asked: _Request) -> User:
+    """A report takes a while: the person may have left the project or deleted the chat since."""
+    collector, conversation_id = asked.collector, asked.body.conversation_id
+    gone = ReportError("no_access", "This project or chat is no longer yours to write to.")
+    user = await session.get(User, collector.user_id)
+    if user is None:
+        raise gone
+    try:
+        require_role(await get_project_context(collector.project_id, user, session), Role.MEMBER)
+    except APIError:
+        raise gone from None
+    if conversation_id is not None and not await _SERVICE.get_owned(
+        session,
+        conversation_id=conversation_id,
+        project_id=collector.project_id,
+        user_id=collector.user_id,
+    ):
+        raise gone
+    return user
+
+
 async def _kept(asked: _Request, design: Design, made: Finished) -> dict[str, Any]:
     """Stores the PDF, puts its card in the chat, and returns the card."""
     collector = asked.collector
     async with asked.sessions() as session:
+        user = await _still_allowed(session, asked)
         artifact = await create_artifact(
             session,
             collector.store,
@@ -211,21 +256,19 @@ async def _kept(asked: _Request, design: Design, made: Finished) -> dict[str, An
         }
         if asked.body.conversation_id is not None:
             await _add_to_chat(session, collector, asked.body.conversation_id, card)
-        user = await session.get(User, collector.user_id)
-        if user is not None:
-            emit_event(
-                session,
-                user=user,
-                event_type="design_report.created",
-                team_id=collector.team_id,
-                project_id=collector.project_id,
-                payload={
-                    "sheets": made.sheets,
-                    "bytes": len(made.pdf),
-                    "has_board": made.report.has_board,
-                    **outcomes(made.report),
-                },
-            )
+        emit_event(
+            session,
+            user=user,
+            event_type="design_report.created",
+            team_id=collector.team_id,
+            project_id=collector.project_id,
+            payload={
+                "sheets": made.sheets,
+                "bytes": len(made.pdf),
+                "has_board": made.report.has_board,
+                **outcomes(made.report),
+            },
+        )
         await session.commit()
     return card
 

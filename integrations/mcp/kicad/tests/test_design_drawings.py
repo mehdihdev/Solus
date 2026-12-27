@@ -121,6 +121,48 @@ def test_a_parts_list_finds_part_numbers_under_their_usual_names() -> None:
     assert rows[1]["value"] == "BME 280"  # never a control character
 
 
+def test_every_reference_of_a_big_group_is_listed_and_a_cut_is_owned_up_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = ",".join(f"C{n}" for n in range(1, 61))
+    head = ",".join(design_facts.BOM_FIELDS)
+    rows, cut = design_facts.parts_list(f'{head}\n"{names}",100n,,60\n')
+    assert rows[0]["references"].split(", ") == names.split(",") and cut is False
+    monkeypatch.setattr(design_facts, "MAX_REFERENCES", 9)
+    rows, cut = design_facts.parts_list(f'{head}\n"{names}",100n,,60\n')
+    assert rows[0]["references"] == "C1, C2" and cut is True
+
+
+def test_a_parts_list_the_reader_refuses_is_missing_and_no_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, project: Path
+) -> None:
+    huge = f'Reference,Value\n"R1","{"x" * 200_000}"\n'.encode()
+    pin(monkeypatch, tmp_path, {"pdf": b"%PDF-1.5 x", "bom": huge})
+    result = export_design_drawings(str(project), "schematic")
+    assert result["degraded"] is False and "parts list" in result["missing"]
+
+
+def test_the_fingerprint_covers_every_sheet_and_needs_no_kicad(project: Path) -> None:
+    root = project.with_suffix(".kicad_sch")
+    sheet = (
+        '(sheet (at 10 10) (size 20 20) (uuid "33333333-3333-4333-8333-333333333333")'
+        ' (property "Sheetname" "a") (property "Sheetfile" "child.kicad_sch"))'
+    )
+    child = root.parent / "child.kicad_sch"
+    child.write_bytes(root.read_bytes())
+    root.write_text(root.read_text().rstrip()[:-1] + sheet + ")\n")
+
+    def now() -> str:
+        answer = export_design_drawings(str(project), "schematic", fingerprint_only=True)
+        assert answer["artifact_path"] is None and answer["degraded"] is False
+        return str(answer["fingerprint"])
+
+    first = now()
+    assert now() == first
+    child.write_text(child.read_text() + "\n")
+    assert now() != first
+
+
 def test_a_zero_is_no_measurement_and_no_stackup_is_no_layers() -> None:
     stats = {"board": {"width": "20.0000 mm", "min_drill_diameter": "0.0000 mm"}}
     numbers = design_facts.board_numbers(json.dumps(stats).encode())
@@ -206,17 +248,21 @@ def test_a_board_that_is_a_link_out_of_the_workspace_is_refused(
 def test_a_bench_states_what_it_assumes() -> None:
     bench: dict[str, Any] = {
         "ground_net": "GND",
-        "supplies": [{"at": "+3V3", "volts": 3.3}],
-        "loads": [{"at": "+3V3", "amps": 0.0036}],
-        "signals": [{"at": "SDA", "kind": "open_drain", "freq_hz": 400_000}],
+        "supplies": [{"at": "+3V3", "volts": 3.3, "ramp_s": 0.001}],
+        "loads": [{"at": "+3V3", "amps": 0.0036, "steps": [{"at_s": 0.002, "amps": 0.5}]}],
+        "signals": [
+            {"at": "SDA", "kind": "open_drain", "freq_hz": 400_000},
+            {"at": "CLK", "kind": "push_pull", "freq_hz": 1_000_000, "high_v": 3.3},
+        ],
         "capacitance": [{"at": "SDA", "farads": 300e-12}],
         "high_impedance": ["U1"],
         "checks": [{"name": "rail", "measure": "voltage_min", "at": "+3V3", "min": 3.2}],
     }
     assert stated(parse_bench(bench)) == [
-        "3.3 V supply at +3V3",
-        "3.6 mA load at +3V3",
-        "open-drain signal at SDA, 400 kHz",
+        "3.3 V supply at +3V3, up in 1 ms through 50 mΩ",
+        "3.6 mA load at +3V3, 500 mA from 2 ms",
+        "open-drain signal at SDA, 400 kHz, 25 Ω driver",
+        "push-pull signal at CLK, 0 to 3.3 V, 1 MHz, 25 Ω driver",
         "300 pF at SDA",
         "U1 taken as drawing no current",
     ]
@@ -254,3 +300,21 @@ def test_real_kicad_draws_a_board_and_a_schematic(
     assert schematic["degraded"] is False and schematic["missing"] == []
     assert schematic["facts"]["parts"] and schematic["facts"]["kicad_version"][0].isdigit()
     assert (ws / schematic["artifact_path"]).read_bytes().startswith(b"%PDF-")
+
+
+@needs_kicad
+def test_real_kicad_keeps_different_part_numbers_apart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ws = (tmp_path / "bom").resolve()
+    ws.mkdir()
+    monkeypatch.setenv("SOLUS_MCP_WORKSPACE", str(ws))
+    monkeypatch.setenv("KICAD_CLI_PATH", str(REAL_CLI))
+    detect_kicad_cli.cache_clear()
+    grouped = design_drawings._PARTS[design_drawings._PARTS.index("--group-by") + 1].split(",")
+    assert {*design_facts.PART_NUMBER_FIELDS, *design_facts.MANUFACTURER_FIELDS} < set(grouped)
+    for name in ("solus_sample.kicad_sch", "solus_sample.kicad_pro"):
+        shutil.copy(SAMPLE / name, ws / name)
+    result = export_design_drawings(str(ws / "solus_sample.kicad_pro"), "schematic")
+    parts = result["facts"]["parts"]
+    assert parts and all(p["quantity"] == len(p["references"].split(", ")) for p in parts)

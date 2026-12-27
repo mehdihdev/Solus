@@ -67,6 +67,7 @@ it('the pill says where the command works and never sends it to SOL', () => {
 it('waits while SOL is replying', () => {
   const { box, onSend, onReport } = composer({ streaming: true })
   type(box, '/report')
+  expect(screen.getByRole('option')).toHaveTextContent('Wait until SOL has finished')
   fireEvent.keyDown(box, { key: 'Enter' })
   expect(onReport).not.toHaveBeenCalled()
   expect(onSend).not.toHaveBeenCalled()

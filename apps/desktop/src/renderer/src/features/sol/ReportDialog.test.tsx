@@ -15,6 +15,7 @@ vi.mock('./pdfDocument', () => ({ openPdf: vi.fn() }))
 vi.mock('./solApi', async (original) => ({
   ...(await original<typeof solApi>()),
   createSolConversation: vi.fn(),
+  deleteSolConversation: vi.fn(),
   fetchArtifactBlob: vi.fn()
 }))
 vi.mock('./designReport', async (original) => ({
@@ -47,6 +48,7 @@ beforeEach(() => {
   resetSolChatSessions()
   useSolSessionStore.setState({ conversationByProject: {} })
   vi.mocked(solApi.createSolConversation).mockResolvedValue({ id: 'c1' } as never)
+  vi.mocked(solApi.deleteSolConversation).mockResolvedValue(undefined)
   vi.mocked(solApi.fetchArtifactBlob).mockResolvedValue(new Blob(['%PDF-1.7']))
   vi.mocked(pdfDocument.openPdf).mockResolvedValue({
     pages: [
@@ -129,12 +131,58 @@ describe('ReportDialog', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('could not be made')
   })
 
-  it('makes a report outside any chat for someone who may not write to one', async () => {
+  it('tells a viewer that they cannot make one', async () => {
     const refused = new ApiError(403, 'forbidden', 'no')
     vi.mocked(solApi.createSolConversation).mockRejectedValue(refused)
-    await opened()
-    expect(stream.mock.calls[0][0].conversationId).toBeNull()
-    expect(selectSession(useSolChatStore.getState(), 'p1').items).toEqual([])
+    render(<ReportDialog projectId="p1" onClose={vi.fn()} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('not make reports')
+    expect(stream).not.toHaveBeenCalled()
+  })
+
+  it('leaves no empty chat behind when no report was made', async () => {
+    held()
+    const { unmount } = render(<ReportDialog projectId="p1" onClose={vi.fn()} />)
+    await waitFor(() => expect(stream).toHaveBeenCalledOnce())
+    unmount()
+    expect(solApi.deleteSolConversation).toHaveBeenCalledWith('p1', 'c1')
+    expect(useSolSessionStore.getState().conversationByProject).toEqual({})
+  })
+
+  it('never removes a chat that was there before, or one that has the report', async () => {
+    useSolSessionStore.setState({ conversationByProject: { p1: 'old' } })
+    held()
+    const first = render(<ReportDialog projectId="p1" onClose={vi.fn()} />)
+    await waitFor(() => expect(stream).toHaveBeenCalledOnce())
+    first.unmount()
+    useSolSessionStore.setState({ conversationByProject: {} })
+    stream.mockImplementation(async ({ onEvent }) =>
+      onEvent({ type: 'report', artifact: ARTIFACT })
+    )
+    const second = render(<ReportDialog projectId="p1" onClose={vi.fn()} />)
+    await screen.findByRole('button', { name: 'Save' })
+    second.unmount()
+    expect(solApi.deleteSolConversation).not.toHaveBeenCalled()
+  })
+
+  it('closes on Escape wherever the focus is, keeps Tab inside, and gives the focus back', async () => {
+    const opener = document.body.appendChild(document.createElement('button'))
+    opener.focus()
+    const onClose = vi.fn()
+    held()
+    const { unmount } = render(<ReportDialog projectId="p1" onClose={onClose} />)
+    const button = screen.getByRole('button', { name: 'Close' })
+    expect(button).toHaveFocus()
+    fireEvent.keyDown(button, { key: 'Tab' })
+    expect(button).toHaveFocus()
+    button.blur()
+    fireEvent.keyDown(document.body, { key: 'Tab' })
+    expect(button).toHaveFocus()
+    button.blur()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledOnce()
+    unmount()
+    expect(opener).toHaveFocus()
+    opener.remove()
   })
 
   it('saves and prints the very bytes it was given, and says how that went', async () => {
@@ -181,7 +229,7 @@ describe('ReportDialog', () => {
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
   })
 
-  it('says an unfiled report is gone after its hour, and how to get it back', async () => {
+  it('says an unfiled report is gone after its 60 days, and how to get it back', async () => {
     vi.mocked(solApi.fetchArtifactBlob).mockRejectedValue(new ApiError(404, 'not_found', 'gone'))
     stream.mockImplementation(async ({ onEvent }) =>
       onEvent({ type: 'report', artifact: ARTIFACT })

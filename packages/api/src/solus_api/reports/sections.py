@@ -50,6 +50,7 @@ _SPLIT, _GUTTER = 398.0, 26.0
 _SIDE_X, _SIDE_WIDTH = LEFT + _SPLIT + _GUTTER, RIGHT - LEFT - _SPLIT - _GUTTER
 #: What a heading takes, and the most room the words under the curves may take from them.
 _HEADING, _MOST_BELOW = 30.0, 110.0
+_REFERENCES_A_ROW: Final = 60
 _MARKED_HOLES: Final = 150  # above this a letter at every hole hides the holes
 NOT_CHECKED: Final = (
     "Heat, radio emissions, mechanical fit, part availability and price. A clean rule check covers "
@@ -317,22 +318,45 @@ def _rules(paper: Paper, report: Report) -> None:
         flow.words(f"Board rules (DRC) not run. {_reason(report, 'drc')}", color=WARN)
     rows = _findings("ERC", erc) + _findings("DRC", drc)
     flow.space(6)
+    _found(flow, rows, [check for _, check in ran])
+    _switched_off(flow, ran)
+    flow.heading("What this report does not check")
+    flow.words(NOT_CHECKED)
+
+
+def _found(flow: Flow, rows: list[list[Cell | str]], ran: list[RuleCheck]) -> None:
+    """The findings. No rows reads as clean only when nothing was counted or left out."""
+    counted = sum(
+        count or 0
+        for check in ran
+        for count in (check.errors, check.warnings, check.unconnected, check.parity_violations)
+    )
+    cut = any(check.violations_truncated for check in ran)
     if rows:
         columns = (
             Column("Check", 0.07), Column("Severity", 0.09), Column("What KiCad found", 0.42),
             Column("Where", 0.42),
         )  # fmt: skip
         flow.table(columns, rows)
-    elif ran:
+    elif ran and not counted and not cut:
         flow.words("KiCad found nothing to report.")
-    if any(check.violations_truncated for _, check in ran):
+    if cut or (counted and not rows):
         flow.words("KiCad found more than is listed here; the counts are complete.", color=WARN)
-    ignored = [item.description for item in erc.ignored_checks] if erc else []
-    if ignored:
+
+
+def _switched_off(flow: Flow, ran: list[tuple[str, RuleCheck]]) -> None:
+    off = [(name, [item.description for item in check.ignored_checks]) for name, check in ran]
+    if any(rules for _, rules in off):
         flow.heading("Switched off in this KiCad project")
-        flow.words("; ".join(ignored) + ".")
-    flow.heading("What this report does not check")
-    flow.words(NOT_CHECKED)
+    for name, rules in off:
+        if rules:
+            flow.words(f"{name}: {'; '.join(rules)}.")
+
+
+def _incomplete(flow: Flow, report: Report, name: str) -> None:
+    """Said on the sheet itself: a table that was cut must not read as the whole."""
+    if f"the rest of the {name}" in report.missing:
+        flow.words(f"Incomplete: the {name} went past what a report takes.", color=BAD)
 
 
 # --- part B -----------------------------------------------------------------------------------
@@ -350,20 +374,28 @@ def _parts(paper: Paper, report: Report) -> None:
         Column("Value", 0.15), Column("Footprint", 0.32),
         Column("Manufacturer", 0.12), Column("Part number", 0.14),
     )  # fmt: skip
+    _incomplete(flow, report, "parts list")
     rows: list[list[Cell | str]] = []
     for number, part in enumerate(parts, 1):
         value = part.value or ""
+        references = part.references.split(", ")
+        shown = [
+            ", ".join(references[i : i + _REFERENCES_A_ROW])
+            for i in range(0, len(references), _REFERENCES_A_ROW)
+        ]
         rows.append(
             [
                 str(number),
                 _stated(part.quantity),
-                part.references,
+                shown[0],
                 Cell(f"{value} (not fitted)".strip(), WARN) if part.not_fitted else _stated(value),
                 _stated((part.footprint or "").rpartition(":")[2]),
                 _stated(part.manufacturer),
                 _stated(part.part_number),
             ]
         )
+        # A row cannot be taller than a sheet: more references go on in rows of their own.
+        rows += [["", "", more, "", "", "", ""] for more in shown[1:]]
     flow.table(columns, rows)
     unnumbered = sum(not part.part_number and not part.not_fitted for part in parts)
     if unnumbered:
@@ -498,11 +530,12 @@ def _fabrication(paper: Paper, report: Report, board: Board, windows: Any) -> No
                 y0 + scale * (shown[3] - shown[1]) - inset,
             )  # fmt: skip
             sheet.steps += _dimensions(edge, board)
-    _fabrication_tables(Flow(paper, sheet, _SIDE_X, _SIDE_WIDTH, TOP + 10), board)
+    _fabrication_tables(Flow(paper, sheet, _SIDE_X, _SIDE_WIDTH, TOP + 10), report, board)
 
 
-def _fabrication_tables(flow: Flow, board: Board) -> None:
+def _fabrication_tables(flow: Flow, report: Report, board: Board) -> None:
     flow.heading("Drill table")
+    _incomplete(flow, report, "drill table")
     if board.holes is None:
         flow.words("KiCad's drill file could not be read.", color=WARN)
     elif not board.holes:
@@ -577,6 +610,7 @@ def _assembly(paper: Paper, report: Report, board: Board, windows: Any) -> None:
     if placed is None:
         flow.words("KiCad's part positions could not be read.", color=WARN)
         return
+    _incomplete(flow, report, "part positions")
     corner = board.corner_mm
     columns = (
         Column("Ref", 0.14), Column("Value", 0.32), Column("X", 0.14), Column("Y", 0.14),
@@ -597,7 +631,7 @@ def _assembly(paper: Paper, report: Report, board: Board, windows: Any) -> None:
         ],
     )
     origin = "the board's lower-left corner" if corner else "KiCad's own page origin, Y down"
-    flow.words(f"Positions in mm from {origin}.", color=MUTED)
+    flow.words(f"Positions in mm from {origin}. Parts marked not fitted are left out.", color=MUTED)
 
 
 def _assembly_sheet(paper: Paper, pages: Any, side: str) -> Sheet:

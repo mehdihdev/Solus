@@ -16,6 +16,7 @@ import { ApiError } from '../../lib/api/envelope.types'
 import { addSolusEntry, decideSolConfirmation, type SolusSection } from '../../lib/api/resources'
 import {
   createSolConversation,
+  deleteSolConversation,
   listSolTurns,
   listSolConfirmations,
   streamSolMessage,
@@ -554,25 +555,27 @@ async function resolveConversationId(projectId: string, text: string): Promise<s
   return activeId
 }
 
-/** SOLUSDEV-341: the chat a `/report` is kept in, opened when there is none; null when this
- *  person may not write to one (a viewer still gets the report). */
-export async function reportConversation(projectId: string): Promise<string | null> {
-  try {
-    return await resolveConversationId(projectId, 'Design report')
-  } catch (error: unknown) {
-    if (error instanceof ApiError && error.status === 403) return null
-    throw error
-  }
+/** SOLUSDEV-341: the chat a `/report` is kept in, opened when there is none. */
+export async function reportConversation(
+  projectId: string
+): Promise<{ id: string; isNew: boolean }> {
+  const isNew = selectConversationId(useSolSessionStore.getState(), projectId) === null
+  return { id: await resolveConversationId(projectId, 'Design report'), isNew }
+}
+
+/** Removes the chat opened for a report that was never made, unless something is in it by now. */
+export function discardReportChat(projectId: string, conversationId: string): void {
+  const session = selectSession(useSolChatStore.getState(), projectId)
+  if (session.conversationId !== conversationId || session.items.length > 0) return
+  startNewChat(projectId)
+  // Best effort: at worst an empty chat stays in the list, where it can be deleted.
+  void deleteSolConversation(projectId, conversationId).catch(() => undefined)
 }
 
 /** Shows the report's card in the chat, as the server stored it, while that chat is open. */
-export function addReport(
-  projectId: string,
-  conversationId: string | null,
-  artifact: SolArtifact
-): void {
+export function addReport(projectId: string, conversationId: string, artifact: SolArtifact): void {
   const session = selectSession(useSolChatStore.getState(), projectId)
-  if (conversationId === null || session.conversationId !== conversationId) return
+  if (session.conversationId !== conversationId) return
   const said = `${artifact.title}.`
   const card = { ...artifact, filedTo: null }
   const items = [

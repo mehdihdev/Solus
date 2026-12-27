@@ -486,6 +486,8 @@ onAdmitted?)`, `resumeCard(openCard)`, a send given a `conversationId`) first op
    Print open the system's own dialogs. Escape closes.
 5. The chat keeps `/report` and a card that opens the same viewer.
 
-A failure stays in the pop-up, in words. A report whose hour is up says "no longer stored". The
+A failure stays in the pop-up, in words. A report is kept for 60 days unless it is filed; after that
+its card says "no longer stored". A chat opened only for a report that was never made is removed.
+While SOL is replying, the list says to wait. A viewer of the project is told they cannot make one. The
 same command works in the sidebar. The floating pill does not make reports: it says "Open SOL in the
 main Solus window to make a report".

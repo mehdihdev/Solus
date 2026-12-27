@@ -22,6 +22,8 @@ function PageCanvas({
     const element = canvas.current
     if (!element) return
     const watcher = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), {
+      // The margin only counts against the box that scrolls, not the window.
+      root: element.closest('.sol-pdf-thumbs, .sol-pdf-view'),
       rootMargin: '400px'
     })
     watcher.observe(element)

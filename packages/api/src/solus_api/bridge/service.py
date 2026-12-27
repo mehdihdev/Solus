@@ -25,7 +25,11 @@ from solus_api.agent.command_output import STREAMING_TOOLS, current_output
 from solus_api.agent.screen import _SCREENSHOT_MAGIC, ScreenshotError, _image_dims
 from solus_api.agent.tools.shapes import ArtifactRef, ToolCall, ToolErrorCode, ToolResult
 from solus_api.agent.tools.tool import ToolException
-from solus_api.agent.tools.untrusted import call_display_paths
+from solus_api.agent.tools.untrusted import (
+    PROJECT_LISTING_TOOL,
+    call_display_paths,
+    redact_project_listing,
+)
 from solus_api.bridge.allowlist import BridgeToolSpec
 from solus_api.bridge.frames import (
     ArtifactChunkData,
@@ -360,6 +364,8 @@ async def dispatch(
             paths = call_display_paths(tool_name, call.args)
             if paths:
                 session.write_paths[call.call_id] = next(iter(paths))
+            if tool_name == PROJECT_LISTING_TOOL:
+                session.listings.add(call.call_id)
             sink = current_output.get()
             if tool_name in STREAMING_TOOLS and sink is not None:
                 session.output_sinks[call.call_id] = sink
@@ -374,6 +380,7 @@ async def dispatch(
                 # is then dropped as unknown (contract §5).
                 session.inflight.pop(call.call_id, None)
                 session.write_paths.pop(call.call_id, None)
+                session.listings.discard(call.call_id)
                 session.output_sinks.pop(call.call_id, None)
                 session.output_limits.pop(call.call_id, None)
     finally:
@@ -414,11 +421,12 @@ def ingest_result(session: BridgeSession, result: ToolResult) -> None:
         )
         return
     if result.ok and result.value is not None:
+        allowed = frozenset({path}) if path is not None else frozenset()
         result = ToolResult.success(
             result.call_id,
-            redact_value(
-                result.value, allowed_paths=frozenset({path}) if path is not None else frozenset()
-            ),
+            redact_project_listing(result.value)
+            if result.call_id in session.listings
+            else redact_value(result.value, allowed_paths=allowed),
         )
     elif result.error is not None:
         # SEC-M3: the error channel feeds model context/persistence too —

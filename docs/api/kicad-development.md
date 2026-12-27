@@ -548,8 +548,8 @@ to end: no model and no credits.
 
 ### `POST /api/v1/projects/{project_id}/design-reports`
 
-- **Auth:** the centralized `ProjectCtx`. Role floor `viewer`; `member` when `conversation_id` is
-  given, since a chat takes a member's turns. Another person's or project's chat is a 404.
+- **Auth:** the centralized `ProjectCtx`. Role floor `member`, as for binding a companion
+  and for reading the stored PDF. Role and chat are checked again before anything is stored. Another person's or project's chat is a 404.
 - **Body:** `{conversation_id?: uuid, project_path?: string}`. `project_path` is one of the
   designs this route listed. Unknown fields are refused.
 - **What it does:** asks the **caller's own** companion, one call at a time, for the schematic's and
@@ -566,9 +566,10 @@ to end: no model and no credits.
 | `error` | `{code, message}` |
 
 - **409** before the stream: `companion_offline`, `kicad_unavailable`, `report_running`.
-- **`error` codes** include `no_design`, `design_changed` (a drawing's file changed before its
-  check; a change to a child sheet is not noticed), `rate_limited` (10 an hour per person) and
-  `report_failed`.
+- **`error` codes** include `no_design`, `design_changed` (any sheet or the board changed while
+  the report was made), `unusable_path` (every design's path looks like a key, so it was hidden),
+  `no_access` (the person lost the project or the chat meanwhile), `rate_limited` (10 reports and 60
+  listings an hour per person; also the event `rate_limit.exceeded`) and `report_failed`.
 - **Closing the request stops the work.** Nothing is stored.
 - With a `conversation_id` the chat gains the turn `/report` and one that carries the card.
 - **Event:** `design_report.created` with sheet count, size and outcomes; no name or path.
@@ -579,7 +580,14 @@ since the companion started. The report claims no standard and gives no overall 
 ### `kicad.export_design_drawings` — read, one document
 
 Solus-only and never offered to the model. It plots one design file with the official `kicad-cli`
-and answers with one PDF plus the facts read from the same snapshot.
+and answers with one PDF plus the facts read from the same snapshot. With `fingerprint_only` it runs
+nothing and answers with the fingerprint of the saved files (every sheet), to tell a change.
+
+### Paths in `kicad.list_projects`
+
+Results from a companion are redacted. A long path of ordinary folder names looks like one key when
+judged whole, so in this listing alone a row's `relative_path` that is a plain `.kicad_pro` path is
+judged folder by folder. A part that looks like a key still hides it.
 
 ### Allowlist: `returns_document`
 

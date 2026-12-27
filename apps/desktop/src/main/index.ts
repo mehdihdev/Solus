@@ -122,6 +122,7 @@ import { registerMcpRuntime } from './mcpRuntime/wiring'
 import { registerFreecadAddon } from './freecadAddon/wiring'
 import { PdfFiles } from './documents/pdfFiles'
 import { DOCUMENT_CHANNELS } from './documents/pdfFiles.types'
+import { removeOldPrints } from './documents/oldPrints'
 import { printPdf } from './documents/printPdf'
 
 // SOLUSDEV-326: a closed stdout/stderr (launching terminal gone) must not turn
@@ -281,6 +282,9 @@ function registerPreferencesHandlers(): void {
 
 /** Save and Print for the PDF viewer (SOLUSDEV-341): the main window's top frame only. */
 function registerDocumentHandlers(): void {
+  removeOldPrints(app.getPath('temp')).catch((error: unknown) =>
+    console.warn('[documents] old print folders were not removed:', error)
+  )
   const files = new PdfFiles({
     chooseSavePath: async (suggested) => {
       if (mainWindow === null) return null

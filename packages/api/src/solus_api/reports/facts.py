@@ -22,6 +22,17 @@ def _plain(value: Any) -> Any:
     return "".join(c if c.isprintable() else " " for c in value[:MAX_TEXT]).strip()
 
 
+#: A parts-list row's references: a design can hold hundreds of one capacitor.
+MAX_REFERENCES: Final = 4000
+
+
+def _references(value: Any) -> Any:
+    if isinstance(value, str) and len(value) > MAX_REFERENCES:
+        raise ValueError("more references than a row takes")
+    return " ".join(value.split()) if isinstance(value, str) else value
+
+
+References = Annotated[str, BeforeValidator(_references)]
 Text = Annotated[str, BeforeValidator(_plain)]
 Millimetres = Annotated[float, Field(allow_inf_nan=False, ge=-1e5, le=1e5)]
 Size = Annotated[float, Field(allow_inf_nan=False, gt=0, le=1e4)]
@@ -40,7 +51,7 @@ class TitleBlock(_Part):
 
 
 class PartRow(_Part):
-    references: Text
+    references: References
     quantity: Count | None = None
     value: Text | None = None
     footprint: Text | None = None

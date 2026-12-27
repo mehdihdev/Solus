@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 from uuid6 import uuid7
@@ -179,7 +179,8 @@ async def add_artifact_row(
 
 
 def _is_chat_picture(artifact: Artifact) -> bool:
-    return artifact.source_tool in CHAT_PICTURE_TOOLS and artifact.media_type.startswith("image/")
+    kept = ("image/", "application/pdf")  # a PDF is a design report's
+    return artifact.source_tool in CHAT_PICTURE_TOOLS and artifact.media_type.startswith(kept)
 
 
 def _is_expired(artifact: Artifact, ttl_seconds: int, *, now: datetime | None = None) -> bool:
@@ -511,7 +512,10 @@ async def sweep_expired_artifacts(
     not_a_chat_picture = or_(
         Artifact.source_tool.is_(None),
         Artifact.source_tool.not_in(CHAT_PICTURE_TOOLS),
-        Artifact.media_type.not_like("image/%"),
+        and_(
+            Artifact.media_type.not_like("image/%"),
+            Artifact.media_type != "application/pdf",
+        ),
     )
     candidates = (
         await session.scalars(
