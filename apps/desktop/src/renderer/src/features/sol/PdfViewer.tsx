@@ -1,6 +1,7 @@
 // SOLUSDEV-341 (ADR-049): a stored PDF, opened: thumbnails, zoom, Save and Print. Save and Print
 // are main's (the system's own dialogs); outside the desktop app they are not offered.
 import { useEffect, useState } from 'react'
+import { ApiError } from '../../lib/api/envelope.types'
 import { PdfPages } from './PdfPages'
 import { openPdf, type PdfDocument } from './pdfDocument'
 import { fetchArtifactBlob } from './solApi'
@@ -14,7 +15,14 @@ const FIT = ZOOMS.indexOf(1)
 type State =
   | { kind: 'loading' }
   | { kind: 'ready'; pdf: PdfDocument; bytes: Uint8Array }
-  | { kind: 'error' }
+  | { kind: 'error'; note: string }
+
+/** The store keeps an unfiled report for an hour; after that it answers 404. */
+function failure(error: unknown): string {
+  return error instanceof ApiError && error.status === 404
+    ? 'This report is no longer stored. Run /report to make it again, and save or file the ones to keep.'
+    : 'This PDF could not be opened.'
+}
 
 function usePdf(projectId: string, artifactId: string): State {
   const [state, setState] = useState<State>({ kind: 'loading' })
@@ -29,7 +37,7 @@ function usePdf(projectId: string, artifactId: string): State {
       opened = pdf
       setState({ kind: 'ready', pdf, bytes })
     }
-    load().catch(() => live && setState({ kind: 'error' }))
+    load().catch((error: unknown) => live && setState({ kind: 'error', note: failure(error) }))
     return () => {
       live = false
       opened?.close()
@@ -131,7 +139,7 @@ export function PdfViewer({
         <PdfPages pdf={state.pdf} zoom={ZOOMS[step]} />
       ) : (
         <p className="sol-viewer-note">
-          {state.kind === 'loading' ? 'Opening the PDF…' : 'This PDF could not be opened.'}
+          {state.kind === 'loading' ? 'Opening the PDF…' : state.note}
         </p>
       )}
     </ViewerDialog>

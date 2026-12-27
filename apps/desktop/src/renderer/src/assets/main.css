@@ -978,6 +978,9 @@ button.sol-cite-pill:focus-visible {
   display: block;
   background: #fff;
 }
+.sol-pdf-canvas[data-failed] {
+  background: repeating-linear-gradient(45deg, #fff 0 10px, #e8d9d8 10px 20px);
+}
 .sol-pdf-zoom {
   display: inline-flex;
   align-items: center;

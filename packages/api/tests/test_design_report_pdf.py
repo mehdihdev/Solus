@@ -180,6 +180,19 @@ def test_a_failed_or_unsimulated_limit_is_never_a_pass(report: Report) -> None:
     assert "a 2 V at least 3 V Not met" in texts[3] and "b: no model of U9" in texts[3]
 
 
+def test_six_limits_and_their_conditions_stay_on_one_simulation_sheet(report: Report) -> None:
+    assert report.run is not None
+    checks = [
+        check.model_copy(update={"name": f"{check.name} 30-70% design target {n}"})
+        for n in (1, 2)
+        for check in report.run.checks
+    ]
+    conditions = [f"Condition {n}" for n in range(6)]
+    run = report.run.model_copy(update={"checks": checks, "conditions": conditions})
+    texts = pages(replace(report, run=run))
+    assert len(texts) == 8 and "Not simulated Temperature" in texts[3]
+
+
 def test_design_text_is_drawn_as_text_and_never_as_markup(report: Report) -> None:
     hostile = '<a href="javascript:x">R1</a><img src="file:///etc/passwd"/>\x00\x1b[31m&amp; Ω µ'
     rows = (PartRow(references=hostile, quantity=1, value="%PDF-(\\) Tj", footprint="x" * 5000),)

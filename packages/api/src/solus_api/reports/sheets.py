@@ -208,6 +208,11 @@ class Flow:
         self.sheet.steps.append(text_step(self.x, self.y, words, font=BOLD, size=10))
         self.y -= 6
 
+    @staticmethod
+    def height(text: str, width: float) -> float:
+        """What `words` at the usual size takes."""
+        return len(wrap(text, width)) * LEADING + 4
+
     def words(
         self, text: str, *, size: float = SIZE, color: str = INK, font: str = SANS
     ) -> None:  # fmt: skip

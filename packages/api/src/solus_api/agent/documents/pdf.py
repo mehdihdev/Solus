@@ -25,6 +25,8 @@ MAX_PAGE_HEIGHT: Final = 4096
 _PDF_MAGIC: Final = b"%PDF-"
 #: pdfium keeps global state: only one thread of this process may be inside it.
 PDFIUM_LOCK: Final = threading.Lock()
+#: How long a document waits for another one's pages before it is refused.
+LOCK_SECONDS: Final = 30.0
 _TITLE_CAP: Final = 200
 
 
@@ -110,7 +112,9 @@ def render_pages(
         raise DocumentError(
             f"PDF rendering is unavailable on this machine ({type(exc).__name__})"
         ) from None
-    with PDFIUM_LOCK:
+    if not PDFIUM_LOCK.acquire(timeout=LOCK_SECONDS):
+        raise DocumentError("another document is still being read; try again shortly")
+    try:
         try:
             document = pdfium.PdfDocument(pdf_bytes)
         except pdfium.PdfiumError as exc:
@@ -127,6 +131,8 @@ def render_pages(
         finally:
             document.close()
         return Rendered(rendered, page_count, title[:_TITLE_CAP] if title else None)
+    finally:
+        PDFIUM_LOCK.release()
 
 
 __all__ = [

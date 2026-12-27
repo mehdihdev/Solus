@@ -48,6 +48,8 @@ FRONT, BACK, OUTLINE = 0, 1, 2  # the board drawing's pages
 #: Two columns: a drawing on the left, tables on the right.
 _SPLIT, _GUTTER = 398.0, 26.0
 _SIDE_X, _SIDE_WIDTH = LEFT + _SPLIT + _GUTTER, RIGHT - LEFT - _SPLIT - _GUTTER
+#: What a heading takes, and the most room the words under the curves may take from them.
+_HEADING, _MOST_BELOW = 30.0, 110.0
 _MARKED_HOLES: Final = 150  # above this a letter at every hole hides the holes
 NOT_CHECKED: Final = (
     "Heat, radio emissions, mechanical fit, part availability and price. A clean rule check covers "
@@ -246,8 +248,16 @@ def _simulation(paper: Paper, report: Report) -> None:
         Flow(paper, sheet).words(_reason(report, "simulation"), color=WARN)
         return
     drawable = run.trace is not None and run.trace.to_s > run.trace.from_s
+    left_out = [(f"No model, so left out: {part.reference}.", WARN) for part in run.not_simulated]
+    if run.leaves_out:
+        left_out.append((f"{_sentence(run.leaves_out)}.", MUTED))
+    # A short list goes under the curves; the tables beside them often need their whole column.
+    needed = _HEADING + sum(Flow.height(words, _SPLIT) for words, _ in left_out)
+    below = drawable and bool(left_out) and needed <= _MOST_BELOW
     if drawable:
-        draw_waveforms(sheet, run, LEFT, _SPLIT, TOP, BOTTOM + 6)
+        draw_waveforms(sheet, run, LEFT, _SPLIT, TOP, BOTTOM + 6 + (needed if below else 0))
+    if below:
+        _not_simulated(Flow(paper, sheet, LEFT, _SPLIT, BOTTOM + needed), left_out)
     flow = Flow(paper, sheet, _SIDE_X, _SIDE_WIDTH) if drawable else Flow(paper, sheet)
     columns = (
         Column("Limit", 0.27), Column("Measured", 0.2), Column("Wanted", 0.27), Column("", 0.26),
@@ -261,13 +271,14 @@ def _simulation(paper: Paper, report: Report) -> None:
     if run.conditions:
         flow.heading("What it assumes")
         flow.table((Column("", 1.0),), [(_sentence(line),) for line in run.conditions])
-    left_out = [f"No model, so left out: {part.reference}." for part in run.not_simulated]
-    if left_out or run.leaves_out:
-        flow.heading("Not simulated")
-        for line in left_out:
-            flow.words(line, color=WARN)
-        if run.leaves_out:
-            flow.words(f"{_sentence(run.leaves_out)}.", color=MUTED)
+    if left_out and not below:
+        _not_simulated(flow, left_out)
+
+
+def _not_simulated(flow: Flow, left_out: list[tuple[str, str]]) -> None:
+    flow.heading("Not simulated", keep=10)
+    for words, color in left_out:
+        flow.words(words, color=color)
 
 
 def _findings(label: str, check: RuleCheck | None) -> list[list[Cell | str]]:

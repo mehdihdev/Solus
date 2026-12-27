@@ -17,6 +17,7 @@ function PageCanvas({
 }): React.JSX.Element {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [near, setNear] = useState(false)
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
     const element = canvas.current
     if (!element) return
@@ -29,7 +30,7 @@ function PageCanvas({
   useEffect(() => {
     const element = canvas.current
     if (!element || !near) return
-    const stop = pdf.draw(element, index, width)
+    const stop = pdf.draw(element, index, width, () => setFailed(true))
     return () => {
       stop()
       element.width = 0
@@ -40,7 +41,8 @@ function PageCanvas({
     <canvas
       ref={canvas}
       role="img"
-      aria-label={`Page ${index + 1} of ${pdf.pages.length}`}
+      aria-label={`Page ${index + 1} of ${pdf.pages.length}${failed ? ', could not be drawn' : ''}`}
+      data-failed={failed || undefined}
       className="sol-pdf-canvas"
       style={{ width, height: (width * h) / w }}
     />

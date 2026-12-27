@@ -31,7 +31,7 @@ const ARTIFACT = {
   summary: 'PDF, 2 sheets.'
 }
 const stream = vi.mocked(designReport.streamDesignReport)
-const draw = vi.fn(() => () => undefined)
+const draw = vi.fn<(...args: unknown[]) => () => void>(() => () => undefined)
 const close = vi.fn()
 const documents = { save: vi.fn(), print: vi.fn() }
 
@@ -162,6 +162,15 @@ describe('ReportDialog', () => {
     expect([thumb.style.width, page.style.width]).toEqual(['104px', '360px'])
   })
 
+  it('marks a page that cannot be drawn instead of leaving it white', async () => {
+    draw.mockImplementationOnce((...args: unknown[]) => {
+      ;(args[3] as () => void)()
+      return () => undefined
+    })
+    await opened()
+    expect(screen.getByRole('img', { name: /could not be drawn/ })).toHaveAttribute('data-failed')
+  })
+
   it('says so when the PDF cannot be opened', async () => {
     vi.mocked(pdfDocument.openPdf).mockRejectedValue(new Error('bad'))
     stream.mockImplementation(async ({ onEvent }) =>
@@ -170,5 +179,14 @@ describe('ReportDialog', () => {
     render(<ReportDialog projectId="p1" onClose={vi.fn()} />)
     expect(await screen.findByText('This PDF could not be opened.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  })
+
+  it('says an unfiled report is gone after its hour, and how to get it back', async () => {
+    vi.mocked(solApi.fetchArtifactBlob).mockRejectedValue(new ApiError(404, 'not_found', 'gone'))
+    stream.mockImplementation(async ({ onEvent }) =>
+      onEvent({ type: 'report', artifact: ARTIFACT })
+    )
+    render(<ReportDialog projectId="p1" onClose={vi.fn()} />)
+    expect(await screen.findByText(/no longer stored.*\/report/)).toBeInTheDocument()
   })
 })
