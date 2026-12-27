@@ -31,6 +31,7 @@ from solus_api.orchestration.providers import (
     OpenAIAdapter,
     ProviderError,
     ProviderTransientError,
+    StreamItem,
     ToolCallingUnsupportedError,
     ToolConversation,
     ToolOutcome,
@@ -136,7 +137,7 @@ async def _drive(
     reasoning_effort: str | None = None,
     images: Sequence[ImageBlock] | None = None,
     raise_on_create: Exception | None = None,
-) -> tuple[_OpenAIRecorder, list[str | ToolUse | Usage]]:
+) -> tuple[_OpenAIRecorder, list[StreamItem]]:
     recorder = _OpenAIRecorder()
     monkeypatch.setattr("openai.AsyncOpenAI", _fake_openai_cls(recorder, script, raise_on_create))
     adapter = await _adapter()

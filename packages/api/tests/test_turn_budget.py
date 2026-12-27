@@ -154,8 +154,9 @@ def test_input_tokens_cap_is_per_round_budget_plus_headroom(
         # bench tools together (the merge of main into the bench branch): 23,000; with P7's two
         # look tools: 24,000; with P9's save-test card: 25,000; with main's final hardware
         # onboarding merged in: 26,000; with `hardware.run_routine` counted: 27,000; with the
-        # Onshape authoring tools merged in too: 32,000
-        {ActionMode.GUIDE: 40_000, ActionMode.DO: 56_000}[mode],
+        # Onshape authoring tools merged in too: 32,000; with SOLUSDEV-341's circuit simulation:
+        # 33,000
+        {ActionMode.GUIDE: 41_000, ActionMode.DO: 57_000}[mode],
     )
     assert limits.max_input_tokens == config.context_budget.total_for(tier) + headroom
 
