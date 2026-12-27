@@ -53,6 +53,7 @@ import {
   setCompanionUpListener,
   writeCredential
 } from './companion'
+import { createQuitTeardown } from './quitTeardown'
 import { cloneRepo, cloneDeps, vscodeFolderUrl, type CloneInput } from './projectFolder'
 import {
   folderLinkInput,
@@ -95,6 +96,8 @@ import { enableShortcutPortal } from './hotkeys/globalHotkeys'
 import { installBenchMedia } from './media/benchMedia'
 import { applyFakeCapture, isRegularFile } from './media/fakeCapture'
 import { startHotkeys, type HotkeysHandle, type HotkeyStatus, type KeyHookLoad } from './hotkeys'
+import { createKeyHookThread, loadKeyHook } from './hotkeys/keyHook'
+import createKeyHookWorker from './hotkeys/keyHook.worker?nodeWorker'
 import { watchHotkeyRecovery } from './hotkeys/recovery'
 import { realExtensionFs } from './extensions/extensionFs'
 import {
@@ -188,6 +191,10 @@ let machineReporter: MachineReporter | null = null
 let solWindows: SolWindowManager | null = null
 let solTray: SolTray | null = null
 let hotkeys: HotkeysHandle | null = null
+const keyHookThread = createKeyHookThread(() => createKeyHookWorker({}))
+let quitting = false
+/** How long a quit waits for the key hook's thread to answer. */
+const KEY_HOOK_QUIT_LIMIT_MS = 1_000
 // SOLUSDEV-319 drive slice 3: setting, availability, outline, quiet period.
 let drive: DriveHandle | null = null
 
@@ -503,6 +510,7 @@ function startSol(): void {
   // Boot and every flip of the hotkeys setting go through here: stop what runs,
   // then start again — with no hook at all while the setting is off.
   function runHotkeys(): void {
+    if (quitting) return // a wake or a settings change must not restart them mid-teardown
     restartSolHotkeys(basics, settings, windows, onRegion, (status) => {
       hotkeyStatus = status
       publish()
@@ -736,18 +744,22 @@ if (!app.requestSingleInstanceLock()) {
 
   // Tear the companion's process tree down before quitting: hold the quit once,
   // stop (SIGTERM → 3 s grace → SIGKILL), then resume it.
-  let companionStopped = false
+  const teardown = createQuitTeardown(tearDown, () => app.quit())
   app.on('before-quit', (event) => {
+    quitting = true
     hotkeys?.stop()
     hotkeys = null
     drive?.dispose()
     solTray?.destroy()
     solTray = null
     machineReporter?.stop()
-    if (companionStopped) return
-    companionStopped = true
-    event.preventDefault()
-    void stopCompanion().finally(() => app.quit())
+    teardown(event)
+  })
+  // Also reached by the crash path's app.exit, which skips before-quit. A thread
+  // stuck in native code cannot be ended and Node waits for it on exit, so the
+  // process would never go away (SOLUSDEV-342). A crash relaunch is lost then.
+  app.on('quit', () => {
+    if (keyHookThread.busy()) process.kill(process.pid, 'SIGKILL')
   })
 }
 
@@ -791,6 +803,15 @@ function startSolTray(
   })
 }
 
+/** Stop the companion and give the hook's thread time to stop. If the thread is
+ *  stuck the `quit` handler kills the process, so save the renderer's storage. */
+async function tearDown(): Promise<void> {
+  await Promise.allSettled([stopCompanion(), keyHookThread.idle(KEY_HOOK_QUIT_LIMIT_MS)])
+  if (!keyHookThread.busy()) return
+  console.warn('[sol] the key hook thread is stuck; the process will be killed at quit')
+  session.defaultSession.flushStorageData()
+}
+
 function restartSolHotkeys(
   basics: ReturnType<typeof detectPlatformBasics>,
   settings: ReturnType<typeof createSolSettings>,
@@ -808,13 +829,19 @@ function restartSolHotkeys(
       displayFor: (point) => screen.getDisplayNearestPoint(point),
       now: Date.now,
       scheduler: { setInterval, clearInterval },
-      ...(settings.get().hotkeys ? {} : { loadHook: () => HOTKEYS_OFF }),
-      ...(process.platform === 'darwin'
-        ? {
-            isTrustedAccessibilityClient: () =>
-              systemPreferences.isTrustedAccessibilityClient(false)
-          }
-        : {}),
+      loadHook: (onState) =>
+        settings.get().hotkeys
+          ? loadKeyHook(basics, {
+              thread: keyHookThread,
+              onState,
+              ...(process.platform === 'darwin'
+                ? {
+                    isTrustedAccessibilityClient: () =>
+                      systemPreferences.isTrustedAccessibilityClient(false)
+                  }
+                : {})
+            })
+          : HOTKEYS_OFF,
       isQuiet: () => drive?.isQuiet() ?? false,
       onSummon: () => {
         windows.toggle()

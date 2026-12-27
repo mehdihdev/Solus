@@ -12,7 +12,7 @@ import {
   type GlobalShortcutApi,
   type ShortcutStatus
 } from './globalHotkeys'
-import { loadKeyHook, type KeyHookLoad } from './keyHook'
+import type { KeyHookLoad } from './keyHook'
 
 export type { Rect, Point }
 export type { KeyHook, KeyHookLoad } from './keyHook'
@@ -34,10 +34,9 @@ export interface HotkeyDeps {
   displayFor(point: Point): DisplayInfo
   now(): number
   scheduler: Scheduler
-  /** Default: the real `uiohook-napi` loader. Tests inject a fake. */
-  loadHook?: (basics: PlatformCapabilities) => KeyHookLoad
-  /** darwin only: `systemPreferences.isTrustedAccessibilityClient(false)`. */
-  isTrustedAccessibilityClient?: () => boolean
+  /** Must not block (SOLUSDEV-342): the hook starts on its own thread and
+   *  `onState` reports the outcome later. */
+  loadHook(onState: (state: CapabilityState) => void): KeyHookLoad
   onSummon(): void
   onRegion(region: Rect, display: DisplayInfo): void
   onStatus(status: HotkeyStatus): void
@@ -103,10 +102,12 @@ function sampleCircle(
 
 export function startHotkeys(deps: HotkeyDeps): HotkeysHandle {
   const { capabilities } = deps
-  const load =
-    deps.loadHook ??
-    ((b) => loadKeyHook(b, { isTrustedAccessibilityClient: deps.isTrustedAccessibilityClient }))
-  const { hook, state: hookState } = load(capabilities)
+  const loaded = deps.loadHook((next) => {
+    hookState = next
+    publish()
+  })
+  const { hook } = loaded
+  let hookState = loaded.state
   const machine = createCtrlStateMachine()
 
   const emitRegion = (path: Point[]): boolean => emitCircleRegion(deps, path)
@@ -172,7 +173,7 @@ export function startHotkeys(deps: HotkeyDeps): HotkeysHandle {
     const base = {
       hook: hookState,
       shortcuts: shortcuts.shortcuts,
-      mode: hook ? ('hook' as const) : ('fallback' as const),
+      mode: hookState.status === 'available' ? ('hook' as const) : ('fallback' as const),
       circleModeActive: circleMode.active()
     }
     const extra = [

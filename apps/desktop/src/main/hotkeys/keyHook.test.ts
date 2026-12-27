@@ -1,158 +1,212 @@
-import { describe, expect, it, vi } from 'vitest'
-import { loadKeyHook } from './keyHook'
-import type { PlatformBasics } from '../platform/capabilities'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  createKeyHookThread,
+  KEY_HOOK_START_LIMIT_MS,
+  loadKeyHook,
+  type KeyHookLoad,
+  type KeyHookThread,
+  type KeyHookWorkerHandle
+} from './keyHook'
+import type { FromKeyHookWorker, ToKeyHookWorker } from './keyHookWorker'
+import type { CapabilityState, PlatformBasics } from '../platform/capabilities'
 
 const X11_X64: PlatformBasics = { platform: 'linux', arch: 'x64', session: 'x11' }
-const CTRL = 29
-const CTRL_RIGHT = 3613
+const MAC: PlatformBasics = { platform: 'darwin', arch: 'arm64', session: 'macos' }
 
-function fakeUiohook(opts: { startThrows?: boolean } = {}): {
-  mod: unknown
-  emit(event: 'keydown' | 'keyup', keycode: number): void
-  stop: ReturnType<typeof vi.fn>
-} {
-  // Like the real module: ONE shared EventEmitter that keeps every listener.
-  type Listener = (e: { keycode: number }) => void
-  const listeners = new Map<string, Listener[]>()
-  const stop = vi.fn()
-  const uIOhook = {
-    on: (event: string, cb: Listener) =>
-      void listeners.set(event, [...(listeners.get(event) ?? []), cb]),
-    removeListener: (event: string, cb: Listener) =>
-      void listeners.set(
-        event,
-        (listeners.get(event) ?? []).filter((l) => l !== cb)
-      ),
-    start: () => {
-      if (opts.startThrows) throw new Error('X11 record extension missing')
-    },
-    stop
+/** A worker that says nothing on its own: exactly what a deadlocked start() looks like. */
+class FakeWorker implements KeyHookWorkerHandle {
+  readonly posted: ToKeyHookWorker[] = []
+  private readonly handlers = new Map<string, (arg: never) => void>()
+  postMessage(m: ToKeyHookWorker): void {
+    this.posted.push(m)
   }
-  return {
-    mod: { uIOhook, UiohookKey: { Ctrl: CTRL, CtrlRight: CTRL_RIGHT } },
-    emit: (event, keycode) => {
-      for (const l of listeners.get(event) ?? []) l({ keycode })
-    },
-    stop
+  on(event: string, cb: (arg: never) => void): void {
+    this.handlers.set(event, cb)
+  }
+  say(m: FromKeyHookWorker): void {
+    this.handlers.get('message')?.(m as never)
+  }
+  die(): void {
+    this.handlers.get('error')?.(new Error('boom') as never)
+    this.handlers.get('exit')?.(1 as never)
   }
 }
 
+interface Setup {
+  workers: FakeWorker[]
+  thread: KeyHookThread
+  states: CapabilityState[]
+  load(): KeyHookLoad
+}
+
+function setup(): Setup {
+  const workers: FakeWorker[] = []
+  const thread = createKeyHookThread(() => {
+    const worker = new FakeWorker()
+    workers.push(worker)
+    return worker
+  })
+  const states: CapabilityState[] = []
+  return {
+    workers,
+    thread,
+    states,
+    load: () => loadKeyHook(X11_X64, { thread, onState: (s) => void states.push(s) })
+  }
+}
+
+beforeEach(() => void vi.useFakeTimers())
+afterEach(() => void vi.useRealTimers())
+
 describe('loadKeyHook (docs/architecture/sol-window.md §5)', () => {
-  registerKeyHookEventsAndFailuresTests()
-  registerKeyHookPlatformSupportTests()
+  registerStartTests()
+  registerStopAndQuitTests()
+  registerPlatformTests()
 })
 
-function registerKeyHookEventsAndFailuresTests(): void {
-  it('maps uiohook key events to ctrlDown / ctrlUp / otherKeyDown, deduping autorepeat', () => {
-    const fake = fakeUiohook()
-    const { hook, state } = loadKeyHook(X11_X64, { require: () => fake.mod })
-    expect(state.status).toBe('available')
+function registerStartTests(): void {
+  it('returns at once while the start is still running, then reports it available', () => {
+    const s = setup()
+    const { hook, state } = s.load()
     expect(hook).not.toBeNull()
-    const down = vi.fn()
-    const up = vi.fn()
-    const other = vi.fn()
+    expect(state.status).toBe('unknown')
+    expect(s.workers[0].posted).toEqual([{ type: 'start', id: 1 }])
+    s.workers[0].say({ type: 'started', id: 1 })
+    expect(s.states).toEqual([{ status: 'available', message: '' }])
+    vi.advanceTimersByTime(KEY_HOOK_START_LIMIT_MS * 2)
+    expect(s.states).toHaveLength(1)
+  })
+
+  it('a start that never answers becomes unavailable and names the fallback chord', () => {
+    const s = setup()
+    s.load()
+    vi.advanceTimersByTime(KEY_HOOK_START_LIMIT_MS)
+    expect(s.states).toHaveLength(1)
+    expect(s.states[0].status).toBe('unavailable')
+    expect(s.states[0].message).toMatch(/Ctrl\+Shift\+C/)
+  })
+
+  it('a slow start still counts when it finally answers', () => {
+    const s = setup()
+    s.load()
+    vi.advanceTimersByTime(KEY_HOOK_START_LIMIT_MS)
+    s.workers[0].say({ type: 'started', id: 1 })
+    expect(s.states.at(-1)?.status).toBe('available')
+  })
+
+  it('a failed start carries the reason', () => {
+    const s = setup()
+    s.load()
+    s.workers[0].say({ type: 'failed', id: 1, why: 'could not start (Error)' })
+    expect(s.states.at(-1)?.message).toContain('could not start (Error)')
+    vi.advanceTimersByTime(KEY_HOOK_START_LIMIT_MS)
+    expect(s.states).toHaveLength(1)
+  })
+
+  it('a worker that cannot be created is unavailable, never a throw', () => {
+    const thread = createKeyHookThread(() => {
+      throw new Error('no threads')
+    })
+    const { hook, state } = loadKeyHook(X11_X64, { thread, onState: vi.fn() })
+    expect(hook).toBeNull()
+    expect(state.status).toBe('unavailable')
+  })
+
+  it('a worker that dies reports unavailable, and the next start gets a new one', () => {
+    const s = setup()
+    s.load()
+    s.workers[0].say({ type: 'started', id: 1 })
+    s.workers[0].die()
+    expect(s.states.at(-1)?.status).toBe('unavailable')
+    s.load()
+    s.workers[1].say({ type: 'started', id: 2 })
+    expect(s.states.at(-1)?.status).toBe('available')
+  })
+}
+
+function registerStopAndQuitTests(): void {
+  it('passes the three key edges on, and nothing after stop()', () => {
+    const s = setup()
+    const { hook } = s.load()
+    const [down, up, other] = [vi.fn(), vi.fn(), vi.fn()]
     hook!.onCtrlDown(down)
     hook!.onCtrlUp(up)
     hook!.onOtherKeyDown(other)
-    fake.emit('keydown', 46) // a bare C: not a chord
-    fake.emit('keydown', CTRL)
-    fake.emit('keydown', CTRL) // autorepeat
-    fake.emit('keydown', 46) // Ctrl+C
-    fake.emit('keyup', CTRL)
-    fake.emit('keyup', CTRL)
-    fake.emit('keydown', CTRL_RIGHT)
-    fake.emit('keyup', CTRL_RIGHT)
-    expect(down).toHaveBeenCalledTimes(2)
-    expect(up).toHaveBeenCalledTimes(2)
-    expect(other).toHaveBeenCalledTimes(1)
+    const [worker] = s.workers
+    worker.say({ type: 'started', id: 1 })
+    worker.say({ type: 'ctrlDown', id: 1 })
+    worker.say({ type: 'otherKeyDown', id: 1 })
+    worker.say({ type: 'ctrlUp', id: 1 })
+    expect([down, up, other].map((f) => f.mock.calls.length)).toEqual([1, 1, 1])
     hook!.stop()
-    expect(fake.stop).toHaveBeenCalledTimes(1)
-  })
-
-  // SOLUSDEV-326: wake/unlock and the hotkeys setting restart the hook on the
-  // same module. Listeners left behind by a stopped hook fired the old summon
-  // too, so one double-Ctrl hid the pill and summoned it again.
-  it('a stopped hook leaves no listener behind, so a restart reports each key once', () => {
-    const fake = fakeUiohook()
-    const first = loadKeyHook(X11_X64, { require: () => fake.mod }).hook!
-    const staleDown = vi.fn()
-    first.onCtrlDown(staleDown)
-    first.stop()
-    const second = loadKeyHook(X11_X64, { require: () => fake.mod }).hook!
-    const down = vi.fn()
-    second.onCtrlDown(down)
-    fake.emit('keydown', CTRL)
-    expect(staleDown).not.toHaveBeenCalled()
+    worker.say({ type: 'ctrlDown', id: 1 })
     expect(down).toHaveBeenCalledTimes(1)
+    expect(worker.posted.at(-1)).toEqual({ type: 'stop', id: 1 })
   })
 
-  it('a require that throws → null + a message without paths', () => {
-    const err = Object.assign(
-      new Error('/home/x/node_modules/uiohook-napi/prebuilds/a.node: bad'),
-      {
-        code: 'ERR_DLOPEN_FAILED'
-      }
-    )
-    const { hook, state } = loadKeyHook(X11_X64, {
-      require: () => {
-        throw err
-      }
-    })
-    expect(hook).toBeNull()
-    expect(state.status).toBe('unavailable')
-    expect(state.message).toContain('ERR_DLOPEN_FAILED')
-    expect(state.message).not.toContain('/home/')
-    expect(state.message).toMatch(/Ctrl\+Shift\+C/)
+  it('a restart reuses the thread; the stopped hook reports no more state', () => {
+    const s = setup()
+    s.load().hook!.stop()
+    s.load()
+    expect(s.workers).toHaveLength(1)
+    expect(s.workers[0].posted.map((m) => m.type)).toEqual(['start', 'stop', 'start'])
+    s.workers[0].say({ type: 'started', id: 1 })
+    expect(s.states).toEqual([])
+    s.workers[0].say({ type: 'started', id: 2 })
+    expect(s.states).toHaveLength(1)
   })
 
-  it('a start() that throws → null, never a throw', () => {
-    const fake = fakeUiohook({ startThrows: true })
-    const { hook, state } = loadKeyHook(X11_X64, { require: () => fake.mod })
-    expect(hook).toBeNull()
-    expect(state.status).toBe('unavailable')
-  })
+  it('idle(): true once every command is answered, false when the thread is stuck', async () => {
+    const s = setup()
+    await expect(s.thread.idle(1_000)).resolves.toBe(true) // never used
+    const { hook } = s.load()
+    hook!.stop()
+    const answered = s.thread.idle(1_000)
+    s.workers[0].say({ type: 'started', id: 1 })
+    s.workers[0].say({ type: 'stopped', id: 1 })
+    await expect(answered).resolves.toBe(true)
 
-  it('a module with the wrong shape → null', () => {
-    expect(loadKeyHook(X11_X64, { require: () => ({}) }).hook).toBeNull()
+    expect(s.thread.busy()).toBe(false)
+
+    s.load()
+    expect(s.thread.busy()).toBe(true)
+    const stuck = s.thread.idle(1_000)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(stuck).resolves.toBe(false)
   })
 }
 
-function registerKeyHookPlatformSupportTests(): void {
-  it('Linux arm64 → null from the static table without loading', () => {
-    const req = vi.fn()
-    const { hook, state } = loadKeyHook(
-      { platform: 'linux', arch: 'arm64', session: 'x11' },
-      { require: req }
-    )
-    expect(hook).toBeNull()
-    expect(req).not.toHaveBeenCalled()
-    expect(state.message).toMatch(/arm64/)
-  })
+function registerPlatformTests(): void {
+  const refused = (basics: PlatformBasics, trusted?: boolean): KeyHookLoad => {
+    const createWorker = vi.fn()
+    const load = loadKeyHook(basics, {
+      thread: createKeyHookThread(createWorker),
+      onState: vi.fn(),
+      ...(trusted === undefined ? {} : { isTrustedAccessibilityClient: () => trusted })
+    })
+    expect(load.hook).toBeNull()
+    expect(createWorker).not.toHaveBeenCalled()
+    return load
+  }
 
-  it('Wayland → null without loading', () => {
-    const req = vi.fn()
-    expect(
-      loadKeyHook({ platform: 'linux', arch: 'x64', session: 'wayland' }, { require: req }).hook
-    ).toBeNull()
-    expect(req).not.toHaveBeenCalled()
+  it('Linux arm64 and Wayland answer from the static table without starting a thread', () => {
+    expect(refused({ platform: 'linux', arch: 'arm64', session: 'x11' }).state.message).toMatch(
+      /arm64/
+    )
+    refused({ platform: 'linux', arch: 'x64', session: 'wayland' })
   })
 
   it('macOS needs the Accessibility permission', () => {
-    const mac: PlatformBasics = { platform: 'darwin', arch: 'arm64', session: 'macos' }
-    const fake = fakeUiohook()
-    const denied = loadKeyHook(mac, {
-      require: () => fake.mod,
-      isTrustedAccessibilityClient: () => false
-    })
-    expect(denied.hook).toBeNull()
+    const denied = refused(MAC, false)
     expect(denied.state.status).toBe('needs-permission')
     expect(denied.state.settingsUrl).toMatch(/Privacy_Accessibility/)
-    const granted = loadKeyHook(mac, {
-      require: () => fake.mod,
+    refused(MAC) // no probe wired → cannot verify → degrade, never assume
+    const thread = createKeyHookThread(() => new FakeWorker())
+    const granted = loadKeyHook(MAC, {
+      thread,
+      onState: vi.fn(),
       isTrustedAccessibilityClient: () => true
     })
     expect(granted.hook).not.toBeNull()
-    // no probe wired → cannot verify → degrade, never assume
-    expect(loadKeyHook(mac, { require: () => fake.mod }).hook).toBeNull()
   })
 }
