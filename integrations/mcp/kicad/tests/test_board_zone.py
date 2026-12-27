@@ -223,6 +223,12 @@ def test_a_pad_with_no_room_for_a_via_is_left_alone(workspace: Path) -> None:
     assert [item["kind"] for item in result["created"]] == ["zone"]
 
 
+def test_a_pad_off_the_board_gets_no_via(workspace: Path) -> None:
+    data = board_with(OUTLINE, footprint("R1", "u-r1", at="110 130", nets=("GND", "3V3")))
+    (workspace / BOARD).write_bytes(data)
+    assert [item["kind"] for item in call(data=data)["created"]] == ["zone"]
+
+
 @pytest.mark.parametrize("budget", ["MAX_SHAPES", "MAX_MEASURED"])
 def test_a_board_too_large_to_search_is_still_poured(
     workspace: Path, monkeypatch: pytest.MonkeyPatch, budget: str

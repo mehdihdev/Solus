@@ -506,7 +506,8 @@ Governed by ADR-048 and [circuit-simulation.md](../architecture/circuit-simulati
 | `include_board` | adds the trace resistance of the `.kicad_pcb` beside the schematic |
 
 It answers `{schematic_path, status, engine, scope, checks, not_simulated, waiting_for,
-unrouted_nets, leaves_out, reason?, fell_back?}`. Each check carries its measured `value`, its
+unrouted_nets, leaves_out, reason?, fell_back?, tried_values?}`. `tried_values` repeats the bench's
+`values`: that verdict is about them, not the schematic, so it is neither recorded nor kept. Each check carries its measured `value`, its
 limits, and the `net` or `reference` it is about. The companion tool also takes `include_trace`;
 the API removes it from what SOL is offered, since samples are only for the chart.
 
@@ -531,8 +532,8 @@ No tool gained an argument; these are changes in what a call accepts and does.
 |---|---|
 | `sync_board_from_schematic` | With the fingerprint of an empty file it creates a board that does not exist yet. Reading an absent board answers `no_board`, which names that fingerprint. |
 | `place_footprints` | Two rectangular courtyards that would overlap are refused, `courtyards_overlap`, naming both parts and by how much. Other courtyard shapes are left to the DRC. A part with pads over the outline is placed, and a preview row says so. |
-| `add_tracks` | `waypoints` may be left out: a path clear of other nets by 0.2 mm is found on two layers. A call with any route that shorts, or has no path, is refused whole, `route_blocked`. A width under the project's `min_track_width` (0.2 mm when it sets none) is refused, `track_too_thin`. Tracks cannot be removed by these tools, so a bad one is refused rather than reported later. |
-| `add_zone` | Each pad of the net on the other side gets a short track and a via down to the pour where there is room, at most 16. A board too large to search is poured without them. |
+| `add_tracks` | `waypoints` may be left out: a path clear of other nets by 0.2 mm is found on two layers. A call with any route that shorts, or has no path, is refused whole, `route_blocked`, which also names a pad that is off the board. A search stops after 5 seconds, `search_too_long`. A width under the project's `min_track_width` (0.2 mm when it sets none) is refused, `track_too_thin`. Tracks cannot be removed by these tools, so a bad one is refused rather than reported later. |
+| `add_zone` | Each pad of the net on the other side gets a short track and a via down to the pour where there is room, at most 16. A board too large to search is poured without them. KiCad gets 12 seconds to fill the pour; past that it is written unfilled, and the preview says so. |
 
 A refusal of a KiCad design write now reaches SOL with its fixed reason. Text from a design file is
 never part of it.

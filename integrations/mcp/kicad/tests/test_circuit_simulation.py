@@ -128,8 +128,9 @@ def test_reads_the_values_people_write(kind: str, text: str, expected: float) ->
 
 @pytest.mark.parametrize(
     ("kind", "text"),
-    [("R", "R"), ("R", "R_Photo"), ("R", ""), ("C", "104"), ("C", "C"), ("R", "DNP"), ("L", "10")],
-)
+    [("R", "R"), ("R", "R_Photo"), ("R", ""), ("C", "104"), ("C", "C"), ("R", "DNP"), ("L", "10"),
+     ("R", "1/4W 10k"), ("R", "0603 10k"), ("R", "10 0603"), ("R", "50V")],
+)  # fmt: skip
 def test_never_guesses_a_value_it_cannot_read(kind: str, text: str) -> None:
     assert parse_value(kind, text) is None
 
@@ -151,6 +152,13 @@ def test_never_guesses_a_value_it_cannot_read(kind: str, text: str) -> None:
         ({"checks": [{"name": "a", "measure": "current_max", "at": "x", "max": 1}]}, "checks[0]"),
         ({"signals": [{"at": "x", "kind": "open_drain", "freq_hz": 1e12}]}, "signals[0].freq_hz"),
         ({"stop_s": 5}, "stop_s"),
+        (
+            {
+                "stop_s": 0.01,
+                "loads": [{"at": "+3V3", "amps": 0, "steps": [{"at_s": 0.02, "amps": 1}]}],
+            },
+            "stop_s",
+        ),
         ({"netlist": ".control"}, "bench"),
         ({"parts": [{"reference": "D1", "model": "d(is=1)"}]}, "parts[0].model"),
         ({"values": {"R1": "lots"}}, "values.R1"),
@@ -295,7 +303,7 @@ def two_resistors(*copper: str) -> bytes:
 
 
 def total_ohms(network: Any) -> float:
-    return sum(ohms for _, _, ohms in network.resistors)
+    return float(sum(ohms for _, _, ohms in network.resistors))
 
 
 def test_a_trace_gets_the_resistance_of_its_copper() -> None:
@@ -319,6 +327,15 @@ def test_a_board_whose_vias_and_fills_cost_too_much_is_refused_quickly() -> None
     started = time.monotonic()
     with pytest.raises(DevelopmentError, match="file_too_large"):
         copper_networks(two_resistors(track("10.825 10", "49.175 10", "MID"), *vias))
+    assert time.monotonic() - started < 5
+
+
+def test_a_board_whose_traces_cut_each_other_to_pieces_is_refused_quickly() -> None:
+    """2000 traces along one line cut each other into millions of pieces: 1.8 GB before."""
+    traces = [track(f"{10 + i / 100} 10", f"{40 + i / 100} 10", "MID") for i in range(900)]
+    started = time.monotonic()
+    with pytest.raises(DevelopmentError, match="file_too_large"):
+        copper_networks(two_resistors(*traces))
     assert time.monotonic() - started < 5
 
 
@@ -355,6 +372,16 @@ def test_a_filled_zone_joins_its_pads() -> None:
     assert not copper_networks(two_resistors(zone.replace("filled_polygon", "polygon")))[
         "MID"
     ].routed
+
+
+def test_a_pad_the_fill_stops_short_of_is_not_joined() -> None:
+    """KiCad draws the spokes into the fill: a gap all round a pad means nothing reaches it."""
+    around_the_far_pad = "(xy 0 0) (xy 60 0) (xy 60 9) (xy 48 9) (xy 48 20) (xy 0 20)"
+    zone = (
+        '\t(zone (net "MID") (layer "F.Cu") (uuid "z") (filled_polygon (layer "F.Cu")'
+        f" (pts {around_the_far_pad})))\n"
+    )
+    assert not copper_networks(two_resistors(zone))["MID"].routed
 
 
 # ── verdicts, on both real engines ──────────────────────────────────────────────────────────
@@ -402,6 +429,110 @@ def test_a_line_that_never_reaches_high_fails_instead_of_passing(engine: str) ->
     dead = simulate(breakout("1M"), i2c_bench(), engine)
     assert dead["checks"][0]["status"] == "fail"
     assert dead["checks"][0]["value"] is None
+
+
+def behind_a_resistor(series: str, farads: float) -> dict[str, Any]:
+    """SIG drives FAR through R1, with `farads` at FAR; and the bench that asks about its edge."""
+    xml = netlist(
+        {"R1": series, "R2": "10k", "R3": "0R1", "J1": "Conn"},
+        {
+            "SIG": [("J1", "1"), ("R1", "1")],
+            "FAR": [("R1", "2"), ("J1", "2")],
+            "+3V3": [("J1", "3"), ("R2", "1"), ("R3", "1")],
+            "GND": [("J1", "4")],
+            "IDLE": [("R2", "2"), ("R3", "2")],
+        },
+    )
+    bench = {
+        "supplies": [{"at": "+3V3", "volts": 3.3}],
+        "signals": [{"at": "SIG", "kind": "push_pull", "freq_hz": 100_000, "edge_s": 1e-9}],
+        "capacitance": [{"at": "FAR", "farads": farads}],
+        "checks": [{"name": "edge", "measure": "rise_time", "at": "FAR", "max": 2e-6}],
+    }
+    return {"xml": xml, "bench": bench}
+
+
+@needs_engine
+def test_an_edge_behind_a_resistor_is_judged_against_where_it_was_going(engine: str) -> None:
+    """Judged against its own peak, an edge cut short looked fast and passed."""
+    slow = behind_a_resistor("10k", 10e-9)  # 100 us, on a line that is high for 5 us
+    result = simulate(slow["xml"], slow["bench"], engine)
+    assert (result["checks"][0]["status"], result["checks"][0]["value"]) == ("fail", None)
+    quick = behind_a_resistor("1k", 200e-12)
+    result = simulate(quick["xml"], quick["bench"], engine)
+    assert result["checks"][0]["value"] == pytest.approx(0.8473 * 1.025e3 * 200e-12, rel=0.06)
+
+
+@needs_engine
+def test_an_open_drain_line_behind_a_resistor_must_reach_its_idle_level(engine: str) -> None:
+    xml = netlist(
+        {"J1": "Conn", "R1": "1M", "R2": "33"},
+        {
+            "+3V3": [("J1", "1"), ("R1", "1")],
+            "GND": [("J1", "2")],
+            "/SDA": [("J1", "3"), ("R1", "2"), ("R2", "1")],
+            "/SDA_IC": [("J1", "4"), ("R2", "2")],
+        },
+    )
+    bench = i2c_bench(
+        loads=[],
+        signals=[{"at": "/SDA", "kind": "open_drain", "freq_hz": 400_000, "start_s": 2e-3}],
+        # Asked from the first pull on: the window never shows the idle level itself.
+        checks=[
+            {"name": "far", "measure": "rise_time", "at": "/SDA_IC", "max": 300e-9}
+            | {"from_s": 2.001e-3}
+        ],
+    )
+    result = simulate(xml, bench, engine)
+    assert (result["checks"][0]["status"], result["checks"][0]["value"]) == ("fail", None)
+
+
+@pytest.mark.parametrize("bridge", ["capacitor", "nothing", "resistor to ground"])
+def test_a_net_nothing_drives_is_not_a_pass_at_zero(bridge: str) -> None:
+    parts = {"J1": "Conn", "J2": "Conn"}
+    nets: dict[str, list[tuple[str, ...]]] = {
+        "+3V3": [("J1", "1")],
+        "GND": [("J1", "2")],
+        "VBAT": [("J2", "1")],
+    }
+    if bridge == "capacitor":
+        parts["C1"] = "100nF"
+        nets["+3V3"].append(("C1", "1"))
+        nets["VBAT"].append(("C1", "2"))
+    if bridge == "resistor to ground":
+        parts["R1"] = "10k"
+        nets["VBAT"].append(("R1", "1"))
+        nets["GND"].append(("R1", "2"))
+    bench = {
+        "supplies": [{"at": "+3V3", "volts": 3.3}],
+        "checks": [{"name": "v", "measure": "voltage_max", "at": "VBAT", "max": 4.2}],
+    }
+    result = run.simulate(read_netlist(netlist(parts, nets)), parse_bench(bench), None, order=())
+    assert result["checks"][0]["status"] == "not_simulated"
+    assert "drives" in result["checks"][0]["why"]
+
+
+def test_a_transistors_gate_is_not_driven_through_its_drain() -> None:
+    xml = netlist(
+        {"J1": "Conn", "Q1": "NMOS", "R1": "1k"},
+        {
+            "+3V3": [("J1", "1"), ("R1", "1")],
+            "GND": [("J1", "2"), ("Q1", "2", "S")],
+            "OUT": [("R1", "2"), ("Q1", "3", "D")],
+            "GATE": [("Q1", "1", "G"), ("J1", "3")],
+        },
+    )
+    bench = {
+        "supplies": [{"at": "+3V3", "volts": 3.3}],
+        "parts": [{"reference": "Q1", "model": "nmos_logic"}],
+        "checks": [
+            {"name": "gate", "measure": "voltage_max", "at": "GATE", "max": 1},
+            {"name": "out", "measure": "voltage_final", "at": "OUT", "min": 3},
+        ],
+    }
+    circuit = build_circuit(read_netlist(xml), parse_bench(bench))
+    assert "drives" in (circuit.blocked("gate") or "")
+    assert circuit.blocked("out") is None
 
 
 @needs_engine

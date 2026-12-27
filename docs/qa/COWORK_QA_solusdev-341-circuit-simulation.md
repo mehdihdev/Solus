@@ -51,6 +51,11 @@ A board takes about 5 to 9 minutes. If "The reasoning service is busy" appears, 
 2. Send "Put it back".
    - [ ] The verdict is a pass again.
 
+3. Send "Would R1 and R2 at 10k still pass? Only try it, don't change the schematic."
+   - [ ] SOL reports a failure for the tried value, and R1 and R2 are unchanged in KiCad.
+4. Send "Show me the simulation".
+   - [ ] The chart shows the schematic's own values: a pass.
+
 ## Edge cases
 
 - [ ] **Open in KiCad:** open the schematic in KiCad, then ask for a value change. An approval card appears, or SOL asks you to close it. Nothing is overwritten silently.

@@ -9,6 +9,7 @@ tools cannot take a track away again. Clearance along given waypoints is left to
 
 import json
 import math
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
@@ -52,6 +53,8 @@ _ROUTE_KEYS = {"start", "end"}
 _OPTIONAL = frozenset({"width_mm", "layer", "waypoints"})
 #: How often the routes are tried in a new order after one of them found no way through.
 _TRIES = 8
+#: How long one call may search: its preview is lost when the cloud has waited 10 seconds.
+SEARCH_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -230,6 +233,11 @@ def _all_laid(original: bytes, routes: list[_Route]) -> dict[int, _Laid]:
 
 def _found(original: bytes, copper: list[Shape], order: list[_Route]) -> dict[int, _Laid]:
     grid = board_grid(original, copper)
+    grid.deadline = time.monotonic() + SEARCH_S
+    for route in order:
+        for pad, name in zip((route.start, route.end), route.label.split(" to "), strict=True):
+            if not grid.holds((pad.x_mm, pad.y_mm)):
+                raise DevelopmentError("route_blocked", f"{route.label}, {name} is off the board")
     for _ in range(_TRIES):
         laid: dict[int, _Laid] = {}
         shapes = list(copper)

@@ -39,6 +39,8 @@ REFUSAL_EXPLANATIONS = {
     "routes was written. Leave waypoints out so a clear path is found. If there still is none, "
     "move or turn the parts so their pads face each other, or give them more room, and route "
     "again",
+    "search_too_long": "no clear path was found in the time allowed; no route was written. Route "
+    "fewer nets in one call, or move the parts further apart",
     "stale_plan": "the design or library changed since it was read; read it again and retry",
     "track_too_thin": "the board's design rules allow no thinner track; no route was written. "
     "Use at least that width, or leave width_mm out",

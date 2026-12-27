@@ -223,6 +223,13 @@ async def test_a_design_that_is_no_source_records_nothing(world: World, path: st
     assert await world.results() == []
 
 
+async def test_a_tried_value_is_never_recorded_as_the_designs_own(world: World) -> None:
+    await world.seed()
+    tried = {**ARGS, "bench": {"values": {"R1": "1k"}}}
+    assert await world.tools(Companion(answer()))[SIMULATE].invoke(tried) == answer()
+    assert await world.results() == []
+
+
 async def test_another_projects_design_of_the_same_name_is_never_written(
     engine: AsyncEngine, tmp_path: Path
 ) -> None:
@@ -309,6 +316,8 @@ async def test_nothing_simulated_is_a_reason_not_an_empty_chart(world: World) ->
         {"series": [{"label": "x", "unit": "V", "points": [[0, 1]] * 2001}]},
         {"series": [{"label": "x", "unit": "<b>", "points": [[0, 1], [1, 1]]}]},
         {"to_s": 0.0},
+        {"series": [{"label": "x", "unit": "V", "points": [[0, -1.7e308], [1, 1.7e308]]}]},
+        {"from_s": -1.7e308, "to_s": 1.7e308},
     ],
 )
 async def test_a_malformed_trace_draws_nothing(world: World, bad: dict[str, Any]) -> None:

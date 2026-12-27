@@ -41,7 +41,8 @@ MIN_WIDTH_MM = 0.2
 MIN_POUR_MM = 1.0
 #: Vias one pour may add, one for each pad.
 MAX_JOINS = 16
-FILL_TIMEOUT_S = 60
+#: The call has 30 seconds in all, and the bench runs again after the write.
+FILL_TIMEOUT_S = 12
 MAX_FILLED_BYTES = 8 * 1024 * 1024
 NOT_FILLED = "not filled: {why}; KiCad fills it when you press B in the PCB Editor"
 FILLED = "filled by kicad-cli (the copper shown is KiCad's own fill)"

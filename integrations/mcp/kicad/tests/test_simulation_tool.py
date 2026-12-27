@@ -5,6 +5,8 @@ import inspect
 import json
 import os
 import subprocess
+import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -144,6 +146,19 @@ def test_an_edit_that_breaks_the_circuit_says_so(
     assert failed == ["SDA rise"]
 
 
+@needs_an_engine
+def test_a_tried_value_is_never_mistaken_for_the_schematics_own(
+    workspace: Path, drawn: Callable[[bytes], None]
+) -> None:
+    """The trial passed, so every later edit reported a pass on a schematic still wrong."""
+    drawn(breakout("10k"))
+    tried = tool.simulate_circuit(SCHEMATIC, i2c_bench(values={"R1": "1k"}))
+    assert (tried["status"], tried["tried_values"]) == ("pass", {"R1": "1k"})
+    assert edit(workspace)["simulation"]["status"] == "fail"
+    again = tool.simulate_circuit(SCHEMATIC)
+    assert again["status"] == "fail" and "tried_values" not in again
+
+
 def test_a_preview_simulates_nothing(workspace: Path, drawn: Callable[[bytes], None]) -> None:
     drawn(breakout("1k"))
     tool._remember(SCHEMATIC, parse_bench(i2c_bench()), None)
@@ -260,15 +275,17 @@ def test_an_engine_gets_a_private_directory_and_a_scrubbed_environment(
 ) -> None:
     seen: dict[str, Any] = {}
 
-    def fake(argv: list[str], **options: Any) -> subprocess.CompletedProcess[bytes]:
+    real = subprocess.Popen
+
+    def fake(argv: list[str], **options: Any) -> Any:
         seen.update(options, argv=argv)
-        return subprocess.CompletedProcess(argv, 1, b"", b"")
+        return real([sys.executable, "-c", "raise SystemExit(1)"], **options)
 
     monkeypatch.setenv("SECRET_TOKEN", "x")
     monkeypatch.setitem(
         engines._ENGINES, "ltspice", (lambda: "/fixed/LTspice", engines._run_ltspice)
     )
-    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr(subprocess, "Popen", fake)
     with pytest.raises(engines.EngineError, match="did_not_converge"):
         engines.run_deck("ltspice", "x\n.end\n", [("v", "n1")], 5)
     assert seen["argv"][:2] == ["/fixed/LTspice", "-b"]
@@ -276,6 +293,25 @@ def test_an_engine_gets_a_private_directory_and_a_scrubbed_environment(
     assert seen["env"]["HOME"] == str(seen["cwd"])
     assert "shell" not in seen
     assert not Path(seen["cwd"]).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has the wall clock only")
+def test_an_engine_that_takes_too_much_memory_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(engines, "MAX_MEMORY_BYTES", 150 * 1024 * 1024)
+    greedy = "import time; held = b'x' * (400 * 1024 * 1024); time.sleep(20)"
+    began = time.monotonic()
+    with pytest.raises(engines.EngineError, match="used_too_much_memory"):
+        engines._launch([sys.executable, "-c", greedy], tmp_path, 15)
+    assert time.monotonic() - began < 8
+
+
+def test_an_engine_that_never_ends_is_stopped_and_one_that_ends_is_read(tmp_path: Path) -> None:
+    with pytest.raises(engines.EngineError, match="timed_out"):
+        engines._launch([sys.executable, "-c", "import time; time.sleep(20)"], tmp_path, 0.6)
+    slow = "import time; print('a', flush=True); time.sleep(0.6); print('b')"
+    assert engines._launch([sys.executable, "-c", slow], tmp_path, 10).split() == [b"a", b"b"]
 
 
 def raw(header: str, body: bytes = b"") -> bytes:

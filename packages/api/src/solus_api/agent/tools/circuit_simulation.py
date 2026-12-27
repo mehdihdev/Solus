@@ -223,7 +223,10 @@ def _simulate_tool(
         asked = {name: value for name, value in args.items() if name != "include_trace"}
         answer = await tool.invoke(asked)
         _remember(project_id, user_id, asked.get("schematic_path"))
-        if hub is not None:
+        bench = asked.get("bench")
+        # A value only being tried is not the design's: its verdict is never the design's either.
+        tried = isinstance(bench, dict) and bool(bench.get("values"))
+        if hub is not None and not tried:
             try:
                 await _record(asked, answer, sessions, hub, project_id, user_id)
             except Exception:  # noqa: BLE001 - the verdict stands whether or not it is recorded

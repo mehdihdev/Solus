@@ -15,7 +15,8 @@ from xml.sax.saxutils import escape
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 _Text = Annotated[str, StringConstraints(max_length=400)]
-_Number = Annotated[float, Field(allow_inf_nan=False)]
+#: Far past any circuit, and small enough that no sum or square here overflows.
+_Number = Annotated[float, Field(allow_inf_nan=False, ge=-1e15, le=1e15)]
 
 _PART: Final = ConfigDict(frozen=True, extra="ignore")
 _WIDTH, _LEFT, _RIGHT, _PLOT, _LINE = 760, 64, 696, 96, 18

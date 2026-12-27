@@ -1,11 +1,12 @@
 """One simulation from start to finish: the circuit, an engine, and a verdict for each check."""
 
+import math
 from bisect import bisect_left
 from collections.abc import Sequence
 from typing import Any
 
 from solus.simulation import engines
-from solus.simulation.bench import Bench
+from solus.simulation.bench import Bench, Check, Signal
 from solus.simulation.circuit import GROUND, Circuit, Vector, build_circuit
 from solus.simulation.copper import copper_networks
 from solus.simulation.measure import measure, passes
@@ -38,17 +39,40 @@ def _wave(waves: engines.Waves, vector: Vector) -> Sequence[float]:
     return [0.0] * len(waves.time) if vector[1] == GROUND else waves.vectors[vector]
 
 
-def _full_level(circuit: Circuit, vector: Vector, waves: engines.Waves) -> float | None:
+def _at(waves: engines.Waves, wave: Sequence[float], moment: float) -> float:
+    after = min(max(bisect_left(waves.time, moment), 1), len(waves.time) - 1)
+    begin, end = waves.time[after - 1], waves.time[after]
+    share = min(1.0, max(0.0, (moment - begin) / (end - begin))) if end > begin else 1.0
+    return wave[after - 1] + share * (wave[after] - wave[after - 1])
+
+
+def _heading_for(circuit: Circuit, signal: Signal, waves: engines.Waves, vector: Vector) -> float:
+    """The level a driven line settles towards while its signal is high, whether or not it gets
+    there: three samples of the last high half, continued as the exponential they lie on."""
+    period = 1 / signal.freq_hz
+    cycles = max(math.floor((circuit.bench.stop_s - signal.start_s) / period - 0.5), 0)
+    falls = signal.start_s + (cycles + 0.5) * period
+    wave = _wave(waves, vector)
+    early, middle, late = (_at(waves, wave, falls - part * period) for part in (0.25, 0.125, 0.0))
+    before, after = middle - early, late - middle
+    if after <= 1e-3 * abs(late):
+        return late
+    return late + after * after / (before - after) if before > after else math.inf
+
+
+def _full_level(
+    circuit: Circuit, check: Check, vector: Vector, waves: engines.Waves
+) -> float | None:
     """The released level of a signal's line: what an edge has to climb to. A line that never gets
-    there must fail, so the level is read before the first edge, not from the edges."""
-    for signal in circuit.bench.signals:
-        if circuit.signals.get(str(signal.at)) != vector:
-            continue
-        if signal.kind == "push_pull":
-            return signal.high_v
+    there must fail, so the level is not the edges' own peak."""
+    found = circuit.signal_on(check.name) if check.measure in ("rise_time", "fall_time") else None
+    if found is None:
+        return None
+    signal, driven_here = found
+    if signal.kind == "open_drain":
         first = bisect_left(waves.time, signal.start_s)
         return _wave(waves, vector)[max(first - 1, 0)]
-    return None
+    return signal.high_v if driven_here else _heading_for(circuit, signal, waves, vector)
 
 
 def _checks(circuit: Circuit, waves: engines.Waves | None) -> list[dict[str, Any]]:
@@ -65,7 +89,7 @@ def _checks(circuit: Circuit, waves: engines.Waves | None) -> list[dict[str, Any
         reason = circuit.blocked(check.name)
         if reason is None and waves is not None:
             vector = circuit.vectors[check.name]
-            full = _full_level(circuit, vector, waves)
+            full = _full_level(circuit, check, vector, waves)
             value = measure(check, waves.time, _wave(waves, vector), full)
             row["value"] = None if value is None else float(f"{value:.4g}")
             row["status"] = PASS if passes(check, value) else FAIL

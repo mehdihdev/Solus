@@ -20,6 +20,8 @@ _SCALE = {
 _UNITS = {"R": r"(?:Ω|Ω|[Oo]hms?)?", "C": r"F?", "L": r"H?"}
 _PREFIXES = {"R": "mRrkKMG", "C": "pnuµμm", "L": "pnuµμm"}
 _TAIL = r"(?=$|[\s/,;±(])"
+#: All that may follow a bare number: in `0603 10k` or `1/4W 10k` the first number is no resistance.
+_TOLERANCE = re.compile(r"[\s,;/(]*(?:±?\s?\d{1,3}(?:\.\d{1,3})?\s?%\)?)?")
 
 
 def parse_value(kind: str, text: str) -> float | None:
@@ -30,6 +32,9 @@ def parse_value(kind: str, text: str) -> float | None:
     body = text.strip()[:64]
     plain = re.match(rf"(\d{{1,9}}(?:\.\d{{1,9}})?|\.\d{{1,9}})\s?{scale}{unit}{_TAIL}", body)
     if plain:
+        bare = plain[0][-1].isdigit()
+        if bare and not _TOLERANCE.fullmatch(body, plain.end()):
+            return None
         return float(plain[1]) * _SCALE[plain[2] or ""]
     infix = re.match(rf"(\d{{0,6}})([{prefixes}])(\d{{1,6}}){unit}{_TAIL}", body)
     if infix:

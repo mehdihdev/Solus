@@ -8,8 +8,10 @@ push-and-shove router is the upgrade when boards get dense.
 
 import heapq
 import math
-from collections.abc import Iterable, Iterator
+import time
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 from solus.development.board_model import (
     COPPER,
@@ -174,6 +176,8 @@ class Grid:
     rows: int
     steps_left: int = MAX_STEPS
     measured_left: int = MAX_MEASURED
+    #: When a search gives up, on `time.monotonic`'s clock.
+    deadline: float = math.inf
     _covered: dict[tuple[Shape, float], frozenset[int]] = field(default_factory=dict)
 
     def at(self, cell: int) -> Spot:
@@ -185,6 +189,20 @@ class Grid:
         row = min(self.rows - 1, max(0, round((spot[1] - self.top) / self.step)))
         return row * self.columns + column
 
+    def holds(self, spot: Spot) -> bool:
+        """Whether `spot` is on the board: the grid stops `EDGE_MM` inside its outline."""
+        room = EDGE_MM + self.step
+        right = self.left + (self.columns - 1) * self.step
+        bottom = self.top + (self.rows - 1) * self.step
+        return (
+            self.left - room <= spot[0] <= right + room
+            and self.top - room <= spot[1] <= bottom + room
+        )
+
+    def on_time(self) -> None:
+        if time.monotonic() > self.deadline:
+            raise DevelopmentError("search_too_long")
+
     def covered(self, shape: Shape, reach: float) -> frozenset[int]:
         """The cells nearer than `reach` to `shape`."""
         key = (shape, reach)
@@ -194,6 +212,7 @@ class Grid:
         return self._covered[key]
 
     def _spend(self, cells: int) -> None:
+        self.on_time()
         self.measured_left -= cells
         if self.measured_left < 0:
             raise DevelopmentError("file_too_large")
@@ -277,9 +296,12 @@ def _blocked(grid: Grid, shapes: Iterable[Shape], net: str, width: float) -> _Bl
 
 
 def via_beside(
-    grid: Grid, shapes: Iterable[Shape], pad: PadView, width: float
+    grid: Grid, shapes: Sequence[Shape], pad: PadView, width: float
 ) -> tuple[Spot, ...] | None:
     """The shortest straight track from a one-sided pad to a clear via: its points, or None."""
+    if not grid.holds((pad.x_mm, pad.y_mm)):
+        return None
+    others = [shape for shape in shapes if shape.net != pad.net]
     blocked = _blocked(grid, shapes, pad.net or "", width)
     (layer,) = pad.copper_layers
     row, column = divmod(grid.nearest((pad.x_mm, pad.y_mm)), grid.columns)
@@ -293,12 +315,22 @@ def via_beside(
                 open_ways.remove((dx, dy))
             elif not blocked.hole(grid, cell):
                 centre, start = (pad.x_mm, pad.y_mm), grid.at(row * grid.columns + column)
-                return (*dict.fromkeys((centre, start)), grid.at(cell))
+                points = (*dict.fromkeys((centre, start)), grid.at(cell))
+                if not _shorts(pad.net or "", [(at, layer) for at in points], width, others):
+                    return points
+                open_ways.remove((dx, dy))
     return None
 
 
+def _shorts(net: str, points: list[tuple[Spot, str]], width: float, others: list[Shape]) -> bool:
+    """Whether a track through `points` meets other copper. The cells it crosses are clear, but the
+    stub from a pad to its nearest cell was never measured."""
+    lines = [track(net, layer, a, b, width) for (a, layer), (b, _) in pairwise(points)]
+    return any(touches(line, other) for line in lines for other in others)
+
+
 def find_path(
-    grid: Grid, shapes: Iterable[Shape], start: PadView, layers: tuple[str, ...], end: PadView,
+    grid: Grid, shapes: Sequence[Shape], start: PadView, layers: tuple[str, ...], end: PadView,
     width: float,
 ) -> Path | None:  # fmt: skip
     """The cheapest clear path from one pad to the other, or None."""
@@ -315,7 +347,8 @@ def find_path(
         points.insert(0, (first, points[0][1]))
     if math.dist(last, points[-1][0]) > 1e-6:
         points.append((last, points[-1][1]))
-    return Path(tuple(points))
+    others = [shape for shape in shapes if shape.net != start.net]
+    return None if _shorts(start.net or "", points, width, others) else Path(tuple(points))
 
 
 type _Cell = tuple[int, str]
@@ -348,6 +381,7 @@ def _search(
                 path.append(came[path[-1]])
             return path[::-1]
         grid.steps_left -= 1
+        grid.on_time()
         for following, cost in _next(grid, blocked, cell, layer, target):
             total = spent + cost
             if total < best.get(following, math.inf):

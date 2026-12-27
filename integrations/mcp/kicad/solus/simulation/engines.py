@@ -4,6 +4,7 @@ Both run from a fixed place with a fixed argument list, never a shell, in a priv
 an environment that holds only that directory. What they write is parsed as untrusted bytes.
 """
 
+import ctypes
 import functools
 import math
 import os
@@ -12,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from array import array
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,6 +24,9 @@ from solus.simulation.circuit import Vector
 
 MAX_WAVE_BYTES = 256 * 1024 * 1024
 MAX_POINTS = 2_000_000
+#: An engine holding more than this is stopped. A bounded deck needs a fraction of it.
+MAX_MEMORY_BYTES = 2 * 1024**3
+_LOOK_EVERY_S = 0.2
 _MAX_HEADER_BYTES = 256 * 1024
 _CHILD = Path(__file__).with_name("ngspice_child.py")
 
@@ -93,25 +98,59 @@ def _environment(private: Path) -> dict[str, str]:
     return {**base, "USERPROFILE": str(private), "SYSTEMROOT": root} if root else base
 
 
+def _memory_bytes(pid: int) -> int:
+    """What a child holds now, by the system's own count; 0 when it has ended or cannot be read.
+    ponytail: not read on Windows, where only the clock bounds an engine; a job object is the
+    upgrade when Solus supports KiCad there."""
+    system: str = sys.platform
+    if system == "linux":
+        try:
+            pages = Path(f"/proc/{pid}/statm").read_text("ascii").split()[1]
+        except (OSError, IndexError):
+            return 0
+        return int(pages) * os.sysconf("SC_PAGE_SIZE")
+    if system == "darwin":
+        # proc_taskinfo: 96 bytes, the resident size second.
+        info = ctypes.create_string_buffer(96)
+        read = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo(
+            pid, 4, ctypes.c_uint64(0), info, 96
+        )
+        return int(struct.unpack_from("=QQ", info)[1]) if read == 96 else 0
+    return 0
+
+
 def _launch(argv: list[str], private: Path, timeout: float) -> bytes:
+    """The engine's output, or `EngineError`: neither CLI limits its own time or memory."""
     try:
-        done = subprocess.run(  # noqa: S603 - fixed argv, trusted path, never a shell
+        engine = subprocess.Popen(  # noqa: S603 - fixed argv, trusted path, never a shell
             argv,
             cwd=private,
             env=_environment(private),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            timeout=timeout,
-            check=False,
         )
-    except subprocess.TimeoutExpired:
-        raise EngineError("timed_out") from None
     except OSError:
         raise EngineError("did_not_start") from None
-    if done.returncode != 0:
+    ends = time.monotonic() + timeout
+    with engine:
+        try:
+            while True:
+                try:
+                    left = max(ends - time.monotonic(), 0.0)
+                    printed, _ = engine.communicate(timeout=min(_LOOK_EVERY_S, left))
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= ends:
+                        raise EngineError("timed_out") from None
+                    if _memory_bytes(engine.pid) > MAX_MEMORY_BYTES:
+                        raise EngineError("used_too_much_memory") from None
+        except BaseException:
+            engine.kill()
+            raise
+    if engine.returncode != 0:
         raise EngineError("did_not_converge")
-    return done.stdout
+    return printed
 
 
 def _read_capped(path: Path) -> bytes:

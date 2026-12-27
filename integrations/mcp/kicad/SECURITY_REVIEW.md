@@ -958,3 +958,15 @@ parity issues. **PENDING(human):** re-sign PROVENANCE.md.
 ### Sign-off
 
 None — PENDING re-review by both developers (record the result in PROVENANCE.md).
+
+### Added after the agents' security and code review, 2026-12-23
+
+- **Memory.** An engine holding more than 2 GB is stopped (`engines.py`; `proc_pidinfo` on macOS,
+  `/proc` on Linux). Windows has the clock only: a gap against ADR-048 item 2 to weigh when KiCad on
+  Windows is supported.
+- **Hostile boards.** Trace pieces and copper points are capped at 20,000 before they are made. A
+  crafted board had cost 20 s and 1.8 GB.
+- **Path finder.** A call's search ends after 5 s. A pad off the board is refused, and every found
+  piece, with the stub to its pad, is checked for touching another net.
+- **False verdicts.** A tried value is neither kept nor recorded. A net nothing drives, and a pad a
+  pour does not reach, can no longer pass.

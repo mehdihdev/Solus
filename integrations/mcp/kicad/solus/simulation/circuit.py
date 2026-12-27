@@ -5,6 +5,7 @@ the schematic or the model wrote reaches the simulator.
 """
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from solus.development.models import DevelopmentError
@@ -53,8 +54,12 @@ class Circuit:
     unrouted_nets: list[str] = field(default_factory=list)
     vectors: dict[str, Vector] = field(default_factory=dict)
     signals: dict[str, Vector] = field(default_factory=dict)
+    _signal_nets: list[tuple[Signal, str]] = field(default_factory=list)
+    _supply_nets: set[str] = field(default_factory=set)
     _nodes: dict[tuple[str, int | None], str] = field(default_factory=dict)
     _joined: dict[str, set[str]] = field(default_factory=dict)
+    #: Nets a part can carry a steady current between: a capacitor joins nets but never feeds one.
+    _conducts: dict[str, set[str]] = field(default_factory=dict)
     _blockers: dict[str, set[str]] = field(default_factory=dict)
     _check_nets: dict[str, set[str]] = field(default_factory=dict)
     _unprobed: set[str] = field(default_factory=set)
@@ -149,9 +154,10 @@ class Circuit:
 
     # ── parts ───────────────────────────────────────────────────────────────────────────────
 
-    def _join(self, nets: set[str]) -> None:
-        for net in nets - {self.ground}:
-            self._joined.setdefault(net, set()).update(nets - {self.ground})
+    def _join(self, nets: set[str], conducting: set[str]) -> None:
+        for links, joined in ((self._joined, nets), (self._conducts, conducting)):
+            for net in joined - {self.ground}:
+                links.setdefault(net, set()).update(joined - {self.ground})
 
     def _block(self, nets: set[str], reason: str) -> None:
         for net in nets - {self.ground}:
@@ -205,7 +211,8 @@ class Circuit:
             self._leave_out(reference, "its value is not readable; set one, or try it in values")
             return
         a, b = (self._node(net, (pin.reference, pin.number)) for pin, net in pins)
-        self._join({net for _, net in pins})
+        nets = {net for _, net in pins}
+        self._join(nets, set() if kind == "C" else nets)
         if kind == "C" and amount == 0:
             return
         amount = max(amount, 1e-3) if kind == "R" else max(amount, 1e-15)
@@ -227,7 +234,9 @@ class Circuit:
             self._leave_out(part.reference, "its pins are not known; give parts[].pins")
             return
         nodes = [self._node(by_number[pin], (part.reference, pin)) for pin in chosen]
-        self._join({by_number[pin] for pin in chosen})
+        gate = 1 if len(chosen) == 3 and DEVICES[part.model].letter == "M" else None
+        nets = [by_number[pin] for pin in chosen]
+        self._join(set(nets), {net for index, net in enumerate(nets) if index != gate})
         nodes[0] = self._terminal(part.reference, nodes[0])
         if part.model == RESISTANCE:
             self.elements.append(
@@ -258,7 +267,7 @@ class Circuit:
         node = {
             role: self._node(net, (part.reference, part.pins[role])) for role, net in nets.items()
         }
-        self._join(set(nets.values()))
+        self._join(set(nets.values()), set(nets.values()))
         i = self._next()
         supply = self._terminal(part.reference, node["in"])
         ground, volts, drop = node["gnd"], part.numbers["volts"], part.numbers["dropout_v"]
@@ -278,6 +287,7 @@ class Circuit:
             net = self._net_at(supply.at)
             if net == self.ground:
                 raise DevelopmentError(f"invalid_bench: supplies[{index}].at is the ground net")
+            self._supply_nets.add(net or "")
             i, node = self._next(), self._place(supply.at, "J")
             ramp, volts = number(supply.ramp_s), number(supply.volts)
             self.elements += [
@@ -324,6 +334,7 @@ class Circuit:
             )
         )
         self.signals[str(signal.at)] = ("v", node)
+        self._signal_nets.append((signal, self._net_at(signal.at) or ""))
         if signal.kind == "push_pull":
             self.elements += [
                 f"V{i} s{i} 0 PULSE(0 {number(signal.high_v)} {timing})",
@@ -397,17 +408,30 @@ class Circuit:
             return "waiting for: " + ", ".join(self.waiting_for[:8])
         if self.ground in self.unrouted_nets:
             return f"{self.ground} is not fully routed"
-        reached: set[str] = set()
-        ahead = set(self._check_nets.get(check_name, set())) - {self.ground}
-        while ahead:
-            net = ahead.pop()
-            reached.add(net)
-            ahead |= self._joined.get(net, set()) - reached
+        asked = self._check_nets.get(check_name, set()) - {self.ground}
+        reached = _reach(asked, self._joined)
         reasons = sorted({reason for net in reached for reason in self._blockers.get(net, ())})
         if reasons:
             return "; ".join(reasons[:8])
+        sources = self._supply_nets | {net for _, net in self._signal_nets}
+        if asked and not _reach(asked, self._conducts) & sources:
+            return "nothing in the bench drives it: no supply or signal reaches it"
         if check_name in self._unprobed:
             return "no simulated part or supply carries that current"
+        return None
+
+    def signal_on(self, check_name: str) -> tuple[Signal, bool] | None:
+        """The signal whose line a check is on, and whether it is the very net the signal drives.
+        The line goes on through a series part and ends at a supply."""
+        asked = self._check_nets.get(check_name, set())
+        own = next((signal for signal, net in self._signal_nets if net in asked), None)
+        if own is not None:
+            return own, True
+        if asked & self._supply_nets:
+            return None
+        for signal, net in self._signal_nets:
+            if _reach({net}, self._conducts, self._supply_nets) & asked:
+                return signal, False
         return None
 
     # ── the deck ────────────────────────────────────────────────────────────────────────────
@@ -429,6 +453,18 @@ class Circuit:
         if engine == "ltspice":
             lines.append(".options plotwinsize=0")
         return "\n".join([*lines, ".end", ""])
+
+
+def _reach(start: set[str], links: dict[str, set[str]], ends: Collection[str] = ()) -> set[str]:
+    """Every net joined to `start`, going no further than the nets in `ends`."""
+    reached: set[str] = set()
+    ahead = set(start)
+    while ahead:
+        net = ahead.pop()
+        reached.add(net)
+        if net not in ends:
+            ahead |= links.get(net, set()) - reached
+    return reached
 
 
 def build_circuit(

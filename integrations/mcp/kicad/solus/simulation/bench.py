@@ -312,6 +312,8 @@ def _length(
         stop = usual if usual > earliest else min(2 * earliest, MAX_STOP_S)
         if stop <= earliest:
             _refuse("stop_s", f"must be later than {earliest:g} s, when the supplies have settled")
+    if any(load.steps and load.steps[-1][0] >= stop for load in loads):
+        _refuse("stop_s", "must be later than the last load step, or leave it out")
     step = min([stop / 1000, *(1 / (STEPS_PER_CYCLE * signal.freq_hz) for signal in signals)])
     if stop / step > MAX_STEPS:
         _refuse(

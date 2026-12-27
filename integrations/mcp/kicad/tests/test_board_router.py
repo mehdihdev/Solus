@@ -10,6 +10,7 @@ import pytest
 from board_support import board_with, footprint  # isort: skip
 from test_board_tracks import BOARD, call, clear_of_other_nets, nodes, route  # isort: skip
 from solus.development import board_tracks
+from solus.development.board_model import footprints
 from solus.development.board_router import Shape, board_copper, touches
 from solus.development.models import DevelopmentError
 from solus.development.structural import children, value
@@ -93,7 +94,7 @@ def test_random_boards_are_clear_or_refused(workspace: Path, seed: int) -> None:
     ]  # fmt: skip
     data = board_with(outline(10, 10, 40, 32), *parts)
     pads: dict[str, list[tuple[str, str]]] = {}
-    for view in board_tracks.footprints(data).values():
+    for view in footprints(data).values():
         for pad in view.pads:
             pads.setdefault(pad.net or "", []).append((view.reference, pad.number))
     routes = [route(a, b) for net in pads.values() for a, b in zip(net, net[1:], strict=False)]
@@ -249,3 +250,57 @@ def test_a_via_keeps_its_own_copper_from_the_edge(workspace: Path) -> None:
     assert len(vias) == 2
     for node in vias:
         assert float(value(children(node, "at")[0], 2)) - 0.3 >= 10.5 - 1e-6
+
+
+def staged(*extra: str) -> bytes:
+    """J1 on the board, J2 still parked below its outline."""
+    return board_with(
+        outline(0, 0, 30, 30),
+        footprint("J1", "u1", at="10 10", nets=("SIG", None)),
+        footprint("J2", "u2", at="20 40", nets=("SIG", None)),
+        *extra,
+    )
+
+
+def test_a_pad_off_the_board_is_refused_by_name(workspace: Path) -> None:
+    """The path was drawn straight from the board's edge to it, through whatever lay between."""
+    wall = '\t(segment (start 5 35) (end 35 35) (width 0.2) (layer "F.Cu") (net "G") (uuid "s"))\n'
+    data = staged(wall)
+    (workspace / BOARD).write_bytes(data)
+    with pytest.raises(DevelopmentError) as refused:
+        call(route(("J1", "1"), ("J2", "1")), data=data)
+    assert refused.value.reason == "route_blocked"
+    assert "J2.1 is off the board" in str(refused.value.detail)
+
+
+@pytest.mark.parametrize("at", ["20.4 20.3", "20.65 20.5", "20.2 20.45"])
+def test_the_stub_from_a_pad_to_a_coarse_grid_never_shorts(workspace: Path, at: str) -> None:
+    """On a big board the cells are 1 mm apart, wider than the pads of a sensor."""
+    data = board_with(
+        outline(0, 0, 600, 600),
+        sensor(at),
+        footprint("R1", "u-r1", at="40 16", nets=("VDD", "SDA")),
+        footprint("R2", "u-r2", at="40 24", nets=("VDD", "SCL")),
+    )
+    for ends in (
+        (("U1", "3"), ("R1", "2")),
+        (("U1", "4"), ("R2", "2")),
+        (("U1", "2"), ("R1", "1")),
+    ):
+        try:
+            copper = board_copper(lay(workspace, data, route(*ends)))
+        except DevelopmentError as refused:
+            assert refused.reason == "route_blocked"
+            continue
+        laid = [shape for shape in copper if shape.half is None]
+        assert not any(touches(line, other) for line in laid for other in copper)
+
+
+def test_a_search_that_takes_too_long_stops(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview that overruns the cloud's 10 seconds is lost, whatever the step count."""
+    monkeypatch.setattr(board_tracks, "SEARCH_S", 0.0)
+    (workspace / BOARD).write_bytes(SENSOR_BOARD)
+    with pytest.raises(DevelopmentError, match="search_too_long"):
+        call(*SENSOR_ROUTES, data=SENSOR_BOARD)

@@ -35,7 +35,7 @@ SOL ── show_simulation ──► API asks the fork for the trace ──► S
 | `capacitance` | `{at, farads}`: pin or bus capacitance |
 | `parts` | `{reference, model, ...}`: a model for a diode, LED, transistor or linear regulator |
 | `high_impedance` | References whose pins draw nothing that matters |
-| `values` | `{reference: value}`: try a value without editing the schematic |
+| `values` | `{reference: value}`: try a value without editing the schematic. It counts for this run only: later runs use the schematic's own values, and nothing is recorded on the graph |
 | `stop_s` | The length of the run, at most 1 s |
 | `checks` | `{name, measure, at or through, min?, max?, from_s?, to_s?}` |
 
@@ -48,8 +48,10 @@ Resistors, capacitors and inductors are simulated from their schematic values wi
 ## Honesty rules
 
 - **Not simulated.** An IC no bench entry names is not simulated. So is a passive whose value cannot be read. A check that such a part can influence (it touches a net joined to the check's net through simulated parts, ground excluded) is `not_simulated` and never `pass`.
+- **Not driven.** A check on a net that no supply or signal reaches through conducting parts is `not_simulated`: it would sit at 0 V and pass every maximum. A capacitor, a transistor's gate and ground feed nothing.
+- **Edges.** A rise or fall is judged against the level its line is heading for, also behind a series part, not against its own peak. An edge cut short therefore fails.
 - **Not placed yet.** A bench may name parts and nets SOL has not drawn yet. They are listed in `waiting_for`, nothing is simulated and every check is `not_simulated`: half a circuit gives false failures. SOL can state the whole bench early and watch it turn green.
-- **Board.** With `include_board`, or on the re-run after a copper edit, each routed net becomes a network of trace resistances from the real widths and lengths (35 µm copper). A filled zone joins its pads ideally, and the ground net is ideal. A net that is not fully routed is listed in `unrouted_nets`, and checks that depend on it are `not_simulated`.
+- **Board.** With `include_board`, or on the re-run after a copper edit, each routed net becomes a network of trace resistances from the real widths and lengths (35 µm copper). A filled zone joins the pads its copper touches, ideally, and the ground net is ideal. A pad the fill stops short of is not joined. A net that is not fully routed is listed in `unrouted_nets`, and checks that depend on it are `not_simulated`.
 - `leaves_out` names what no run covers: temperature, tolerances, trace inductance and coupling, capacitor ESR and bias derating, digital behaviour of ICs.
 
 ## Safety
@@ -57,7 +59,7 @@ Resistors, capacitors and inductors are simulated from their schematic values wi
 - The deck holds only generated names (`n1`, `R1`) and formatted numbers. No design or model text reaches it.
 - The bench is validated for types, finite numbers and counts before anything is read.
 - LTspice is launched from a fixed path with a fixed argument list, never a shell, in a private directory with an empty environment. ngspice is loaded by a child Python process from the library beside the pinned `kicad-cli`. A path inside the workspace is refused.
-- Each run has a 20 s wall limit, and a waveform file over 256 MB is refused. The ngspice child also caps its CPU time, file size and core dumps. The output is parsed as untrusted bytes, through bounds. Reading a board's copper has its own work limit, over traces, vias, pads and fill outlines together.
+- Each run has a 20 s wall limit, and a waveform file over 256 MB is refused. A simulator that holds more than 2 GB of memory is stopped, on macOS and Linux; on Windows only the clock bounds it. The ngspice child also caps its CPU time, file size and core dumps. The output is parsed as untrusted bytes, through bounds. Reading a board's copper has its own work limit, over traces, vias, pads and fill outlines together.
 - LTspice failing for any reason falls back to ngspice, and the result says so.
 
 ## Turn limits

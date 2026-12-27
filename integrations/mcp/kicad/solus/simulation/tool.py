@@ -6,7 +6,7 @@ may make it look failed: every problem becomes a status.
 """
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
 
@@ -92,8 +92,10 @@ def simulate_circuit(
         parsed = kept.bench
     copper = read_board(workspace(), _board_of(schematic)) if include_board else None
     result = simulate(_netlist(schematic), parsed, copper, include_trace=include_trace)
-    _remember(schematic, parsed, result["engine"])
-    return {"schematic_path": schematic, **result}
+    # A tried value is this run's alone: kept, it would go on passing a schematic that is wrong.
+    _remember(schematic, replace(parsed, values={}), result["engine"])
+    tried = {"tried_values": parsed.values} if parsed.values else {}
+    return {"schematic_path": schematic, **tried, **result}
 
 
 def _board_beside(schematic: str, edited: str) -> bytes | None:

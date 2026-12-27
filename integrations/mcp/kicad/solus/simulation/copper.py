@@ -1,7 +1,8 @@
 """Each routed net of a saved board as trace resistances between its pads (ADR-048 item 5).
 
 A trace is 35 um copper: its resistance is its length over its width, times the sheet resistance.
-A via joins its layers at a point. A filled zone joins what its copper touches, ideally.
+A via joins its layers at a point. A filled zone joins what its copper touches,
+ideally: KiCad's fill holds the thermal spokes, so a gap around a pad is a pad left out.
 ponytail: an arc counts as its chord, and a zone's own spreading resistance is left out; a field
 solver is the upgrade when a plane must be judged.
 """
@@ -20,12 +21,13 @@ from solus.write.sexpr import Node
 SHEET_OHM = 1.724e-8 / 35e-6
 #: Two copper ends closer than this are the same point.
 TOUCH_MM = 0.005
-#: How far a zone's fill may stop short of a pad it feeds through thermal spokes.
-THERMAL_MM = 0.8
 MAX_SEGMENTS = 2000
 #: The most geometry tests one board may cost: a few seconds, so the run after an edit never holds
 #: the edit's result. Vias, pads and fill outlines all count, not only traces.
 MAX_TESTS = 6_000_000
+#: The most trace pieces one board may be cut into, and the points its copper may have: they are
+#: held in memory, so they are bounded before they are made.
+MAX_PIECES = 20_000
 
 type Spot = tuple[float, float]
 #: A node, where it is, on which layer, and how far its copper reaches.
@@ -62,10 +64,16 @@ class _Work:
 
     def __init__(self) -> None:
         self.spent = 0
+        self.held = 0
 
     def spend(self, tests: int) -> None:
         self.spent += tests
         if self.spent > MAX_TESTS:
+            raise DevelopmentError("file_too_large")
+
+    def hold(self, pieces: int) -> None:
+        self.held += pieces
+        if self.held > MAX_PIECES:
             raise DevelopmentError("file_too_large")
 
 
@@ -176,6 +184,7 @@ def _split(traces: list[_Trace], taps: list[tuple[Spot, str | None]], work: _Wor
             and min(math.dist(spot, trace.start), math.dist(spot, trace.end)) > TOUCH_MM
             and _distance(spot, trace.start, trace.end) <= trace.width / 2
         ]
+        work.hold(len(cuts) + 1)
         ordered = sorted(cuts, key=lambda spot: math.dist(spot, trace.start))
         stops = [trace.start, *ordered, trace.end]
         pieces += [
@@ -197,7 +206,7 @@ def _join_touching(
         touching = [
             node
             for node, spot, on, reach in points
-            if on == layer and _touches(spot, polygon, reach + THERMAL_MM)
+            if on == layer and _touches(spot, polygon, reach)
         ]
         for node in touching[1:]:
             union.join(touching[0], node)
@@ -215,6 +224,7 @@ def _network(net: _Net, work: _Work) -> Copper:
     taps = [(end, trace.layer) for trace in net.traces for end in (trace.start, trace.end)]
     traces = _split(net.traces, [*taps, *((spot, None) for spot, _ in net.vias)], work)
     every_layer = tuple({*(t.layer for t in traces), *(layer for layer, _ in net.fills)})
+    work.hold(len(net.vias) * len(every_layer))
     pads: dict[tuple[str, str], int] = {}
     for key, spot, layers, reach in net.pads:
         node = add(spot, layers, reach)
