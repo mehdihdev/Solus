@@ -210,7 +210,7 @@ async def _kept(asked: _Request, design: Design, made: Finished) -> dict[str, An
             "summary": f"PDF, {pages}. Read from the files as last saved.",
         }
         if asked.body.conversation_id is not None:
-            await _add_to_chat(session, collector, asked.body.conversation_id, design, card)
+            await _add_to_chat(session, collector, asked.body.conversation_id, card)
         user = await session.get(User, collector.user_id)
         if user is not None:
             emit_event(
@@ -234,13 +234,12 @@ async def _add_to_chat(
     session: AsyncSession,
     collector: Collector,
     conversation_id: uuid.UUID,
-    design: Design,
     card: dict[str, Any],
 ) -> None:
     await lock_conversation(session, conversation_id, collector.project_id)
     turns: tuple[tuple[TurnRole, str, dict[str, Any] | None], ...] = (
         (TurnRole.USER, "/report", None),
-        (TurnRole.ASSISTANT, f"Design report of {design.name}.", {"artifacts": [card]}),
+        (TurnRole.ASSISTANT, f"{card['title']}.", {"artifacts": [card]}),
     )
     for role, content, attrs in turns:
         await _SERVICE.append_turn(

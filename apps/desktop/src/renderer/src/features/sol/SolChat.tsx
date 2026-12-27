@@ -50,6 +50,7 @@ import {
   takeSummonScreenshot,
   useSolWindowStore
 } from './solWindowStore'
+import { ReportDialog } from './ReportDialog'
 import { useSolChat, type ChatArtifact, type ChatItem, type SolChat } from './useSolChat'
 import { useBenchFindingFocusStore } from '../bench/findings/benchFindingFocusStore'
 import { FindingTag } from '../bench/findings/FindingTag'
@@ -757,6 +758,7 @@ export function SolChat({
     [chat]
   )
   const shortcut = useCommandShortcut(chat.items)
+  const [reporting, setReporting] = useState(false)
   const { region, clearRegion, sendWithRegion } = useRegionSend(
     chat,
     anchorIdsFor(layout, pinnedMentionIds)
@@ -812,6 +814,7 @@ export function SolChat({
             regionAttached={region !== null}
             onDismissRegion={clearRegion}
             onSend={sendWithRegion}
+            onReport={layout === 'pill' ? undefined : () => setReporting(true)}
             pill={layout === 'pill'}
             footerStart={pillFooterStart}
             footerEnd={pillFooterEnd}
@@ -821,6 +824,7 @@ export function SolChat({
           />
         }
       />
+      {reporting && <ReportDialog projectId={projectId} onClose={() => setReporting(false)} />}
     </CommandApprovalContext.Provider>
   )
 }

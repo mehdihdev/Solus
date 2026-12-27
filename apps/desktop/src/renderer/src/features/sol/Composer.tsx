@@ -10,6 +10,7 @@ import { COMPOSER_ATTR } from './commandHotkey'
 import { useSolSessionStore } from './solSessionStore'
 import type { Entity } from '../../lib/api/resources'
 import { useMentionPicker, type MentionPicker } from './useMentionPicker'
+import { isReport, offersReport, REPORT_COMMAND } from './slashCommand'
 
 /** The `@`-mention picker. A plain listbox — the design system has no combobox,
  *  and one short list does not justify a dependency. */
@@ -84,6 +85,33 @@ function MentionList({
   )
 }
 
+/** SOLUSDEV-341: `/report`, offered while it is typed. `onRun` is absent where it cannot open (the
+ *  floating pill): the row then says where it can. */
+function CommandList({ onRun }: { onRun?: () => void }): React.JSX.Element {
+  return (
+    <ul id="sol-command-list" role="listbox" aria-label="Commands" className="sol-command-list">
+      <li
+        id="sol-command-report"
+        role="option"
+        aria-selected={onRun !== undefined}
+        aria-disabled={onRun === undefined}
+        // The input keeps focus, as the mention list's does.
+        onMouseDown={(event) => {
+          event.preventDefault()
+          onRun?.()
+        }}
+      >
+        <span className="sol-command-name">{REPORT_COMMAND}</span>
+        <span className="sol-command-hint">
+          {onRun
+            ? 'Make a PDF of the KiCad design: pictures, simulation, schematic, drawings'
+            : 'Open SOL in the main Solus window to make a report'}
+        </span>
+      </li>
+    </ul>
+  )
+}
+
 const COMPOSER_MAX_HEIGHT = 160
 
 /** Grow with the draft up to a ceiling (jsdom reports no scrollHeight, so this is a no-op there). */
@@ -106,9 +134,12 @@ function MessageInput({
   onSubmitRequest,
   page,
   placeholder,
-  pill = false
+  pill = false,
+  onReport
 }: {
   mention: MentionPicker
+  /** Runs `/report`; absent where it cannot open. */
+  onReport?: () => void
   // Passed beside the picker, not read off it: a ref read during render taints
   // the whole object for the react-hooks/refs rule.
   inputRef: MentionPicker['inputRef']
@@ -122,8 +153,11 @@ function MessageInput({
   pill?: boolean
 }): React.JSX.Element {
   useAutosize(inputRef, value)
+  const [dismissed, setDismissed] = useState(false)
+  const offered = offersReport(value) && !dismissed && !mention.listOpen
   return (
     <>
+      {offered && <CommandList onRun={onReport} />}
       {mention.listOpen && (
         <MentionList
           results={mention.results}
@@ -137,11 +171,22 @@ function MessageInput({
         rows={1}
         value={value}
         onChange={(e) => {
+          setDismissed(false)
           onChange(e.target.value)
           mention.onInput(e.target)
         }}
         onKeyDown={(e) => {
           if (mention.onKeyDown(e)) return
+          if (offered && e.key === 'Escape') {
+            e.preventDefault()
+            setDismissed(true)
+            return
+          }
+          if (offered && onReport && e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            onReport()
+            return
+          }
           if (
             e.key === 'Enter' &&
             !e.shiftKey &&
@@ -156,10 +201,16 @@ function MessageInput({
         onKeyUp={(e) => mention.onCaretMove(e.currentTarget)}
         onClick={(e) => mention.onCaretMove(e.currentTarget)}
         role="combobox"
-        aria-expanded={mention.listOpen}
-        aria-controls="sol-mention-list"
+        aria-expanded={mention.listOpen || offered}
+        aria-controls={offered ? 'sol-command-list' : 'sol-mention-list'}
         aria-autocomplete="list"
-        aria-activedescendant={mention.active ? `sol-mention-${mention.active.id}` : undefined}
+        aria-activedescendant={
+          mention.active
+            ? `sol-mention-${mention.active.id}`
+            : offered
+              ? 'sol-command-report'
+              : undefined
+        }
         placeholder={placeholder}
         aria-label="Message SOL"
         {...{ [COMPOSER_ATTR]: '' }}
@@ -296,6 +347,7 @@ export function Composer({
   regionAttached,
   onDismissRegion,
   onSend,
+  onReport,
   pill = false,
   footerStart,
   footerEnd,
@@ -310,9 +362,19 @@ export function Composer({
   // All the `@`-picker state lives in its own hook — see useMentionPicker.
   const mention = useMentionPicker(projectId, input, setInput)
 
+  const report =
+    onReport && !streaming
+      ? () => {
+          setInput('')
+          mention.reset()
+          onReport()
+        }
+      : undefined
   const submit = (): void => {
     const text = input.trim()
     if (!text || streaming) return
+    // The command is Solus's own: it never goes to the model, whatever follows it.
+    if (isReport(text)) return report?.()
     onSend(text, mention.mentionIds)
     setInput('')
     mention.reset()
@@ -322,6 +384,7 @@ export function Composer({
     input,
     setInput,
     submit,
+    report,
     streaming,
     empty,
     regionAttached,
@@ -346,6 +409,7 @@ interface FormState {
   input: string
   setInput: (text: string) => void
   submit: () => void
+  report?: () => void
   streaming: boolean
   empty: boolean
   regionAttached: boolean
@@ -358,6 +422,7 @@ function ColumnForm({
   input,
   setInput,
   submit,
+  report,
   streaming,
   empty,
   regionAttached,
@@ -398,6 +463,7 @@ function ColumnForm({
             value={input}
             onChange={setInput}
             onSubmitRequest={submit}
+            onReport={report}
             page={page}
             placeholder={
               regionAttached
@@ -449,6 +515,8 @@ export interface ComposerProps {
   regionAttached: boolean
   onDismissRegion: () => void
   onSend: ComposerSend
+  /** SOLUSDEV-341: opens the `/report` pop-up. Absent in the pill, which has no room for it. */
+  onReport?: () => void
   /** SOLUSDEV-319: render as the Ember Pill bar + footer. */
   pill?: boolean
   /** Pill footer, leading (SOL, sees-screen) and trailing (hide) slots. */
@@ -460,7 +528,6 @@ export interface ComposerProps {
   /** SOLUSDEV-327: the sidebar's per-screen placeholder (column layouts only). */
   placeholder?: string
 }
-
 
 interface PillFormProps extends FormState {
   footerStart?: React.ReactNode

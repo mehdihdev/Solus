@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from 'react'
 import { SECTION_LABELS } from '../graph/useSolusConfig'
 import { SOLUS_WRITABLE_SECTIONS, type SolusSection } from '../../lib/api/resources'
 import { ArtifactViewer } from './ArtifactViewer'
+import { PdfViewer } from './PdfViewer'
 import { fetchArtifactBlob } from './solApi'
 import type { ChatArtifact } from './solChatStore'
 
@@ -118,6 +119,42 @@ function OpenablePicture({
           projectId={projectId}
           artifact={artifact}
           imageUrl={url}
+          onClose={() => {
+            setOpen(false)
+            trigger.current?.focus()
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+/** SOLUSDEV-341: a PDF's card opens it in the same dialog; focus returns here on close. */
+function OpenablePdf({
+  projectId,
+  artifact
+}: {
+  projectId: string
+  artifact: ChatArtifact
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className="sol-artifact-chip sol-artifact-pdf"
+        aria-label={`Open ${artifact.title}`}
+        onClick={() => setOpen(true)}
+      >
+        <span>{artifact.title}</span>
+        <span className="sol-artifact-type">PDF</span>
+      </button>
+      {open && (
+        <PdfViewer
+          projectId={projectId}
+          artifact={artifact}
           onClose={() => {
             setOpen(false)
             trigger.current?.focus()
@@ -249,7 +286,9 @@ export function ArtifactCard({
       className="sol-artifact-card"
       aria-label={`Artifact: ${artifact.title}`}
     >
-      {typeof url === 'string' ? (
+      {artifact.mediaType === 'application/pdf' ? (
+        <OpenablePdf projectId={projectId} artifact={artifact} />
+      ) : typeof url === 'string' ? (
         <OpenablePicture projectId={projectId} artifact={artifact} url={url} />
       ) : (
         <ArtifactBody artifact={artifact} url={url} />

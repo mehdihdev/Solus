@@ -150,9 +150,9 @@ export async function listSolConfirmations(
 // RELATIVE url resolved against the renderer's own origin, so every SOL turn and
 // stream missed the API. Hermeticity no longer rides on blank: vitest pins an
 // unroutable `.invalid` host instead (see vitest.config.ts).
-const DEFAULT_BASE_URL = resolveApiBaseUrl(import.meta.env.VITE_API_BASE_URL)
+export const DEFAULT_BASE_URL = resolveApiBaseUrl(import.meta.env.VITE_API_BASE_URL)
 
-async function defaultToken(): Promise<string | null> {
+export async function defaultToken(): Promise<string | null> {
   // Lazy import to avoid a module-load cycle with the store (client.ts idiom).
   const { useAuthStore } = await import('../../store/authStore')
   return useAuthStore.getState().accessToken
@@ -373,7 +373,7 @@ export async function streamSolMessage(input: StreamSolMessageInput): Promise<vo
 
 /** A refused turn's error, keeping the envelope's code (`resume_limit`,
  *  `already_resumed`, …) when the body carries one. */
-async function streamFailure(res: Response): Promise<ApiError> {
+export async function streamFailure(res: Response): Promise<ApiError> {
   const fallback = new ApiError(
     res.status,
     'sol_stream_failed',

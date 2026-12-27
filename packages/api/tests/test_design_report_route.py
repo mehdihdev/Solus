@@ -211,7 +211,7 @@ async def test_a_report_is_made_one_export_at_a_time_and_kept_in_the_chat(
     turns = await desk.client.get(f"{base}/sol/conversations/{chat}/turns", headers=desk.headers)
     kept = [(t["role"], t["content"], t["attrs"]) for t in turns.json()["data"]]
     assert ("user", "/report", {}) in kept
-    assert ("assistant", "Design report of bme280-qwiic.", {"artifacts": [card]}) in kept
+    assert ("assistant", "bme280-qwiic design report.", {"artifacts": [card]}) in kept
     events = await db.scalars(
         select(DataEvent).where(DataEvent.event_type == "design_report.created")
     )

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import { createOrbOverlayBridge } from './orbOverlayBridge'
 import { createSolBridge } from './solBridge'
+import { createDocumentsBridge } from './documentsBridge'
 import { createDiagnosticsBridge } from './diagnosticsBridge'
 import { createBenchCamerasBridge } from './benchCamerasBridge'
 import { createMcpRuntimeBridge } from '../main/mcpRuntime/preloadBridge'
@@ -205,6 +206,8 @@ const solus = {
     ipcRenderer.invoke(WINDOW_SIZE_CHANNEL, request),
   orbOverlay: createOrbOverlayBridge(ipcRenderer),
   sol: createSolBridge(ipcRenderer),
+  // SOLUSDEV-341: Save and Print for an opened PDF, through the system's own dialogs.
+  documents: createDocumentsBridge(ipcRenderer),
   // SOLUSDEV-311: error reporting to main (validated, scrubbed and logged there).
   diagnostics: createDiagnosticsBridge(ipcRenderer),
   // SOLUSDEV-330 P5C: which of this computer's cameras answer the bench's bindings (main checks).

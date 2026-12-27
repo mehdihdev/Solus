@@ -300,6 +300,31 @@ async def test_a_stalled_layout_is_killed_and_the_app_keeps_running(
     assert ticked.done() and time.monotonic() - started < 5
 
 
+async def test_only_so_many_layouts_run_at_once_and_a_wait_has_an_end(
+    report: Report, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    running = most = 0
+    hold = asyncio.Event()
+
+    async def child(_: Report) -> tuple[bytes, int]:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await hold.wait()
+        running -= 1
+        return b"%PDF-", 1
+
+    monkeypatch.setattr(layout, "_in_child", child)
+    monkeypatch.setattr(layout, "WAIT_SECONDS", 0.05)
+    held = [asyncio.create_task(layout.lay_out_isolated(report)) for _ in range(2)]
+    await asyncio.sleep(0.01)
+    with pytest.raises(DrawingError, match="busy"):
+        await layout.lay_out_isolated(report)
+    hold.set()
+    assert await asyncio.gather(*held) == [(b"%PDF-", 1)] * 2 and most == 2
+    assert await layout.lay_out_isolated(report) == (b"%PDF-", 1)
+
+
 def test_the_process_sees_no_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SOLUS_ANTHROPIC_API_KEY", "not-a-real-key")
     monkeypatch.setenv("PYTHONPATH", "/x")

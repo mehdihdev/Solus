@@ -111,6 +111,7 @@ import {
 import { createExtensionsIpc, registerExtensionsIpc } from './extensions/extensionsIpc'
 import { realNetProxyDeps } from './extensions/netProxy'
 import { mkdirSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { arch, homedir, hostname, platform } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { guardStdio } from './stdioGuard'
@@ -119,6 +120,9 @@ import { isAppRendererUrl } from './diagnostics/diagnosticsIpc'
 import { loadSentrySink } from './diagnostics/sentrySink'
 import { registerMcpRuntime } from './mcpRuntime/wiring'
 import { registerFreecadAddon } from './freecadAddon/wiring'
+import { PdfFiles } from './documents/pdfFiles'
+import { DOCUMENT_CHANNELS } from './documents/pdfFiles.types'
+import { printPdf } from './documents/printPdf'
 
 // SOLUSDEV-326: a closed stdout/stderr (launching terminal gone) must not turn
 // console output into an uncaught EPIPE.
@@ -273,6 +277,28 @@ function registerPreferencesHandlers(): void {
   ipcMain.handle('prefs:write', (event, document: unknown) =>
     preferencesIpc.write(isMainRendererSender(event), document, deps)
   )
+}
+
+/** Save and Print for the PDF viewer (SOLUSDEV-341): the main window's top frame only. */
+function registerDocumentHandlers(): void {
+  const files = new PdfFiles({
+    chooseSavePath: async (suggested) => {
+      if (mainWindow === null) return null
+      const picked = await dialog.showSaveDialog(mainWindow, {
+        defaultPath: join(app.getPath('documents'), suggested),
+        filters: [{ name: 'PDF', extensions: ['pdf'] }]
+      })
+      return picked.canceled || !picked.filePath ? null : picked.filePath
+    },
+    writeFile: (path, bytes) => writeFile(path, bytes),
+    printPdf
+  })
+  const allowed = (event: Electron.IpcMainInvokeEvent): boolean =>
+    isMainRendererSender(event) && event.senderFrame === mainWindow?.webContents.mainFrame
+  ipcMain.handle(DOCUMENT_CHANNELS.save, (event, title: unknown, pdf: unknown) =>
+    files.save(allowed(event), title, pdf)
+  )
+  ipcMain.handle(DOCUMENT_CHANNELS.print, (event, pdf: unknown) => files.print(allowed(event), pdf))
 }
 
 /** Private source authority stays in MAIN. The renderer gets portable references;
@@ -693,6 +719,7 @@ if (!app.requestSingleInstanceLock()) {
     })
     setCompanionUpListener(() => machineReporter?.onCompanionUp())
     registerPreferencesHandlers()
+    registerDocumentHandlers()
     registerHardwareSourceHandlers()
 
     registerExtensionHandlers()

@@ -27,6 +27,9 @@ MAX_REPORT_BYTES: Final = 8 * 1024 * 1024
 #: The longest side of a board picture, tried in turn until the report fits.
 PICTURE_SIDES: Final = (1600, 900, 500)
 TIMEOUT_SECONDS: Final = 60
+#: Layouts at once in this API process, and how long a report waits for its turn.
+MAX_WORKERS: Final = 2
+WAIT_SECONDS: Final = 90
 _MEMORY_BYTES: Final = 2 * 1024**3
 _IMPORT_PATHS: Final = ("PYTHONPATH", "VIRTUAL_ENV", "LD_LIBRARY_PATH")
 _STOPPED: Final = "the drawings are too complex or damaged"
@@ -42,6 +45,18 @@ def lay_out(report: Report) -> tuple[bytes, int]:
     raise DrawingError("it would be larger than 8 MB")
 
 
+_slots: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
+
+
+def _slot() -> asyncio.Semaphore:
+    """This loop's slots: a semaphore belongs to one loop (as in `design/occ_process.py`)."""
+    loop = asyncio.get_running_loop()
+    if loop not in _slots:
+        _slots.clear()
+        _slots[loop] = asyncio.Semaphore(MAX_WORKERS)
+    return _slots[loop]
+
+
 def _child_env() -> dict[str, str]:
     """The import paths the parent has; never a database URL, a key or a token."""
     kept = {name: os.environ[name] for name in _IMPORT_PATHS if name in os.environ}
@@ -49,7 +64,21 @@ def _child_env() -> dict[str, str]:
 
 
 async def lay_out_isolated(report: Report) -> tuple[bytes, int]:
-    """`lay_out` in a child process. DrawingError when it refuses, crashes or takes too long."""
+    """`lay_out` in a child process. DrawingError when it refuses, crashes or takes too long, or
+    when no slot frees up in time."""
+    slot = _slot()
+    try:
+        async with asyncio.timeout(WAIT_SECONDS):
+            await slot.acquire()
+    except TimeoutError:
+        raise DrawingError("Solus is busy with other reports, so try again in a minute") from None
+    try:
+        return await _in_child(report)
+    finally:
+        slot.release()
+
+
+async def _in_child(report: Report) -> tuple[bytes, int]:
     with tempfile.TemporaryDirectory(prefix="solus-report-") as folder:
         source, target = Path(folder, "report.pickle"), Path(folder, "answer")
         source.write_bytes(pickle.dumps(report))

@@ -25,7 +25,8 @@ import {
 } from './solApi'
 import { preferencesForTurn } from '../preferences/preferencesStore'
 import type { ContextUsedInfo, SolStreamEvent } from './solStream'
-import type { PendingConfirmation } from '../../lib/api/solStream'
+import type { PendingConfirmation, SolArtifact } from '../../lib/api/solStream'
+import { REPORT_COMMAND } from './slashCommand'
 import type { ChatItem } from './solChat.types'
 import {
   purgeAllCachedChats,
@@ -551,6 +552,36 @@ async function resolveConversationId(projectId: string, text: string): Promise<s
   patchSession(projectId, (s) => ({ ...s, conversationId: activeId }))
   if (!existing) useSolSessionStore.getState().setConversation(projectId, activeId)
   return activeId
+}
+
+/** SOLUSDEV-341: the chat a `/report` is kept in, opened when there is none; null when this
+ *  person may not write to one (a viewer still gets the report). */
+export async function reportConversation(projectId: string): Promise<string | null> {
+  try {
+    return await resolveConversationId(projectId, 'Design report')
+  } catch (error: unknown) {
+    if (error instanceof ApiError && error.status === 403) return null
+    throw error
+  }
+}
+
+/** Shows the report's card in the chat, as the server stored it, while that chat is open. */
+export function addReport(
+  projectId: string,
+  conversationId: string | null,
+  artifact: SolArtifact
+): void {
+  const session = selectSession(useSolChatStore.getState(), projectId)
+  if (conversationId === null || session.conversationId !== conversationId) return
+  const said = `${artifact.title}.`
+  const card = { ...artifact, filedTo: null }
+  const items = [
+    ...session.items,
+    blankItem(nextItemId(), 'user', REPORT_COMMAND),
+    { ...blankItem(nextItemId(), 'assistant', said), artifacts: [card] }
+  ]
+  patchSession(projectId, (s) => ({ ...s, items }))
+  writeCachedChat(projectId, conversationId, items)
 }
 
 /** A transport/HTTP failure: 402 flips the top-up card; the note lands after
