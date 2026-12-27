@@ -540,3 +540,48 @@ never part of it.
 
 Several edits to one file may be sent in one reply: Solus carries the file's fingerprint from each
 of the turn's own writes to the next. A change by anyone else is still refused, `stale_plan`.
+
+## Design report — SOLUSDEV-341
+
+Governed by ADR-049. The composer's `/report` in a SOL chat of the main window. Solus code from end
+to end: no model and no credits.
+
+### `POST /api/v1/projects/{project_id}/design-reports`
+
+- **Auth:** the centralized `ProjectCtx`. Role floor `viewer`; `member` when `conversation_id` is
+  given, since a chat takes a member's turns. Another person's or project's chat is a 404.
+- **Body:** `{conversation_id?: uuid, project_path?: string}`. `project_path` is one of the
+  designs this route listed. Unknown fields are refused.
+- **What it does:** asks the **caller's own** companion, one call at a time, for the schematic's and
+  board's drawings, the last test bench on the file as it is, three board pictures, ERC and DRC.
+  It lays them out as a PDF in a process of its own and stores that as the caller's TTL artifact
+  (`source_tool: "design_report"`, `application/pdf`), served by `GET /artifacts/{id}/content`.
+- **200:** `text/event-stream`.
+
+| event | data |
+|---|---|
+| `progress` | `{step, steps, label}` |
+| `designs` | `{designs: [{name, relative_path, modified, open_in_kicad}]}`: the folder holds several and none was named. The stream ends. |
+| `report` | the chat's artifact card `{artifact_id, uri, media_type, title, source_tool, summary}` |
+| `error` | `{code, message}` |
+
+- **409** before the stream: `companion_offline`, `kicad_unavailable`, `report_running`.
+- **`error` codes** include `no_design`, `design_changed` (a drawing's file changed before its
+  check; a change to a child sheet is not noticed), `rate_limited` (10 an hour per person) and
+  `report_failed`.
+- **Closing the request stops the work.** Nothing is stored.
+- With a `conversation_id` the chat gains the turn `/report` and one that carries the card.
+- **Event:** `design_report.created` with sheet count, size and outcomes; no name or path.
+
+A part that could not be made keeps its sheet and says why. A simulation needs a bench that ran
+since the companion started. The report claims no standard and gives no overall verdict.
+
+### `kicad.export_design_drawings` — read, one document
+
+Solus-only and never offered to the model. It plots one design file with the official `kicad-cli`
+and answers with one PDF plus the facts read from the same snapshot.
+
+### Allowlist: `returns_document`
+
+Beside `returns_image` and `returns_model`: the tool answers with a document as its one artifact and
+is read only by Solus code. `render_board` also gained `view` (`isometric`, `top`, `bottom`).

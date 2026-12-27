@@ -96,6 +96,18 @@ the same graph renders the same bytes.
 per signal with its own axis, limits as dashed lines, and each verdict in words beside its icon.
 The trace comes from the person's machine, so it is validated and bounded before it is drawn.
 
+### The design report (SOLUSDEV-341, ADR-049)
+
+`/report` stores a PDF the same way (`source_tool: "design_report"`). Its card opens `PdfViewer`:
+the bytes are fetched with the bearer and drawn by pdf.js in a worker, never handed to a frame.
+**Save** and **Print** hand those bytes to Electron's main process, which checks that they come from
+Solus's own window, start as a PDF and are at most 8 MiB. The person picks the path in the system's
+dialog. Print draws the file in a hidden sandboxed window and waits, by a trial print to memory,
+until every page is there. An unfiled report is gone after the TTL like any artifact; the viewer
+then says to run `/report` again.
+
+pdf.js is its **legacy** build: the normal one needs a newer Chromium than Electron 39 has.
+
 ### SVG safety posture
 
 `agent/diagram/svg.py` emits a document with **no scripts, no `foreignObject`, no external

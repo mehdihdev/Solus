@@ -474,3 +474,18 @@ onAdmitted?)`, `resumeCard(openCard)`, a send given a `conversationId`) first op
   never cut off by a press on a card from another conversation — and turns that queued behind
   the same reply then go one after the other, never two at once. A sign-out or account switch
   drops whatever was queued.
+
+## `/report` — SOLUSDEV-341 (2026-12-26)
+
+1. Typing `/` in the composer lists the commands above it: "/report — Make a PDF of the KiCad
+   design". Enter or a click runs it. Solus runs it, so SOL does not answer and no credits are used.
+2. A pop-up, the same shell as the board viewer, names each step: "Drawing the board…". Below:
+   "Made from the files as last saved. Closing this window cancels it."
+3. A folder with several designs lists them: the one last simulated, then any open in KiCad, then the newest. Picking one goes on.
+4. The pop-up becomes the PDF viewer: page thumbnails, zoom, **Save**, **Print**, **Close**. Save and
+   Print open the system's own dialogs. Escape closes.
+5. The chat keeps `/report` and a card that opens the same viewer.
+
+A failure stays in the pop-up, in words. A report whose hour is up says "no longer stored". The
+same command works in the sidebar. The floating pill does not make reports: it says "Open SOL in the
+main Solus window to make a report".

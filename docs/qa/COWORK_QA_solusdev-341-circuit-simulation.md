@@ -56,6 +56,41 @@ A board takes about 5 to 9 minutes. If "The reasoning service is busy" appears, 
 4. Send "Show me the simulation".
    - [ ] The chart shows the schematic's own values: a pass.
 
+## Flow 5 — a design report
+
+Use the board from Flow 1, in the same run of the app (the simulation is remembered until the app closes). Reports use no credits.
+
+1. In the main window's SOL chat, type `/`.
+   - [ ] A list above the box offers `/report`.
+2. Press Enter.
+   - [ ] A pop-up opens and names each step. It takes about 15 seconds.
+   - [ ] It becomes a PDF viewer with thumbnails, zoom, Save, Print and Close.
+3. Read the pages.
+   - [ ] They show, in order: a cover with a picture and the check results, the schematic, the board from above and below, the simulation, the rule checks, the parts list, the fabrication drawing, the assembly drawing.
+   - [ ] Numbers match KiCad: board size, layer count, DRC counts. Anything the design does not state reads "Not set".
+   - [ ] A check with warnings is shown as a warning, never as "Pass".
+4. Click a thumbnail, then **+** and **−**.
+   - [ ] The page jumps there; zoomed text is sharp.
+5. Click **Save** and pick a folder.
+   - [ ] "Saved." appears. The file opens in Preview with every page, and its text can be selected.
+6. Click **Print**.
+   - [ ] The system's print dialog opens. Choose PDF → Save as PDF: every page is there and fills the sheet. **None is blank.**
+   - [ ] Print again and press Cancel: the viewer stays open and shows no error.
+7. Close the viewer, then click the report's card in the chat.
+   - [ ] The same report opens again.
+
+## Report edge cases
+
+- [ ] **Cancel:** run `/report` and press Escape after two seconds. The pop-up closes and no card appears. `/report` works again straight away.
+- [ ] **Several designs:** link a folder that holds two KiCad projects. The pop-up lists both; the one you pick is reported.
+- [ ] **No simulation yet:** restart the app and run `/report`. The simulation page says none was run; the other pages are complete.
+- [ ] **Changed while reporting:** save the board in KiCad while the pictures are being taken. The pop-up says the design changed, or the report shows one consistent version.
+- [ ] **No KiCad project:** in an empty linked folder the pop-up says there is none.
+- [ ] **No link:** in a project with no linked folder the pop-up says to open the project's folder.
+- [ ] **An hour later:** the card of a report you did not file says it is no longer stored.
+- [ ] **Floating pill:** `/report` there says to open SOL in the main window.
+- [ ] **Another person:** a teammate cannot open your report's card or see your chat.
+
 ## Edge cases
 
 - [ ] **Open in KiCad:** open the schematic in KiCad, then ask for a value change. An approval card appears, or SOL asks you to close it. Nothing is overwritten silently.
