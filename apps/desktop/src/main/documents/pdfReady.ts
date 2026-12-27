@@ -29,7 +29,15 @@ export async function whenDrawn(
 ): Promise<void> {
   if (pages === 0) throw new Error('the PDF has no pages that can be counted')
   const end = Date.now() + withinMs
-  while (pageCount(await before(end, trialPrint())) < pages) {
+  // Before the viewer has any page, Chromium refuses the print: not ready yet, like a blank one.
+  const drawn = async (): Promise<number> =>
+    pageCount(
+      await before(
+        end,
+        trialPrint().catch(() => new Uint8Array())
+      )
+    )
+  while ((await drawn()) < pages) {
     if (Date.now() > end) throw new Error(LATE)
     await new Promise((done) => setTimeout(done, everyMs))
   }

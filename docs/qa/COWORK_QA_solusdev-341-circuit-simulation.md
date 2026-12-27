@@ -87,7 +87,7 @@ Use the board from Flow 1, in the same run of the app (the simulation is remembe
 - [ ] **Changed while reporting:** save the board in KiCad while the pictures are being taken. The pop-up says the design changed. The same holds for a change to any sheet of the schematic.
 - [ ] **No KiCad project:** in an empty linked folder the pop-up says there is none.
 - [ ] **No link:** in a project with no linked folder the pop-up says to open the project's folder.
-- [ ] **The next day:** the card of a report you did not file still opens it (it is kept for 60 days).
+- [ ] **The next day:** the card of a report you did not file still opens it (it is kept for 60 days). On a developer machine this needs `SOLUS_ARTIFACT_LOCAL_ROOT` set: without it, stored files are lost when the API restarts, and the card says the report is no longer stored.
 - [ ] **Long folder names:** report a design whose path is over 40 characters, such as `robotics-projects/arm-v2/SensorBoards/bme280-qwiic/`. It works like any other.
 - [ ] **While SOL is replying:** type `/report`. The list says to wait, and nothing is sent.
 - [ ] **Keyboard only:** press Tab repeatedly in the viewer. The focus stays in the pop-up. Escape closes it, also after a click on Save or on a page.
