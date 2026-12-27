@@ -1667,3 +1667,11 @@ robot holds.
 **Consequences:** simulation needs no install for any KiCad user. Results can differ slightly between teammates who have LTspice and those who do not, so the engine is part of every result. Loading KiCad's library and launching LTspice are declared sandbox-posture changes of the fork, which trigger a PROVENANCE re-review. The server-side ngspice job (SOLUSDEV-321) stays as it is.
 
 **Rejected:** running these simulations on the server (not real time, and the deployment would have to install a simulator); letting the model write SPICE text (CLAUDE.md §7: model output never becomes a directive a program executes).
+
+---
+
+## ADR-049: Design report PDF (SOLUSDEV-341)
+
+**Status:** Accepted 2026-12-26 (SOLUSDEV-341; approved in-chat against the concrete text below).
+
+**Decision:** `/report` builds a design report on the server from read-only exports run by the user's own companion. It makes no model call. Every value comes from KiCad or the simulator, and a missing value is shown as not set. The report describes the design and never claims compliance with an IPC standard. It does not replace fabrication files.
