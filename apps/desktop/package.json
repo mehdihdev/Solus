@@ -14,6 +14,7 @@
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:launch": "electron-vite build --mode development && node ../../scripts/check-desktop-launch.mjs",
     "start": "electron-vite preview",
     "dev": "env -u ELECTRON_RUN_AS_NODE electron-vite dev",
     "build": "npm run gen:api && npm run typecheck && electron-vite build",

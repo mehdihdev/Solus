@@ -21,7 +21,7 @@ LANE D overlay (`#/overlay`, `features/overlay/*`) do not change.
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `main/platform/capabilities.ts`            | Runtime detection → `PlatformCapabilities` (os, arch, session type, hook loadable, capture mode, tray host, permissions) and the human-readable degrade message per capability. The only place that inspects `process.platform`/`XDG_SESSION_TYPE`/`WAYLAND_DISPLAY`.                                                                                         |
 | `main/hotkeys/ctrlStateMachine.ts`         | Pure state machine over key/cursor events (§4). No Electron imports.                                                                                                                                                                                                                                                                                          |
-| `main/hotkeys/keyHook.ts`                  | Optional native hook loader: `require('uiohook-napi')` in try/catch + self-test (§5). Feeds the state machine.                                                                                                                                                                                                                                                |
+| `main/hotkeys/keyHook.ts`                  | Optional native hook, run on its own worker thread (§5). Feeds the state machine.                                                                                                                                                                                                                                                                             |
 | `main/hotkeys/globalHotkeys.ts`            | `globalShortcut` registration: the spawn fallback chord, `Ctrl+Shift+C` (circle mode). (SOLUSDEV-327 retired the `Ctrl+Space` mode toggle.) Registration failures are reported, never fatal.                                                                                                                                                                  |
 | `main/gesture/cursorSampler.ts`            | Polls `screen.getCursorScreenPoint()` at ~60 Hz only while sampling is armed; emits the path.                                                                                                                                                                                                                                                                 |
 | `main/gesture/circleDetector.ts`           | Pure geometry: path → `{ closed, bbox, sweepDeg, travelPx }` and the accept rule (§4).                                                                                                                                                                                                                                                                        |
@@ -69,11 +69,27 @@ Inputs: `ctrlDown(t)`, `ctrlUp(t)`, `otherKeyDown(t)`, `cursor(t, x, y)`. Output
 
 ## 5. Hook loading and the self-test
 
-`keyHook.ts`: `loadKeyHook(): KeyHook | null`. Steps: (1) `require('uiohook-napi')` in try/catch;
-(2) `uIOhook.start()` in try/catch; (3) self-test = both succeeded **and** the platform is not Wayland
-**and** on macOS `isTrustedAccessibilityClient(false)` is true. Any failure → `null` + a one-line
-capability message (never a throw, never a crash). The hook only OBSERVES; nothing is ever swallowed.
-`uIOhook.stop()` on `before-quit`.
+`keyHook.ts`: `loadKeyHook(basics, { thread, onState })` returns at once; `onState` reports the outcome.
+Steps: (1) the platform gate: not Wayland, not Linux arm64, and on macOS
+`isTrustedAccessibilityClient(false)` is true; (2) on the hook's own worker thread (`keyHook.worker.ts` →
+`keyHookWorker.ts`), `require('uiohook-napi')` and `uIOhook.start()`, each in try/catch. Until the thread
+answers the state is `unknown` and the mode is `fallback`; a failure, or no answer within 5 s, becomes a
+one-line capability message (never a throw, never a crash), and a late answer still turns the hook on. The
+hook only OBSERVES; nothing is ever swallowed, and only Ctrl down/up and "another key while Ctrl is held"
+leave the thread, never a key code.
+
+**Why a worker thread (SOLUSDEV-342).** `uiohook-napi` 1.5.5 (the latest) waits for its hook thread with a
+bare `uv_cond_wait`. A signal that interrupts the wait, such as SIGCHLD from any child exiting, makes the
+caller take the mutex the hook thread needs and then join that thread: a deadlock, which froze Electron main
+before the window existed. Signals normally go to the main thread, so the worker's wait is not interrupted;
+if it ever sticks, only the worker does. Do not move the hook to a utility process: libuiohook looks up each
+key on the process's main dispatch queue, which only Electron main drains, so the first key press blocks the
+event tap. One worker lives as long as the app, because the native module keeps process-wide state.
+
+On `before-quit` the hook is stopped and the quit waits up to 1 s for the thread to answer. A stuck native
+thread cannot be ended and Node would wait for it forever, so in that case the `quit` event handler kills the
+process (also when a crash exits through `app.exit`). `scripts/check-desktop-launch.mjs` launches the built app repeatedly under a
+stream of SIGCHLD and checks the window, the hook and the quit.
 
 ## 6. Screen capture
 
