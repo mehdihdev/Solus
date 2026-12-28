@@ -1,6 +1,7 @@
 // SOLUSDEV-342 — the packaged renderer's own origin (app://solus).
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { isAppRendererUrl } from './diagnostics/diagnosticsIpc'
 import {
   createRendererProtocolHandler,
   RENDERER_ORIGIN,
@@ -24,7 +25,10 @@ describe('rendererUrl', () => {
     expect(rendererUrl(DEV, '/overlay')).toBe(`${DEV}#/overlay`)
   })
   it('bases the renderer checks on the same address', () => {
-    expect(rendererBase(undefined)).toBe('app://solus')
+    expect(rendererBase(undefined)).toBe('app://solus/index.html')
+    expect(isAppRendererUrl(rendererUrl(undefined, '/overlay'), rendererBase(undefined))).toBe(true)
+    for (const other of ['app://solus/gone', 'app://solus.evil/index.html', 'file:///index.html'])
+      expect(isAppRendererUrl(other, rendererBase(undefined))).toBe(false)
     expect(rendererBase(DEV)).toBe(DEV)
   })
 })

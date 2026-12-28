@@ -42,14 +42,14 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
 /** One path segment: no separators, no control characters, never a dot-file. */
 const SEGMENT = /^[A-Za-z0-9_@-][A-Za-z0-9_@.-]*$/
 
-/** The app's own URL prefix, for deciding whether a page is the Solus renderer. */
+/** The app's own page, for deciding whether a URL is the Solus renderer. */
 export function rendererBase(devServer: string | undefined): string {
-  return devServer ?? RENDERER_ORIGIN
+  return devServer ?? `${RENDERER_ORIGIN}/${INDEX}`
 }
 
 /** What a window loads; `hash` picks the surface (`/sol-window`, `/overlay` …). */
 export function rendererUrl(devServer: string | undefined, hash?: string): string {
-  const page = devServer ?? `${RENDERER_ORIGIN}/${INDEX}`
+  const page = rendererBase(devServer)
   return hash === undefined ? page : `${page}#${hash}`
 }
 

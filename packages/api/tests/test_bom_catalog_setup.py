@@ -20,7 +20,7 @@ STORE: Any = "store"
 
 
 def settings(**kwargs: Any) -> Settings:
-    return Settings(_env_file=None, supabase_jwt_secret="test-only-signing-value", **kwargs)
+    return Settings(_env_file=None, supabase_jwt_secret="test-only-signing-value", **kwargs)  # type: ignore[call-arg]
 
 
 def test_shipped_release_is_deterministic_and_valid() -> None:

@@ -100,6 +100,14 @@ async def _assets(
             raise _conflict("BOM catalog asset bytes do not match the bundle")
 
 
+async def _ever_published(session: AsyncSession, extension: Extension) -> bool:
+    """Withdrawal keeps `published_at`, so this stays true for a listing taken down later."""
+    published = select(ExtensionVersion.id).where(
+        ExtensionVersion.extension_id == extension.id, ExtensionVersion.published_at.is_not(None)
+    )
+    return await session.scalar(published.limit(1)) is not None
+
+
 async def check_bom_catalog(
     sessionmaker: async_sessionmaker[AsyncSession], store: ArtifactStore
 ) -> None:
@@ -108,6 +116,8 @@ async def check_bom_catalog(
         extension = await session.scalar(select(Extension).where(Extension.slug == "bom"))
         if extension is None:
             raise BomNotPublishedError
+        if extension.deleted_at is None and not await _ever_published(session, extension):
+            raise BomNotPublishedError  # its first review failed, so nobody could install it
         if extension.deleted_at is not None or extension.latest_approved_version_id is None:
             raise _conflict("BOM is not published: withdrawn, or no approved version")
         version = await session.get(ExtensionVersion, extension.latest_approved_version_id)

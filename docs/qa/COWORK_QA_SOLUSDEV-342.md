@@ -31,3 +31,30 @@ development, to the terminal that runs `pnpm dev:all`). Settings → SOL → hot
 
 - [ ] 11. Quit right after launch, and again after using the hotkeys. Expected: Solus closes within about 5 s
       and leaves no Solus process running.
+
+---
+
+# Cowork QA: SOLUSDEV-342, production API and the installed app
+
+The installed app now loads from `app://solus` instead of a file address, so the production API can accept it.
+
+**Setup:** an installed (packaged) Solus built with the production settings; the production API deployed; one
+account; the browser or terminal to open `https://api.solusforge.com/readyz`.
+
+## Production API
+
+- [ ] 12. Open `https://api.solusforge.com/readyz`. Expected: `database: ok`, `redis: configured`,
+      `live_fanout: redis`. On a new database `extension_catalog` is `pending`; that is expected.
+- [ ] 13. Open `http://api.solusforge.com/healthz`. Expected: it redirects to https.
+
+## Installed app
+
+- [ ] 14. Open the app. Expected: fonts, icons and layout are complete; nothing is blank.
+- [ ] 15. Sign in, quit, reopen. Expected: still signed in. Someone who had an older installed build signs in once
+      more and finds local display preferences reset.
+- [ ] 16. Open Home, a project, Billing and Team. Expected: real data, never "Solus can't reach its API".
+- [ ] 17. Send SOL a message. Expected: the reply streams in.
+- [ ] 18. Open the SOL window with double-tap Ctrl, draw a circle for the overlay, and open an extension in its own
+      window. Expected: each one shows its content.
+- [ ] 19. Open a PDF in chat, and start the camera on Live Bench. Expected: both work.
+- [ ] 20. Disconnect the network, use the app, reconnect. Expected: an offline message, then it recovers.

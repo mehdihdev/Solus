@@ -124,7 +124,7 @@ scheduled work does not run — and never fails readiness; only an unreachable
 database returns the `503`.
 
 `extension_catalog` is `pending` until the built-in extensions are first published, which needs a
-staff account to have signed in (SOLUSDEV-342). It never fails readiness.
+staff account to have signed in (SOLUSDEV-342). It is read once, when the API starts, and never fails readiness.
 
 ### GET /api/v1/version
 

@@ -80,13 +80,13 @@ Point the `api` CNAME at the `load_balancer` output, TTL 300.
 
 ## Later
 
-| Task | How |
-|---|---|
-| Deploy | Step 3, then change `image_tag` and apply |
-| Roll back | Set the previous `image_tag` and apply. Migrations are not undone |
-| Turn on a connector | Fill its secret, add its name to `optional_secrets`, put its client id in `extra_environment`, apply |
-| New database and Redis passwords | Raise `credentials_version`, apply, then restart both services so they read the new values. After a leak, do it twice: AWS documents that rotating a Redis token keeps the previous one valid |
-| An apply stopped after creating RDS or Redis but before its secret | Same as above: the stored password may not match, and raising the version rewrites both sides |
+| Task                                                               | How                                                                                                                                                                                           |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deploy                                                             | Step 3, then change `image_tag` and apply                                                                                                                                                     |
+| Roll back                                                          | Set the previous `image_tag` and apply. Migrations are not undone                                                                                                                             |
+| Turn on a connector                                                | Fill its secret, add its name to `optional_secrets`, put its client id in `extra_environment`, apply                                                                                          |
+| New database and Redis passwords                                   | Raise `credentials_version`, apply, then restart both services so they read the new values. After a leak, do it twice: AWS documents that rotating a Redis token keeps the previous one valid |
+| An apply stopped after creating RDS or Redis but before its secret | Same as above: the stored password may not match, and raising the version rewrites both sides                                                                                                 |
 
 ## Safety
 

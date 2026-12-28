@@ -11,7 +11,11 @@ from pathlib import Path
 import pytest
 from solus_api.core.config import Settings
 from solus_api.core.errors import APIError
-from solus_api.extensions.first_party_catalog import ensure_bom_catalog
+from solus_api.extensions.first_party_catalog import (
+    BomNotPublishedError,
+    check_bom_catalog,
+    ensure_bom_catalog,
+)
 from solus_api.models import Extension, ExtensionReviewStatus, ExtensionVersion, User, utcnow
 from solus_api.storage.artifact_store import LocalArtifactStore
 from sqlalchemy import func, select
@@ -157,7 +161,6 @@ async def test_resumes_interrupted_review(
 async def test_health_requires_retained_approved_bytes(
     engine: AsyncEngine, tmp_path: Path, settings: Settings, publisher: uuid.UUID, bundle: bytes
 ) -> None:
-    from solus_api.extensions.first_party_catalog import check_bom_catalog
 
     maker = async_sessionmaker(engine)
     store = LocalArtifactStore(str(tmp_path))
@@ -225,7 +228,6 @@ async def test_health_rejects_missing_or_corrupted_store_assets(
     bundle: bytes,
     damage: str,
 ) -> None:
-    from solus_api.extensions.first_party_catalog import check_bom_catalog
     from solus_api.models import ExtensionVersionAsset
 
     version_id = await provision(engine, tmp_path, settings, publisher, bundle)
@@ -259,7 +261,6 @@ async def test_health_refuses_null_catalog_pointer(
     publisher: uuid.UUID,
     bundle: bytes,
 ) -> None:
-    from solus_api.extensions.first_party_catalog import check_bom_catalog
 
     version_id = await provision(engine, tmp_path, settings, publisher, bundle)
     version = await db.get(ExtensionVersion, version_id)
@@ -272,3 +273,30 @@ async def test_health_refuses_null_catalog_pointer(
         await check_bom_catalog(async_sessionmaker(engine), LocalArtifactStore(str(tmp_path)))
     await db.refresh(extension)
     assert extension.latest_approved_version_id is None
+
+
+@pytest.mark.parametrize("ever_published", [False, True])
+async def test_a_failed_first_publication_reads_as_never_published(
+    engine: AsyncEngine,
+    db: AsyncSession,
+    tmp_path: Path,
+    settings: Settings,
+    publisher: uuid.UUID,
+    bundle: bytes,
+    ever_published: bool,
+) -> None:
+    """One storage error during the first review must not leave production unable to start
+    (SOLUSDEV-342 security review); a listing people could once install still must."""
+    version_id = await provision(engine, tmp_path, settings, publisher, bundle)
+    version = await db.get(ExtensionVersion, version_id)
+    assert version is not None
+    extension = await db.get(Extension, version.extension_id)
+    assert extension is not None
+    extension.latest_approved_version_id = None
+    version.review_status = ExtensionReviewStatus.REJECTED
+    if not ever_published:
+        version.published_at = None
+    await db.commit()
+    with pytest.raises(APIError) as caught:
+        await check_bom_catalog(async_sessionmaker(engine), LocalArtifactStore(str(tmp_path)))
+    assert isinstance(caught.value, BomNotPublishedError) is not ever_published
