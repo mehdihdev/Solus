@@ -17,6 +17,8 @@ CONFIG = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text())
 PYTHON_JOBS = {"lint:python", "typecheck:python"}
 NODE_JOBS = {"lint:node", "typecheck:node", "test:node"}
 SCAN = {"security:gitleaks"}
+#: Frees the runner's disk before the other jobs of the same pipeline.
+CLEAN = {"clean:runner"}
 DEPLOY = {"build:api-image", "deploy:staging"}
 
 
@@ -104,11 +106,11 @@ def test_main_contains_only_image_build_and_staging_deploy(source: str) -> None:
     ],
 )
 def test_merge_requests_keep_relevant_validation(change: str, expected: set[str]) -> None:
-    assert _jobs("merge_request_event", change=change) == expected
+    assert _jobs("merge_request_event", change=change) == expected | CLEAN
 
 
 def test_tags_keep_validation_without_deploying_staging() -> None:
-    assert _jobs("push", tag="v1.0.0") == PYTHON_JOBS | NODE_JOBS | SCAN
+    assert _jobs("push", tag="v1.0.0") == PYTHON_JOBS | NODE_JOBS | SCAN | CLEAN
 
 
 def test_feature_push_does_not_duplicate_the_merge_request_pipeline() -> None:
@@ -120,6 +122,26 @@ def test_deployment_requires_a_successful_build_and_is_not_auto_interrupted() ->
     assert deploy["needs"] == ["build:api-image"]
     assert deploy["interruptible"] is False
     assert deploy.get("when", "on_success") == "on_success"
+
+
+def test_the_runner_is_cleaned_before_every_other_job_and_never_blocks_them() -> None:
+    """`needs: []` jobs queue in stage order on the one runner: the first stage goes first."""
+    clean = _job("clean:runner")
+    assert CONFIG["stages"][0] == clean["stage"]
+    assert CLEAN == {
+        name for name, job in CONFIG.items() if "stage" in job and job["stage"] == clean["stage"]
+    }
+    assert clean["needs"] == []
+    assert clean["allow_failure"] is True
+    assert "cache" not in clean
+
+
+def test_the_runner_cleanup_keeps_recent_caches_and_images() -> None:
+    script = "\n".join(_job("clean:runner")["script"])
+    assert "find /cache -type f -mtime +7 -delete" in script
+    assert "docker image prune -af --filter until=72h" in script
+    assert "docker system prune" not in script  # would also drop the image build's layer cache
+    assert "volume prune -a" not in script  # would also drop the named volume of live caches
 
 
 def test_only_one_job_per_toolchain_uploads_dependency_cache() -> None:

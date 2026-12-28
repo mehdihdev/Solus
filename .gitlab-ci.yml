@@ -1,5 +1,5 @@
 # Solus CI/CD — ARM build on AWS self-hosted runner → ECS deploy.
-stages: [lint, typecheck, test, security, build, deploy]
+stages: [prepare, lint, typecheck, test, security, build, deploy]
 
 workflow:
   rules:
@@ -78,6 +78,30 @@ variables:
     key: { files: [uv.lock] }
     paths: [.uv-cache]
     policy: pull
+
+# The runner is one small machine that nothing else cleans. Each lockfile change leaves its old
+# dependency cache behind and each main build a tagged image, until jobs die with "no space left on
+# device" (pipeline #3255581047). Only what no container uses and what has gone stale is removed;
+# the layer cache that keeps the image build short is bounded, not dropped.
+clean:runner:
+  stage: prepare
+  needs: []
+  tags: [aws-arm]
+  image: docker:27
+  allow_failure: true
+  variables:
+    GIT_STRATEGY: none
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_TAG
+  script:
+    - df -h /cache
+    - find /cache -type f -mtime +7 -delete
+    - find /cache -type f -name 'archive_*' -mmin +60 -delete # half-written caches
+    - docker image prune -af --filter until=72h
+    - docker volume prune -f # only anonymous volumes no container uses
+    - docker builder prune -af --keep-storage 3GB
+    - df -h /cache
 
 lint:python:
   extends: .python-rules
