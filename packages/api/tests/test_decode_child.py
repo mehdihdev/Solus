@@ -64,6 +64,8 @@ def _tdc_has_landlock() -> bool:
 _TDC_SANDBOX = pytest.mark.skipif(
     sys.platform != "linux" or not _tdc_has_seccomp(), reason="no seccomp on this platform"
 )
+# The filter's program holds this system's own errno values, and installing it needs prctl.
+_TDC_LINUX = pytest.mark.skipif(sys.platform != "linux", reason="the filter is built for Linux")
 _TDC_NOT_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="the decoder never runs as root")
 _TDC_LANDLOCK = pytest.mark.skipif(
     not _tdc_has_landlock(), reason="this kernel has no Landlock: the decoder refuses to run"
@@ -323,6 +325,7 @@ def _tdc_digest(program: Program) -> tuple[int, str]:
     return len(program), hashlib.sha256(repr(program).encode()).hexdigest()
 
 
+@_TDC_LINUX
 @pytest.mark.parametrize("machine", _TDC_MACHINES)
 def test_the_decoder_s_filter_refuses_every_metadata_name_and_keeps_its_exec(
     machine: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -336,6 +339,7 @@ def test_the_decoder_s_filter_refuses_every_metadata_name_and_keeps_its_exec(
     assert _tdc_verdict(program, _TDC_EXECVE[machine], audit) == _TDC_ALLOW
 
 
+@_TDC_LINUX
 @pytest.mark.parametrize("machine", _TDC_MACHINES)
 def test_every_other_verdict_of_the_decoder_s_filter_is_the_one_before(
     machine: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -356,6 +360,7 @@ def test_every_other_verdict_of_the_decoder_s_filter_is_the_one_before(
     assert changed == {c for c in cases if c[0] in meta and c[1] == audit}
 
 
+@_TDC_LINUX
 @pytest.mark.parametrize("machine", _TDC_MACHINES)
 def test_the_decoder_s_own_filter_is_pinned(
     machine: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -364,6 +369,7 @@ def test_the_decoder_s_own_filter_is_pinned(
     assert _tdc_digest(program) == _TDC_GOLDEN[machine]
 
 
+@_TDC_LINUX
 def test_the_self_test_asks_for_the_cage_a_decode_asks_for(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

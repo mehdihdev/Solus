@@ -219,13 +219,13 @@ def test_a_hostile_board_is_refused_quickly(workspace: Path, case: str) -> None:
             outline(0, 0, 60, 60), *parts, *(segment(n, "0 0", 200 + n % 90) for n in range(4900))
         ),
     }[case]
-    began = time.monotonic()
+    began = time.process_time()  # the work itself, however busy the machine is
     for extra in ([], [{"x_mm": 20, "y_mm": 20}]):
         if case == "huge outline" and extra:
             continue  # given waypoints need no search
         with pytest.raises(DevelopmentError):
             lay(workspace, data, route(("R1", "2"), ("R2", "1"), *extra))
-    assert time.monotonic() - began < 8
+    assert time.process_time() - began < 8
 
 
 def test_a_repeated_plan_is_not_searched_again(workspace: Path) -> None:

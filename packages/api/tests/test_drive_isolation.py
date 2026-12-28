@@ -340,6 +340,6 @@ async def test_only_my_own_dry_run_lets_me_drive_a_plan_and_the_run_gets_its_ste
 
     monkeypatch.setattr(wiring, "DriveExecutor", Fake)
     await tool.invoke(stored)
-    assert len(seen["steps"]) == len(plan.ops)
+    assert len(seen["steps"]) == 5  # each sketch goes with its feature (SOLUSDEV-332)
     assert seen["budget"].max_actions > Budget().max_actions
     assert seen["target"].site == "cad.onshape.com"
