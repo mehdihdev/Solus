@@ -6,8 +6,8 @@ balancer, WAF, the API and worker on Fargate, alarms and the audit trail. Stagin
 
 **Nothing is applied without a human's go-ahead** on the plan.
 
-**Status, 2026-12-28:** steps 1 and 2 are applied, the certificate is issued, and image `721eb855483e` is in
-ECR. The services are planned (10 to add) and wait for approval.
+**Status, 2026-12-28:** all three steps are applied. The API and worker run image `721eb855483e` and pass
+`/readyz` on the load balancer. `api.solusforge.com` still points at staging until its DNS record changes.
 
 ## Apply it
 
