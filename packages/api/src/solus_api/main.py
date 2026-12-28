@@ -97,6 +97,7 @@ from solus_api.routers import (
     code_environment,
     code_processes,
     connections,
+    design_reports,
     edges,
     entities,
     events,
@@ -740,6 +741,7 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
     app.include_router(code_environment.router)
     app.include_router(code_processes.router)
     app.include_router(board_models.router)
+    app.include_router(design_reports.router)
     app.include_router(hosted.router)
     app.include_router(account_hosted.router)
     app.include_router(artifacts.router)

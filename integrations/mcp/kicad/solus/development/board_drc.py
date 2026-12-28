@@ -70,6 +70,15 @@ def _violations(section: Any) -> list[dict[str, Any]]:
     return result
 
 
+def _ignored(raw: Any) -> list[dict[str, str]]:
+    """The rules this project switched off, as KiCad names them."""
+    checks = [check for check in _list(raw) if isinstance(check, dict)]
+    return [
+        {"key": text(check.get("key"), 120), "description": text(check.get("description"), 400)}
+        for check in checks
+    ]
+
+
 def _unchecked(digest: str, reason: str) -> dict[str, Any]:
     return {
         "checked": False,
@@ -107,6 +116,7 @@ def _summary(body: Any, digest: str, parity: bool) -> dict[str, Any]:
         "schematic_parity_checked": parity,
         "violations": everything[:MAX_LISTED],
         "violations_truncated": len(everything) > MAX_LISTED,
+        "ignored_checks": _ignored(body.get("ignored_checks", [])),
         "degraded": False,
         "reason": None,
     }

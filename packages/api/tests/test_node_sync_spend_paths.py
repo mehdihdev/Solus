@@ -365,10 +365,14 @@ async def test_the_two_reconciles_after_an_approved_write_still_enqueue(
     maker = async_sessionmaker(engine, expire_on_commit=False)
     after_write = sync_enqueuer(request, BackgroundTasks(), app.state.settings, ctx)
     turn = create_turn_sync(request, app.state.settings, ctx, maker)
+    # SOLUSDEV-330: both join the source's one quiet job instead of starting a sync each.
+    app.state.arq_pool = pool = AsyncMock()
     for enqueue in (after_write, turn.enqueue):
         async with maker() as session:
             source = await session.get(Source, world.source)
             assert source is not None
-            assert isinstance(await enqueue(session, source), uuid.UUID)
-    assert _tnssp_dispatch.await_count == 2
+            await enqueue(session, source)
+    jobs = [call.kwargs["_job_id"] for call in pool.enqueue_job.await_args_list]
+    assert len(jobs) == 2 and len(set(jobs)) == 1
+    _tnssp_dispatch.assert_not_awaited()
     assert _tnssp_refusals == []

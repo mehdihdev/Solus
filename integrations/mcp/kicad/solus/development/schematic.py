@@ -1,9 +1,10 @@
 """New-sheet and real-symbol operations with exact read-only planning."""
 
 from dataclasses import asdict
+from pathlib import PurePosixPath
 from typing import Any
 
-from solus.development.commit import parent_directory, read_at, read_schematic
+from solus.development.commit import absent, create_project, lacks_project, read_schematic
 from solus.development.common import (
     entity_uuid,
     finish,
@@ -18,8 +19,9 @@ from solus.development.common import (
     reference as valid_reference,
 )
 from solus.development.geometry import project_pin
-from solus.development.library import LibraryResolver, _pins, installed_library_root
+from solus.development.library import LibraryResolver, _pins, find_symbol, installed_library_root
 from solus.development.models import DevelopmentError, Point, fingerprint, validate_fingerprint
+from solus.development.models import schematic_path as valid_sheet_path
 from solus.development.plan import MutationPlan
 from solus.development.structural import children, document, insert_nodes
 from solus.development.structural import value as node_value
@@ -32,9 +34,12 @@ def create_schematic(
     if expected_absent is not True:
         raise DevelopmentError("already_exists")
     text(title, 120)
-    with parent_directory(workspace(), schematic_path) as (directory, name):
-        if read_at(directory, name) is not None:
-            raise DevelopmentError("already_exists")
+    if not absent(workspace(), valid_sheet_path(schematic_path)):
+        raise DevelopmentError("already_exists")
+    project = []
+    if lacks_project(workspace(), schematic_path):
+        name = PurePosixPath(schematic_path).stem + ".kicad_pro"
+        project = [{"label": "Create KiCad project", "before": None, "after": name}]
     operation = {"operation": "create_schematic", "title": title}
     identity = entity_uuid(schematic_path, None, operation, "sheet")
     proposed = (
@@ -50,13 +55,23 @@ def create_schematic(
         None,
         proposed,
         operation,
-        [{"label": "Create schematic", "before": None, "after": title}],
+        [{"label": "Create schematic", "before": None, "after": title}, *project],
     )
-    return finish(plan, dry_run, [{"kind": "sheet", "uuid": identity}])
+    result = finish(plan, dry_run, [{"kind": "sheet", "uuid": identity}])
+    if project and not dry_run:
+        create_project(workspace().resolve(), schematic_path)
+    return result
 
 
 def get_symbol_definition(library_id: str) -> dict[str, Any]:
-    definition = LibraryResolver(installed_library_root()).resolve(library_id)
+    root = installed_library_root()
+    try:
+        definition = LibraryResolver(root).resolve(library_id)
+    except DevelopmentError as exc:
+        elsewhere = find_symbol(root, library_id) if exc.reason == "library_unavailable" else []
+        if not elsewhere:
+            raise
+        return {"library_id": library_id, "found": False, "installed_as": elsewhere}
     units = sorted({pin.unit for pin in definition.pins})
     return {
         "library_id": library_id,

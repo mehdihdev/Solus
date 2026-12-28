@@ -178,6 +178,8 @@ async def test_a_sol_chat_picture_lives_sixty_days_and_a_handoff_still_one_hour(
 
     render = await made("render_view", "image/png", timedelta(days=59))
     diagram = await made("make_diagram", "image/svg+xml", timedelta(days=30))
+    report = await made("design_report", "application/pdf", timedelta(days=59))
+    old_report = await made("design_report", "application/pdf", timedelta(days=61))
     stale = await made("render_view", "image/png", timedelta(days=61))
     handoff = await made("kicad.export_project", "application/zip", timedelta(hours=2))
     untagged = await made("", "image/png", timedelta(hours=2))
@@ -190,9 +192,10 @@ async def test_a_sol_chat_picture_lives_sixty_days_and_a_handoff_still_one_hour(
         url = f"/api/v1/projects/{project_id}/artifacts/{artifact_id}/content"
         return (await client.get(url, headers=alice_headers)).status_code
 
-    assert [await status(a) for a in (render, diagram, stale, handoff)] == [200, 200, 404, 404]
-    assert await sweep_expired_artifacts(db, store, ttl_seconds=3600) == 3
-    assert [await status(a) for a in (render, diagram)] == [200, 200]
+    assert [await status(a) for a in (render, diagram, report)] == [200, 200, 200]
+    assert [await status(a) for a in (stale, old_report, handoff)] == [404, 404, 404]
+    assert await sweep_expired_artifacts(db, store, ttl_seconds=3600) == 4
+    assert [await status(a) for a in (render, diagram, report)] == [200, 200, 200]
 
 
 async def test_an_upload_cannot_claim_a_chat_picture_tool_to_outlive_the_handoff_ttl(

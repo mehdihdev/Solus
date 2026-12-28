@@ -283,8 +283,11 @@ def test_only_the_gated_dispatcher_reaches_registry_invoke() -> None:
     # SOLUSDEV-331: `design_dry_run.py` invokes only the one live design build tool it is bound
     # to, always with `dry_run: true` forced by Solus code (a hidden scratch build, nothing
     # written); the real build stays the gated, card-parking call.
+    # SOLUSDEV-341: `circuit_simulation.py`'s wrappers are the registered tools themselves and
+    # invoke only the one unconfirmed bridge read (`kicad.simulate_circuit`) they wrap.
     adapters = {
         "agent/tools/board_flash.py",
+        "agent/tools/circuit_simulation.py",
         "agent/tools/design_dry_run.py",
         "agent/tools/gazebo_tools.py",
         "agent/tools/isaac_tools.py",

@@ -50,6 +50,7 @@ import {
   takeSummonScreenshot,
   useSolWindowStore
 } from './solWindowStore'
+import { ReportDialog } from './ReportDialog'
 import { useSolChat, type ChatArtifact, type ChatItem, type SolChat } from './useSolChat'
 import { useBenchFindingFocusStore } from '../bench/findings/benchFindingFocusStore'
 import { FindingTag } from '../bench/findings/FindingTag'
@@ -730,6 +731,20 @@ function anchorIdsFor(
   return layout === 'page' || layout === 'sidebar' ? (pinnedMentionIds ?? []) : null
 }
 
+/** SOLUSDEV-341: `/report` and its pop-up. The pill is too small for one, so it offers neither. */
+function useReportDialog(
+  layout: NonNullable<SolChatProps['layout']>,
+  projectId: string | null
+): { onReport: (() => void) | undefined; dialog: React.ReactNode } {
+  const [open, setOpen] = useState(false)
+  return {
+    onReport: layout === 'pill' ? undefined : () => setOpen(true),
+    dialog: open && projectId && (
+      <ReportDialog projectId={projectId} onClose={() => setOpen(false)} />
+    )
+  }
+}
+
 export function SolChat({
   projectId,
   layout = 'panel',
@@ -757,6 +772,7 @@ export function SolChat({
     [chat]
   )
   const shortcut = useCommandShortcut(chat.items)
+  const report = useReportDialog(layout, projectId)
   const { region, clearRegion, sendWithRegion } = useRegionSend(
     chat,
     anchorIdsFor(layout, pinnedMentionIds)
@@ -812,6 +828,7 @@ export function SolChat({
             regionAttached={region !== null}
             onDismissRegion={clearRegion}
             onSend={sendWithRegion}
+            onReport={report.onReport}
             pill={layout === 'pill'}
             footerStart={pillFooterStart}
             footerEnd={pillFooterEnd}
@@ -821,6 +838,7 @@ export function SolChat({
           />
         }
       />
+      {report.dialog}
     </CommandApprovalContext.Provider>
   )
 }

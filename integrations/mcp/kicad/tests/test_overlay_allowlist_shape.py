@@ -85,6 +85,19 @@ def test_only_the_board_glb_export_returns_a_model() -> None:
     assert entry["reason"].endswith("approved in chat 2026-12-02 (SOLUSDEV-330)")
 
 
+def test_only_the_design_drawings_export_returns_a_document() -> None:
+    """ADR-049: `returns_document` marks the one export whose PDF a design report is made of."""
+    by_name = {tool.name: tool for tool in _parsed().tools}
+    assert {name for name, tool in by_name.items() if tool.returns_document} == {
+        "export_design_drawings"
+    }
+    entry = by_name["export_design_drawings"]
+    assert entry.requires_confirmation is False and entry.returns_image is False
+    assert (entry.reason or "").endswith("approved in chat 2026-12-26 (SOLUSDEV-341)")
+    specs = validate_inventory(_hello(sorted(by_name)), load_allowlist(MCP_ROOT))
+    assert [s.remote_name for s in specs if s.returns_document] == ["export_design_drawings"]
+
+
 def test_read_roster_entries_are_unconfirmed_reads_with_reasons() -> None:
     by_name = {tool.name: tool for tool in _parsed().tools}
     for name in sorted(READ_ROSTER):

@@ -100,6 +100,14 @@ def _transport(handler: Any) -> httpx.MockTransport:
     return httpx.MockTransport(handler)
 
 
+def test_a_document_that_waits_too_long_for_another_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pdf, "LOCK_SECONDS", 0.01)
+    with pdf.PDFIUM_LOCK, pytest.raises(DocumentError, match="try again"):
+        render_pages(b"%PDF-1.7")
+
+
 async def test_fetch_pdf_streams_a_pdf_from_a_public_https_host() -> None:
     body = two_page_pdf()
 

@@ -52,10 +52,11 @@ if TYPE_CHECKING:
     #: Parks a gated call for approval; None when the call is not gated.
     ParkFn = Callable[[_ToolCallHint], Awaitable[ParkedCall | None]]
 import asyncio
+import itertools
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -69,6 +70,7 @@ from solus_api.agent.command_auto import (
     stream_view,
 )
 from solus_api.agent.context import Context, build_context
+from solus_api.agent.design_chain import DesignChain
 from solus_api.agent.deterministic import DeterministicAnswer, answer_first_tier, first_tier_events
 from solus_api.agent.dynamic_gate import (
     flow_unavailable_refusal,
@@ -97,7 +99,13 @@ from solus_api.agent.tools import (
 from solus_api.agent.tools.exec import run_tool
 from solus_api.agent.tools.flash_history import record_tool_history
 from solus_api.agent.turn_budget import BudgetHit, TurnBudget
-from solus_api.agent.turn_limits import GUIDE_MODEL_ROUNDS, GUIDE_TOOL_CALLS, turn_limits
+from solus_api.agent.turn_limits import (
+    GUIDE_MODEL_ROUNDS,
+    GUIDE_TOOL_CALLS,
+    kicad_design_limits,
+    turn_limits,
+)
+from solus_api.bridge.allowlist import is_kicad_design_write
 from solus_api.models import SolMode
 from solus_api.orchestration import bump_complexity, estimate_complexity, gateway
 from solus_api.orchestration.enums import Complexity, InteractionContext, RouteType
@@ -777,9 +785,13 @@ def _internal_only(spec: "BridgeToolSpec") -> bool:
     # The separate general machine.read_file remains confirmation-gated.
     # SOLUSDEV-321 P5 (D2, R125): a `returns_image` export is reached only through
     # `render_view`, which consumes and checks its one artifact; never the model. SOLUSDEV-330:
-    # a `returns_model` export likewise, through the board model route.
+    # a `returns_model` export likewise, through the board model route. ADR-049: a
+    # `returns_document` export likewise, through a design report.
     return (
-        spec.descriptor.name == "machine.read_code_file" or spec.returns_image or spec.returns_model
+        spec.descriptor.name == "machine.read_code_file"
+        or spec.returns_image
+        or spec.returns_model
+        or spec.returns_document
     )
 
 
@@ -929,8 +941,11 @@ def _register_bridge_tools(
     ]:
         registry.register(owned_tool)
 
+    plain = _register_circuit_tools(
+        registry, tools, session_factory, project_id, user_id, hub=graph_hub, store=artifact_store
+    )
     for bridged in _register_board_tools(
-        registry, tools, hardware_local, session_factory, project_id, user_id
+        registry, plain, hardware_local, session_factory, project_id, user_id
     ):
         registered = with_environment_recording(
             _owned_machine_tool(bridged), environments, session_factory, project_id, user_id
@@ -947,6 +962,29 @@ def _register_bridge_tools(
     if design_builds is not None:
         design_builds.extend(tools)
     return environments
+
+
+def _register_circuit_tools(
+    registry: ToolRegistry,
+    tools: "Sequence[Tool]",
+    session_factory: async_sessionmaker[AsyncSession],
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    hub: "LiveHub | None",
+    store: "ArtifactStore | None",
+) -> "list[Tool]":
+    """SOLUSDEV-341 (ADR-048): register the circuit simulation, which also records its runs on the
+    graph, with the tool that charts them; return every other tool."""
+    from solus_api.agent.tools.circuit_simulation import SIMULATE_CIRCUIT, circuit_tools
+
+    for tool in tools:
+        if tool.descriptor.name == SIMULATE_CIRCUIT:
+            for owned in circuit_tools(
+                tool, session_factory, project_id, user_id, hub=hub, store=store
+            ):
+                registry.register(owned)
+    return [tool for tool in tools if tool.descriptor.name != SIMULATE_CIRCUIT]
 
 
 def _register_board_tools(
@@ -1291,6 +1329,9 @@ class AgentRunContext:
     #: stated levels winning); the system prompt's one register line comes from them alone.
     expertise: "Expertise | None" = None
     history: tuple[TurnView, ...] = ()
+    #: SOLUSDEV-341: the text the turn's difficulty is read from, when not the live message
+    #: (`carried_request`). It picks the model tier only; it is never sent as the question.
+    estimate_from: str | None = None
     #: SOLUSDEV-321 P0-T4: the turn's fences use `prompt.conversation_nonce` of this,
     #: so its prompt prefix is byte-stable across the conversation; None mints a fresh one.
     conversation_id: uuid.UUID | None = None
@@ -1716,7 +1757,7 @@ async def _routed_round(
                 query,
                 secret_store=ctx.secret_store,
                 context=ctx.interaction_context,
-                estimate_from=ctx.prompt,
+                estimate_from=ctx.estimate_from or ctx.prompt,
                 complexity=state.complexity,
                 type=state.route_type,
                 conversation=conversation,
@@ -1732,6 +1773,7 @@ async def _routed_round(
                 project_id=ctx.project_id,
                 # SOLUSDEV-326: the round's thought summary streams as `thinking` frames.
                 show_thinking=True,
+                cap_wait_seconds=turn_budget.limits.cap_wait_seconds,
             )
             try:
                 async for event in _round_events(stream, hit, ctx, relay):
@@ -1830,6 +1872,20 @@ async def _opening_events(
         yield event
 
 
+def _rounds(budget: TurnBudget) -> Iterator[int]:
+    """Each round the turn's limits allow, asked again every round: they may grow."""
+    for index in itertools.count():
+        if index >= budget.limits.model_rounds:
+            return
+        yield index
+
+
+def _note_design_edit(budget: TurnBudget, ctx: AgentRunContext, call: ToolCall) -> None:
+    """SOLUSDEV-341: a KiCad design write that ran gives the turn the design's limits."""
+    if call.call_id in ctx.executed_build_calls and is_kicad_design_write(call.tool):
+        budget.limits = kicad_design_limits(budget.limits, ctx.action_mode)
+
+
 class LlmRunner:
     """The real `AgentRunner`: a model chooses the tools, Solus code gates them.
 
@@ -1860,6 +1916,7 @@ class LlmRunner:
             else prompt.new_nonce()
         )
         from solus_api.agent.tools.bench_tool_types import LIST_RUNS, START_SESSION
+        from solus_api.agent.tools.circuit_simulation import SIMULATE_CIRCUIT
         from solus_api.agent.tools.hardware_cards import HARDWARE_CARDS
         from solus_api.agent.tools.hardware_onboarding import LIST_DEVICES
 
@@ -1880,6 +1937,7 @@ class LlmRunner:
             every_action_carded=ctx.force_confirmation,
             bench=LIST_RUNS in offered_names,
             bench_sessions=START_SESSION in offered_names,
+            circuit=SIMULATE_CIRCUIT in offered_names,
         )
         # P1-T5: the model is offered every tool but the ones only the server drives (research).
         # P7: a GUI tool's knowledge note is read for the release on the asker's own machine.
@@ -1906,7 +1964,9 @@ class LlmRunner:
         # The tier the gateway will route this turn at — a finding's or "think harder"'s
         # explicit one, else the estimator's on the live message — so the context budget
         # matches the model that reads it.
-        tier = complexity or estimate_complexity(ctx.prompt, config=orchestration.estimator)
+        tier = complexity or estimate_complexity(
+            ctx.estimate_from or ctx.prompt, config=orchestration.estimator
+        )
         # P1-T3: this turn's ceilings for that tier and what it has spent against them. Counting
         # starts with the planner's tie-break below, so a first-tier answer (no model call at
         # all) leaves every counter at zero.
@@ -2028,7 +2088,6 @@ class LlmRunner:
             config=orchestration,
         )
 
-        limits = turn_budget.limits
         # P1-T5: what the MODEL proposes runs through the gated dispatcher minus the tools only the
         # server drives — a call it makes to one is an unknown tool, never a web query.
         from solus_api.agent.preferences import code_style_of  # P6, R134
@@ -2045,8 +2104,9 @@ class LlmRunner:
             code_style=code_style_of(ctx.engineering_preferences),
         )
         state = _RoundState(complexity, route_type)
+        chain = DesignChain()  # SOLUSDEV-341: several edits to one KiCad file in one reply
         relay = ThinkingRelay()  # SOLUSDEV-326: one thought-summary cap for the whole turn
-        for round_index in range(limits.model_rounds):
+        for round_index in _rounds(turn_budget):
             # P1-T3: this round and its model call counted (a call counts against its own cap),
             # its whole request measured, then the first ceiling the turn has reached. A hit makes
             # this the closing round (no tools) and is announced before it runs; the last round
@@ -2107,7 +2167,9 @@ class LlmRunner:
                 ),
             )
             outcomes: list[ToolOutcome] = []
-            admitted = completion.tool_calls[: limits.tool_calls - turn_budget.tool_calls]
+            admitted = completion.tool_calls[
+                : turn_budget.limits.tool_calls - turn_budget.tool_calls
+            ]
             turn_budget.note_tool_calls(len(admitted))
             outcomes.extend(
                 _limit_outcome(use, ctx.tools) for use in completion.tool_calls[len(admitted) :]
@@ -2125,8 +2187,11 @@ class LlmRunner:
                     args=use.args,
                     call_id=use.id,
                 )
+                call = chain.carry(call)  # before anything shows, gates or records the call
                 yield AgentEvent.tool_call(call, working=ctx.working(call))
                 result = await model_dispatch(call)  # gates, then invokes
+                chain.note(call, result)
+                _note_design_edit(turn_budget, ctx, call)
                 descriptor = next((d for d in offered if d.name == call.tool), None)
                 # Mutation flags still protect Guide; actual Build dispatch
                 # is recorded separately. A parked/refused write must never
@@ -2256,7 +2321,9 @@ class LlmRunner:
         if not ctx.think_harder:
             return None
         estimator = gateway.default_orchestration_config().estimator
-        tier = bump_complexity(estimate_complexity(ctx.prompt, config=estimator))
+        tier = bump_complexity(
+            estimate_complexity(ctx.estimate_from or ctx.prompt, config=estimator)
+        )
         logger.info(
             "think harder: tier=%s user_id=%s project_id=%s",
             tier.value,

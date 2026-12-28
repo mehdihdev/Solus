@@ -93,6 +93,7 @@ class _Round:
     text: str
     provider_items: tuple[dict[str, Any], ...] = ()
     tokens_in: int = 1000
+    tokens_cached_in: int = 0
 
 
 async def _run(

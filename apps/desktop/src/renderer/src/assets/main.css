@@ -920,6 +920,156 @@ button.sol-cite-pill:focus-visible {
   user-select: none;
   transform-origin: center;
 }
+/* SOLUSDEV-341: a PDF in the viewer. Sheets are paper-white on the dark stage. */
+.sol-pdf {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+.sol-pdf-thumbs {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 12px;
+  overflow-y: auto;
+  border-right: 1px solid var(--bd);
+}
+.sol-pdf-thumb {
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mut);
+  font: 11px var(--font-mono);
+  cursor: pointer;
+}
+.sol-pdf-thumb:hover,
+.sol-pdf-thumb:focus-visible {
+  outline: none;
+  border-color: var(--bd);
+}
+.sol-pdf-thumb[aria-current] {
+  border-color: var(--acc);
+  color: var(--tx);
+}
+.sol-pdf-view {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+.sol-pdf-view:focus-visible {
+  outline: 1px solid var(--acc);
+  outline-offset: -1px;
+}
+.sol-pdf-page {
+  width: max-content;
+  min-width: 100%;
+  box-sizing: border-box;
+  display: grid;
+  justify-items: center;
+  padding: 12px 24px;
+}
+.sol-pdf-canvas {
+  display: block;
+  background: #fff;
+}
+.sol-pdf-canvas[data-failed] {
+  background: repeating-linear-gradient(45deg, #fff 0 10px, #e8d9d8 10px 20px);
+}
+.sol-pdf-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mut);
+  font: 11.5px var(--font-mono);
+}
+.sol-pdf-zoom > span {
+  min-width: 38px;
+  text-align: center;
+}
+.sol-report-body {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--tx);
+  font: 13px var(--font-ui);
+}
+.sol-report-body p {
+  margin: 0;
+}
+.sol-report-body .sol-report-note {
+  color: var(--mut);
+  font-size: 11.5px;
+}
+.sol-report-body progress {
+  width: min(320px, 100%);
+  height: 4px;
+  accent-color: var(--acc);
+}
+.sol-report-designs {
+  width: min(420px, 100%);
+  max-height: 60%;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  background: var(--sur);
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+}
+.sol-artifact-pdf {
+  background: transparent;
+  cursor: pointer;
+}
+.sol-artifact-pdf:hover,
+.sol-artifact-pdf:focus-visible {
+  outline: none;
+  border-color: var(--acc);
+}
+.sol-command-list {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--sur);
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+.sol-command-list li {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.sol-command-list li[aria-selected='true'] {
+  background: var(--sur2);
+}
+.sol-command-list li[aria-disabled='true'] {
+  cursor: default;
+}
+.sol-command-name {
+  color: var(--tx);
+  font: 12.5px var(--font-mono);
+}
+.sol-command-hint {
+  color: var(--mut);
+  font: 11.5px var(--font-ui);
+}
 .sol-viewer-note {
   position: absolute;
   inset: auto 0 45% 0;

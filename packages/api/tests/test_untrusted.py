@@ -12,6 +12,7 @@ from solus_api.agent.tools.untrusted import (
     UNTRUSTED_TEXT_CAP,
     contains_ref,
     pending_secret_start,
+    redact_project_listing,
     redact_text,
     redact_value,
     schema_oversized,
@@ -755,3 +756,27 @@ def test_the_bypass_rules_stay_linear_on_crafted_input() -> None:
         redact_text(text)
         pending_secret_start(text)
         assert time.monotonic() - start < 1.0
+
+
+@pytest.mark.parametrize(
+    ("path", "kept"),
+    [
+        ("robotics-projects/arm-v2/SensorBoards/bme280-qwiic/bme280-qwiic.kicad_pro", True),
+        ("boards/a8Kq2ZxW9vLm4Rt7Yp1Nc6Bd3Fg5Hj0QsUeTiOwX.kicad_pro", False),
+        ("boards/../a8Kq2ZxW9vLm4Rt7Yp1Nc6Bd3Fg5Hj0Q/x.kicad_pro", False),
+        ("robotics-projects/arm-v2/SensorBoards/bme280-qwiic/bme280-qwiic.env", False),
+        ("robotics-projects/arm-v2/SecretBoards/bme280-qwiic/bme280-qwiic.kicad_pro", False),
+    ],
+)
+def test_only_a_plain_project_path_is_spared_in_a_project_listing(path: str, kept: bool) -> None:
+    row = {"relative_path": path, "note": path, "api_key": "x"}
+    listed = redact_project_listing({"result": [row, "other"]})
+    assert listed["result"][0]["relative_path"] == (path if kept else REDACTED)
+    assert listed["result"][0]["note"] == REDACTED
+    assert listed["result"][0]["api_key"] == REDACTED and listed["result"][1] == "other"
+
+
+def test_a_listing_that_is_no_listing_is_redacted_as_anything_else() -> None:
+    values: tuple[object, ...] = (None, [], {"result": "x"}, {"other": 1})
+    for value in values:
+        assert redact_project_listing(value) == redact_value(value)

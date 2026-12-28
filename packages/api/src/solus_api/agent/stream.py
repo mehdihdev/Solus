@@ -91,7 +91,7 @@ AnswerSource = Literal["graph"]
 #: Tools whose successful result may carry an artifact reference. Fixed by Solus
 #: code: a result shaped like an artifact from any other tool emits nothing.
 #: `render_view` carries one only when the person asked to see the render (SOLUSDEV-321 P5).
-ARTIFACT_TOOLS: frozenset[str] = frozenset({"make_diagram", "render_view"})
+ARTIFACT_TOOLS: frozenset[str] = frozenset({"make_diagram", "render_view", "show_simulation"})
 _ARTIFACT_KEYS = ("artifact_id", "uri", "media_type")
 
 

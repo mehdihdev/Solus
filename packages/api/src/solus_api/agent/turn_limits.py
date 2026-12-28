@@ -1,6 +1,6 @@
 """Hard server-owned ceilings, selected only from a validated action mode and routing tier."""
 
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, replace
 from typing import Final
 
 from solus_api.agent.modes import ActionMode
@@ -53,16 +53,18 @@ GUIDE_TOOL_CALLS: Final = 8
 #: authoring (add_feature references, create_sketch, move_instance, four mate types: 25,778,
 #: 27,000), measured without the bench. The merge of main (the bench) into the Onshape branch
 #: (2026-12-03) puts both tool sets in one registry: 31,186 measured, so 27,000 -> 32,000.
+#: Main had since grown to 32,538 (found by SOLUSDEV-341): 33,000.
 #: `tests/test_sol_turn_limits.py` re-measures it and fails when the default no longer covers
 #: the measurement or sits more than 2,000 tokens above it.
-FIXED_PROMPT_TOKENS: Final = 32_000
+FIXED_PROMPT_TOKENS: Final = 33_000
 
 
 @dataclass(frozen=True, slots=True)
 class TurnLimits:
     """What one turn may spend. `max_input_tokens` caps each round's whole request, not the turn's
     sum; `max_model_calls` counts every gateway call carrying the turn's id (the rounds, the
-    planner's tie-break, a screen read); the web caps are the research tool's (P1-T5)."""
+    planner's tie-break, a screen read); the web caps are the research tool's (P1-T5).
+    `cap_wait_seconds` is how long a round waits for the per-minute model-call cap."""
 
     model_rounds: int
     tool_calls: int
@@ -72,6 +74,7 @@ class TurnLimits:
     max_model_calls: int
     web_searches: int
     web_fetches: int
+    cap_wait_seconds: int = gateway.SHORT_CAP_WAIT_SECONDS
 
 
 #: Model rounds, tool calls, wall-clock seconds and model calls (the rounds plus room for the
@@ -80,6 +83,9 @@ _MODE_CEILINGS: Final = {
     ActionMode.GUIDE: (GUIDE_MODEL_ROUNDS, GUIDE_TOOL_CALLS, 120.0, 6),
     ActionMode.DO: (16, 24, 300.0, 18),
 }
+#: SOLUSDEV-341 (ADR-048): the same four once a Build turn has edited a KiCad design. One small
+#: board is about 40 writes with their reads, and its circuit is simulated after each.
+_KICAD_DESIGN_CEILINGS: Final = (48, 80, 900.0, 50)
 #: (searches, fetches) by tier. A trivial turn gets the standard pair; whether it may spend them
 #: is the research gate's call (P1-T5: an explicit ask, `/web`, or an MPN-shaped missing term).
 _WEB_CAPS: Final = {
@@ -111,15 +117,41 @@ def turn_limits(
     rounds, tools, seconds, model_calls = _MODE_CEILINGS[mode]
     searches, fetches = _WEB_CAPS[tier]
     config = gateway.default_orchestration_config()
-    one_result = estimate_tokens("x" * TOOL_RESULT_CAP, config=config.type_estimator)
     return TurnLimits(
         rounds,
         tools,
         seconds,
         max_input_tokens=config.context_budget.total_for(tier)
         + (FIXED_PROMPT_TOKENS if fixed_tokens is None else fixed_tokens)
-        + tools * one_result,
+        + tools * _one_result(),
         max_model_calls=model_calls,
         web_searches=searches,
         web_fetches=fetches,
+    )
+
+
+def _one_result() -> int:
+    """The tokens of one default-size tool result."""
+    config = gateway.default_orchestration_config().type_estimator
+    return estimate_tokens("x" * TOOL_RESULT_CAP, config=config)
+
+
+def kicad_design_limits(limits: TurnLimits, mode: ActionMode) -> TurnLimits:
+    """`limits` for a Build turn that has edited a KiCad design; unchanged in Guide. The input cap
+    grows by one default-size result per tool call gained, as `turn_limits` sizes it. The web caps
+    and every credit and spending cap stay as they are."""
+    if mode is not ActionMode.DO:
+        return limits
+    rounds, tools, seconds, model_calls = _KICAD_DESIGN_CEILINGS
+    gained = max(tools - limits.tool_calls, 0)
+    return replace(
+        limits,
+        model_rounds=rounds,
+        tool_calls=tools,
+        timeout_seconds=seconds,
+        max_model_calls=model_calls,
+        max_input_tokens=limits.max_input_tokens + gained * _one_result(),
+        # A design's rounds are quick reads and writes, more than the cap allows a minute. The
+        # cap stands; the turn waits its window out, inside its own clock (live 2026-12-23).
+        cap_wait_seconds=gateway.default_orchestration_config().limits.frequency_window_seconds,
     )

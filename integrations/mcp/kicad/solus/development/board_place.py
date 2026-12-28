@@ -1,16 +1,20 @@
 """`place_footprints`: move, rotate and flip named footprints; nothing else about them changes."""
 
+import math
 from typing import Any
 
 from solus.development.board_common import original_board
+from solus.development.board_courtyard import first_overlap
 from solus.development.board_inputs import (
     batch,
     board_reference,
     coordinate,
     exact_keys,
     quarter_turn,
+    shown_reference,
 )
-from solus.development.board_model import FootprintView, footprints
+from solus.development.board_model import FootprintView, footprints, outline_bounds
+from solus.development.board_router import pad_shape
 from solus.development.board_structural import replace_board_nodes
 from solus.development.common import finish, format_number
 from solus.development.footprint_transform import place_footprint
@@ -27,6 +31,26 @@ def _pose(x: float, y: float, rotation: float, side: str) -> str:
 def _kept(view: FootprintView) -> tuple[Any, ...]:
     pads = sorted((p.number, p.net or "", p.identity or "") for p in view.pads)
     return (view.reference, view.identity, view.library_id, view.value, pads)
+
+
+def _past_the_edge(board: bytes, placed: list[FootprintView]) -> list[dict[str, Any]]:
+    """A row for each part with a pad over the outline: said, not refused, since an edge
+    connector is meant to be there."""
+    bounds = outline_bounds(board)
+    if bounds is None:
+        return []
+    rows = []
+    for view in placed:
+        over = [
+            pad.number
+            for pad in view.pads
+            for left, top, right, bottom in [pad_shape(pad).box(0.0)]
+            if left < bounds[0] or top < bounds[1] or right > bounds[2] or bottom > bounds[3]
+        ]
+        if over:
+            after = f"{len(over)} of its pads reach past the board outline"
+            rows.append({"label": f"Edge {view.reference}", "before": None, "after": after})
+    return rows
 
 
 def place_footprints(
@@ -69,5 +93,14 @@ def place_footprints(
     after = footprints(proposed)
     if any(_kept(views[e["reference"]]) != _kept(after[e["reference"]]) for e in normalized):
         raise DevelopmentError("guard_failed")
+    clash = first_overlap(proposed, replacements)
+    if clash is not None:
+        apart = math.ceil(clash.by_mm * 100) / 100
+        raise DevelopmentError(
+            "courtyards_overlap",
+            f"{shown_reference(clash.first)} and {shown_reference(clash.second)}, "
+            f"by {format_number(apart)} mm",
+        )
+    rows += _past_the_edge(proposed, [after[entry["reference"]] for entry in normalized])
     operation = {"operation": "place_footprints", "placements": normalized}
     return finish(MutationPlan.build(path, original, proposed, operation, rows), dry_run, [])

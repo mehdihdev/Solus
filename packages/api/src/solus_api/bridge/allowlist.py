@@ -97,6 +97,8 @@ _DRY_RUN_TOOLS: Final = _COMPLETE_PREVIEW_TOOLS | frozenset(
 _RESULT_CAPS: Final = {
     "freecad.inspect_step": 16_000,
     "freecad.inspect_document": 16_000,
+    # SOLUSDEV-341: up to 24 checks with their limits, plus what was left out.
+    "kicad.simulate_circuit": 8_000,
 }
 
 
@@ -108,6 +110,11 @@ def result_cap(composed_name: str) -> int | None:
 def requires_complete_preview(composed_name: str) -> bool:
     """Solus-owned policy: argument-only approval cannot authorize these writes."""
     return composed_name in _COMPLETE_PREVIEW_TOOLS
+
+
+def is_kicad_design_write(composed_name: str) -> bool:
+    """A reviewed write to a KiCad schematic or board: it raises the turn's limits."""
+    return composed_name in _COMPLETE_PREVIEW_TOOLS and composed_name.startswith("kicad.")
 
 
 def supports_dry_run(composed_name: str) -> bool:
@@ -147,6 +154,10 @@ class AllowedTool(BaseModel):
     #: artifact. Solus-authored, never offered to the model: the board model route calls it and
     #: reads its artifact through `bridge.service.consume_tool_model`, which checks the bytes.
     returns_model: bool = False
+    #: SOLUSDEV-341 (ADR-049): the tool answers with a PDF of drawings uploaded as this call's one
+    #: artifact. Solus-authored, never offered to the model: a design report calls it and reads the
+    #: artifact through `bridge.service.consume_tool_document`, which checks the bytes.
+    returns_document: bool = False
 
     @model_validator(mode="after")
     def _destructive_needs_reason(self) -> Self:
@@ -261,6 +272,8 @@ class BridgeToolSpec:
     returns_image: bool = False
     #: From `AllowedTool.returns_model`: only such a tool's artifact is ever read as a 3D model.
     returns_model: bool = False
+    #: From `AllowedTool.returns_document`: only such a tool's artifact is ever read as drawings.
+    returns_document: bool = False
 
 
 def _skip_advertised(server: str, name: str, reason: str) -> None:
@@ -331,6 +344,7 @@ def validate_inventory(hello: HelloData, allowlist: BridgeAllowlist) -> tuple[Br
                     internal=advertised.server in allowlist.internal,
                     returns_image=allowed.returns_image,
                     returns_model=allowed.returns_model,
+                    returns_document=allowed.returns_document,
                 )
             )
     return tuple(specs)

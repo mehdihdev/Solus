@@ -51,6 +51,11 @@ def board_reference(value: Any) -> str:
     return value
 
 
+def shown_reference(value: str) -> str:
+    """A reference read from the board file, for a refusal's text: only one a caller could name."""
+    return value if _REFERENCE.fullmatch(value) else "another part"
+
+
 def pad_number(value: Any) -> str:
     if not isinstance(value, str) or not _PAD_NUMBER.fullmatch(value):
         raise DevelopmentError("unsupported_value")

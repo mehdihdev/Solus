@@ -24,17 +24,30 @@ runs no Python tests.
 
 ## Pipeline split
 
-| Pipeline            | Jobs                                                                              |
-| ------------------- | --------------------------------------------------------------------------------- |
-| Merge request       | Relevant Python lint/type checks, Node lint/type checks/tests; secret scan        |
-| Main                | `build:api-image` → `deploy:staging` only                                         |
-| Tag                 | Python lint/type checks, Node lint/type checks/tests, full secret scan; no deploy |
-| Feature-branch push | No duplicate branch pipeline                                                      |
+| Pipeline            | Jobs                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------- |
+| Merge request       | Runner cleanup; relevant Python and Node lint/type checks, Node tests; secret scan |
+| Main                | `build:api-image` → `deploy:staging` only                                          |
+| Tag                 | Python lint/type checks, Node lint/type checks/tests, full secret scan; no deploy  |
+| Feature-branch push | No duplicate branch pipeline                                                       |
 
 Verified GitLab project safeguards: `main` rejects direct pushes; merging requires
 a successful pipeline; skipped pipelines cannot merge. Keep these settings in
 place. Changes to CI run both validation groups; Python scripts and the root
 Vitest configuration are also covered by the appropriate change filters.
+
+## Runner disk
+
+One small machine runs every pipeline and nothing else cleans it. Each lockfile change leaves the
+previous dependency cache behind and each main build leaves a tagged image. On 2026-12-28 that
+filled the disk (pipeline 3255581047): `lint:node` could not save its cache, 919 of 925 test files
+failed to load with `ENOSPC`, and `typecheck:node` ended as a runner system failure.
+
+`clean:runner` now goes first in merge request and tag pipelines. It removes caches not written for
+7 days, half-written caches, images older than 72 hours that no container uses, unused anonymous
+volumes, and image build layers beyond 3 GB. It prints the free space before and after, and never
+fails the pipeline. If the disk is too full for even this job to start, clean the machine by hand
+with `docker image prune -af` and `docker volume prune -af`; both only cost a re-download.
 
 ## September 6 evidence and changes (historical)
 

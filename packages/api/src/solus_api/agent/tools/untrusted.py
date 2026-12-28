@@ -347,6 +347,42 @@ def redact_value(value: Any, *, allowed_paths: frozenset[str] = frozenset()) -> 
     return value
 
 
+#: SOLUSDEV-341: the tool whose rows name the folder's KiCad projects by workspace-relative path.
+PROJECT_LISTING_TOOL: Final = "kicad.list_projects"
+_PROJECT_SUFFIX: Final = ".kicad_pro"
+
+
+def _listed_project_path(value: object) -> bool:
+    """Whether `value` is a plain relative path to a KiCad project, judged folder by folder: a
+    path of ordinary names is long and varied enough to look like one key when judged whole."""
+    if not isinstance(value, str) or len(value) > 400 or not value.endswith(_PROJECT_SUFFIX):
+        return False
+    parts = value.removesuffix(_PROJECT_SUFFIX).split("/")
+    return not _names_provider_key(value) and all(
+        re.fullmatch(r"[A-Za-z0-9_. -]+", part) is not None
+        and part not in {".", ".."}
+        and _SECRET_KEY.search(part) is None
+        and not _entropic_token(part)
+        for part in parts
+    )
+
+
+def redact_project_listing(value: Any) -> Any:
+    """`redact_value` for a project listing, keeping the `relative_path` of each row that is a
+    plain project path. Every other field, and any other path, is redacted as anywhere."""
+    redacted = redact_value(value)
+    rows = value.get("result") if isinstance(value, dict) else None
+    if not isinstance(rows, list):
+        return redacted
+    kept = [
+        {**safe, "relative_path": row["relative_path"]}
+        if isinstance(row, dict) and _listed_project_path(row.get("relative_path"))
+        else safe
+        for row, safe in zip(rows, redacted["result"], strict=True)
+    ]
+    return {**redacted, "result": kept}
+
+
 #: The words that make `<label> = value` / `<label>: value` a secret assignment.
 #: A label pattern, not a credential (hence the S105 waiver).
 _SECRET_LABEL_CORE: Final = (

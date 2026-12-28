@@ -12,14 +12,20 @@ MAX_SCHEMATIC_BYTES = 8 * 1024 * 1024
 class DevelopmentError(Exception):
     """A safe stable reason, without paths or design contents."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, detail: str = "") -> None:
         self.reason = reason
+        #: Which of the caller's own arguments it was, already validated (`J1.3 to R1.2`).
+        self.detail = detail
         super().__init__(reason)
 
 
 def fingerprint(data: bytes) -> str:
     digest = hashlib.sha256(data).hexdigest()
     return ":".join(digest[index : index + 16] for index in range(0, 64, 16))
+
+
+#: What a caller expects when the project has no board file yet: the fingerprint of nothing.
+NO_BOARD_FINGERPRINT = "e3b0c44298fc1c14:9afbf4c8996fb924:27ae41e4649b934c:a495991b7852b855"
 
 
 def validate_fingerprint(value: Any) -> str:

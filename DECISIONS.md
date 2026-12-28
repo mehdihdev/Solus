@@ -1646,3 +1646,32 @@ robot holds.
 **Consequences:** about 15 Onshape calls for a mount (60 or more one feature per card), with no calls per dry run. A local preview can differ from Onshape on fillet or sketch-solver details; SOL's check after the build catches this.
 
 **Rejected:** one Solus FeatureScript custom feature per plan (atomic and cheapest, but one opaque feature instead of editable sketches); building on a temporary branch and merging (atomic, but leaves a version in document history and costs extra calls); FreeCAD as the Onshape preview engine (every Onshape user would need FreeCAD).
+
+## ADR-048: Circuit simulation inside KiCad design (SOLUSDEV-341)
+
+**Status:** Accepted 2026-12-23 (SOLUSDEV-341; approved in-chat against the concrete text below, with the engine order set by the human's answer "LTspice first").
+
+**Context:** SOL edits schematics and boards but could not check that the circuit works. The server-side ngspice job (SOLUSDEV-321) runs only as a queued job, needs a binary the deployment must install, and refuses any schematic that holds an IC, because KiCad exports an IC without a model as a bare stub.
+
+**Decision:**
+
+1. New read-only tool `kicad.simulate_circuit`, no card. It writes nothing to the workspace.
+2. It runs on the user's machine, in a separate short-lived process. LTspice runs the circuit when it is installed at its standard path. Otherwise, or when LTspice fails, the ngspice library inside the pinned KiCad install runs it. CPU, memory, time and output are capped. The result always names the engine that ran.
+3. The model never writes SPICE. It sends a typed test bench: supplies, loads, signals, limits. Solus builds the circuit from the schematic's nets and values through a closed grammar. Models come only from Solus's own library.
+4. A part with no model is never guessed. The result lists it as not simulated, and a check that depends on it cannot pass.
+5. With a board, routed copper adds trace resistance, so voltage drop is checked too.
+6. After each SOL edit, the last test bench re-runs and its verdict is added to the edit's result. A simulation failure never blocks the edit.
+7. SOL fixes failed checks through the normal gated edit tools and says what it changed.
+8. Runs are recorded on the graph when the design is a synced source. Charts are drawn by Solus and shown in chat on request.
+
+**Consequences:** simulation needs no install for any KiCad user. Results can differ slightly between teammates who have LTspice and those who do not, so the engine is part of every result. Loading KiCad's library and launching LTspice are declared sandbox-posture changes of the fork, which trigger a PROVENANCE re-review. The server-side ngspice job (SOLUSDEV-321) stays as it is.
+
+**Rejected:** running these simulations on the server (not real time, and the deployment would have to install a simulator); letting the model write SPICE text (CLAUDE.md §7: model output never becomes a directive a program executes).
+
+---
+
+## ADR-049: Design report PDF (SOLUSDEV-341)
+
+**Status:** Accepted 2026-12-26 (SOLUSDEV-341; approved in-chat against the concrete text below).
+
+**Decision:** `/report` builds a design report on the server from read-only exports run by the user's own companion. It makes no model call. Every value comes from KiCad or the simulator, and a missing value is shown as not set. The report describes the design and never claims compliance with an IPC standard. It does not replace fabrication files.

@@ -52,6 +52,8 @@ class BridgeSession:
     inflight: dict[str, asyncio.Future[ToolResult]] = field(default_factory=dict)
     # Exact safe requested paths, scoped to one machine.write_file invocation.
     write_paths: dict[str, str] = field(default_factory=dict)
+    #: SOLUSDEV-341: in-flight calls that list the folder's projects (their paths are judged so).
+    listings: set[str] = field(default_factory=set)
     output_sinks: dict[str, OutputSink] = field(default_factory=dict)
     output_limits: dict[str, tuple[int, int]] = field(default_factory=dict)
     # BRG-03: the last status snapshot (advisory, UI-facing; dies with the session).

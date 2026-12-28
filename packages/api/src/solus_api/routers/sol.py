@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from solus_api.agent.cards import working_line
+from solus_api.agent.carried_request import request_to_estimate
 from solus_api.agent.command_gate import completion_events
 from solus_api.agent.confirmations import (
     ParkedCall,
@@ -87,7 +88,8 @@ from solus_api.agent.tools.knowledge import load_knowledge_notes, with_knowledge
 from solus_api.agent.tools.shapes import ToolCall, ToolError, ToolErrorCode, ToolResult
 from solus_api.agent.tools.untrusted import call_display_paths, redact_text, redact_value
 from solus_api.agent.turn_context import with_conversation
-from solus_api.agent.turn_limits import turn_limits
+from solus_api.agent.turn_limits import kicad_design_limits, turn_limits
+from solus_api.bridge.allowlist import is_kicad_design_write
 from solus_api.bridge.registry import BridgeSessionRegistry
 from solus_api.contracts.action_gate import BenchNotice, DeviceNotice, QuestionAnswer
 from solus_api.core.errors import APIError
@@ -820,14 +822,15 @@ async def _bounded_await(awaitable: Any, seconds: float) -> Any:
 
 
 async def _bounded_events(
-    stream: AsyncIterator[AgentEvent], seconds: float
+    stream: AsyncIterator[AgentEvent], seconds: Callable[[], float]
 ) -> AsyncIterator[AgentEvent]:
-    deadline = asyncio.get_running_loop().time() + seconds
+    """The stream's events until `seconds()` after the start, asked again for each event: a KiCad
+    design turn's allowance grows once it has edited the design (SOLUSDEV-341)."""
+    clock = asyncio.get_running_loop().time
+    started = clock()
     while True:
         try:
-            event = await _bounded_await(
-                anext(stream), deadline - asyncio.get_running_loop().time()
-            )
+            event = await _bounded_await(anext(stream), started + seconds() - clock())
         except StopAsyncIteration:
             return
         yield event
@@ -917,6 +920,28 @@ class _TurnTranscript:
             self.final_text = event.data["content"]
         return True
 
+    def is_kicad_write(self, event: AgentEvent) -> bool:
+        """Whether `event` is the result of a KiCad design write (parked or run)."""
+        if event.type is not AgentEventType.TOOL_RESULT:
+            return False
+        call = self.pending.get(event.data["call_id"], {})
+        return is_kicad_design_write(str(call.get("tool", "")))
+
+
+class _TurnBounds:
+    """The turn's ceilings at the stream: the mode's, or a KiCad design turn's once it has edited
+    the design (SOLUSDEV-341), as the runner's own budget does."""
+
+    def __init__(self, mode: ActionMode) -> None:
+        self._mode = mode
+        self.limits = turn_limits(mode)
+
+    def seconds(self) -> float:
+        return self.limits.timeout_seconds
+
+    def raise_for_kicad_design(self) -> None:
+        self.limits = kicad_design_limits(self.limits, self._mode)
+
 
 def _note_parked(
     parked: Iterable[ParkedCall], parked_tools: set[str], parked_ids: dict[str, str]
@@ -978,16 +1003,22 @@ async def _run_and_persist(
     #: M184: each parked card's tool, kept as the card is popped (the drained list names none).
     parked_tools: set[str] = set()
     parked_ids: dict[str, str] = {}
-    limits = turn_limits(ctx.action_mode)
+    bounds = _TurnBounds(ctx.action_mode)
     stream = runner.run(ctx)
     try:
         try:
-            async with asyncio.timeout(limits.timeout_seconds):
-                async for event in _bounded_events(stream, limits.timeout_seconds):
+            started = asyncio.get_running_loop().time()
+            async with asyncio.timeout(bounds.seconds()) as clock:
+                async for event in _bounded_events(stream, bounds.seconds):
                     answered = {**answered, **persisted_answer(event, answered)}
-                    if not transcript.record(event, limits.tool_calls):
+                    if not transcript.record(event, bounds.limits.tool_calls):
                         aborted = "loop_limit"
                         break
+                    if transcript.is_kicad_write(event) and (
+                        event.data["call_id"] in ctx.executed_build_calls
+                    ):
+                        bounds.raise_for_kicad_design()
+                        clock.reschedule(started + bounds.seconds())
                     yield format_sse(event)
                     for frame in _drain_parked(parked, parked_tools, parked_ids):
                         yield frame
@@ -1559,6 +1590,9 @@ async def post_message(
         robot_id=body.robot_id,
         history_entity_ids=prior_tool_entity_ids(prior),
         history=history,
+        estimate_from=request_to_estimate(
+            content, [(t.role.value, t.content, t.attrs) for t in prior]
+        ),
         # SOLUSDEV-321 P0-T4: the turn fences with this conversation's own token, so
         # its prompt prefix is byte-stable across turns (provider prompt caches hit).
         conversation_id=conversation_id,

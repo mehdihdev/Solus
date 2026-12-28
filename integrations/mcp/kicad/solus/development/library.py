@@ -14,6 +14,7 @@ from solus.development.structural import children, value
 from solus.write.sexpr import Node, SExprSyntaxError, parse, tokenize
 
 MAX_LIBRARY_BYTES = 32 * 1024 * 1024
+MAX_SYMBOL_MATCHES = 5
 
 
 @dataclass(frozen=True)
@@ -230,6 +231,8 @@ def _inheritance(blocks: dict[str, bytes], name: str) -> list[bytes]:
     visited: set[str] = set()
     current = name
     while True:
+        if not chain and current not in blocks:
+            raise DevelopmentError("library_unavailable")
         if current in visited or len(visited) >= 32 or current not in blocks:
             raise DevelopmentError("unsupported_symbol")
         visited.add(current)
@@ -244,6 +247,30 @@ def _inheritance(blocks: dict[str, bytes], name: str) -> list[bytes]:
             raise DevelopmentError("unsupported_symbol")
         current = value(parent[0])
     return chain
+
+
+def find_symbol(root: Path, library_id: object) -> list[str]:
+    """Installed ids whose symbol name is exactly the one asked for, ignoring letter case.
+
+    For a right part in a wrong library. The name is matched as literal bytes at the depth KiCad
+    writes a library's own symbols; the answers come from the installation, never from a design.
+    """
+    if not isinstance(library_id, str) or library_id.count(":") != 1:
+        return []
+    library, name = library_id.split(":")
+    if not all(re.fullmatch(r"[A-Za-z0-9_.+-]{1,128}", part) for part in (library, name)):
+        return []
+    if library in (".", ".."):
+        return []
+    pattern = re.compile(rb'^\t\(symbol "(' + re.escape(name.encode()) + rb')"', re.I | re.M)
+    found: list[str] = []
+    for path in sorted(root.glob("*.kicad_sym")):
+        if path.is_symlink() or path.stat().st_size > MAX_LIBRARY_BYTES:
+            continue
+        found += [f"{path.stem}:{hit.decode()}" for hit in pattern.findall(path.read_bytes())]
+        if len(found) >= MAX_SYMBOL_MATCHES:
+            break
+    return found[:MAX_SYMBOL_MATCHES]
 
 
 def _native_library_roots() -> list[Path]:

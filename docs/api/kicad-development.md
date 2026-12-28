@@ -121,8 +121,11 @@ symbol's bounding box. Existing netlist reads remain the connectivity authority.
 
 Input: `{schematic_path,title:string,expected_absent:true,dry_run?:boolean}`.
 Title maximum 120 characters. Creates one standalone A4 root schematic, not a
-hierarchical child silently detached from its parent. Its parent directory must
-already exist and its destination must not exist. No overwrite option.
+hierarchical child silently detached from its parent. Its destination must not
+exist. No overwrite option. Since SOLUSDEV-341 its missing parent folders are made,
+one level at a time and never through a link, and when the folder holds no
+`.kicad_pro` a minimal one named after the sheet is written beside it (preview row
+"Create KiCad project"), so the board, the checks and the chart have a project.
 
 Construct a minimal valid root with a supported format version, owned generator,
 sheet UUID, title, empty `lib_symbols` and root `sheet_instances`. Version 20250114
@@ -489,3 +492,104 @@ for such a card and asks the route above; any other image opens a flat pan-and-z
 A new Solus-authored allowlist flag beside `returns_image`: the tool answers with a 3D model as its
 one artifact, is never offered to the model, and is read only through `consume_tool_model`.
 `export_board_glb` is the first such tool (fork `SECURITY_REVIEW.md`, 2026-12-02, PENDING).
+
+## Circuit simulation — SOLUSDEV-341
+
+Governed by ADR-048 and [circuit-simulation.md](../architecture/circuit-simulation.md).
+
+### `kicad.simulate_circuit` — read
+
+| argument | meaning |
+|---|---|
+| `schematic_path` | the workspace-relative `.kicad_sch` |
+| `bench` | the typed test bench; omitted, the design's last one runs again |
+| `include_board` | adds the trace resistance of the `.kicad_pcb` beside the schematic |
+
+It answers `{schematic_path, status, engine, scope, checks, not_simulated, waiting_for,
+unrouted_nets, leaves_out, reason?, fell_back?, tried_values?}`. `tried_values` repeats the bench's
+`values`: that verdict is about them, not the schematic, so it is neither recorded nor kept. Each check carries its measured `value`, its
+limits, and the `net` or `reference` it is about. The companion tool also takes `include_trace`;
+the API removes it from what SOL is offered, since samples are only for the chart.
+
+After a bench has run, every KiCad edit's result carries a `simulation` with the new verdict.
+
+When the schematic is the project file of one of the project's KiCad sources, each computed value
+is recorded as a rung-3 `sim_result` on the net or part it is about. A run that cannot be recorded
+is logged, and the answer is unchanged.
+
+### `show_simulation` — read, one artifact
+
+`{schematic_path?, include_board}`. Without a path it is the design this person last simulated in
+this project (held in the API process; after a restart the path is needed). Runs the last bench again on the file as it is, draws the
+checked waveforms as an SVG, and returns an artifact reference with the verdicts. It is offered
+only where the companion offers `kicad.simulate_circuit`.
+
+### Board building — what SOLUSDEV-341 added to the board tools
+
+No tool gained an argument; these are changes in what a call accepts and does.
+
+| tool | behaviour |
+|---|---|
+| `sync_board_from_schematic` | With the fingerprint of an empty file it creates a board that does not exist yet. Reading an absent board answers `no_board`, which names that fingerprint. |
+| `place_footprints` | Two rectangular courtyards that would overlap are refused, `courtyards_overlap`, naming both parts and by how much. Other courtyard shapes are left to the DRC. A part with pads over the outline is placed, and a preview row says so. |
+| `add_tracks` | `waypoints` may be left out: a path clear of other nets by 0.2 mm is found on two layers. A call with any route that shorts, or has no path, is refused whole, `route_blocked`, which also names a pad that is off the board. A search stops after 5 seconds, `search_too_long`. A width under the project's `min_track_width` (0.2 mm when it sets none) is refused, `track_too_thin`. Tracks cannot be removed by these tools, so a bad one is refused rather than reported later. |
+| `add_zone` | Each pad of the net on the other side gets a short track and a via down to the pour where there is room, at most 16. A board too large to search is poured without them. KiCad gets 12 seconds to fill the pour; past that it is written unfilled, and the preview says so. |
+
+A refusal of a KiCad design write now reaches SOL with its fixed reason. Text from a design file is
+never part of it.
+
+Several edits to one file may be sent in one reply: Solus carries the file's fingerprint from each
+of the turn's own writes to the next. A change by anyone else is still refused, `stale_plan`.
+
+## Design report — SOLUSDEV-341
+
+Governed by ADR-049. The composer's `/report` in a SOL chat of the main window. Solus code from end
+to end: no model and no credits.
+
+### `POST /api/v1/projects/{project_id}/design-reports`
+
+- **Auth:** the centralized `ProjectCtx`. Role floor `member`, as for binding a companion
+  and for reading the stored PDF. Role and chat are checked again before anything is stored. Another person's or project's chat is a 404.
+- **Body:** `{conversation_id?: uuid, project_path?: string}`. `project_path` is one of the
+  designs this route listed. Unknown fields are refused.
+- **What it does:** asks the **caller's own** companion, one call at a time, for the schematic's and
+  board's drawings, the last test bench on the file as it is, three board pictures, ERC and DRC.
+  It lays them out as a PDF in a process of its own and stores that as the caller's TTL artifact
+  (`source_tool: "design_report"`, `application/pdf`), served by `GET /artifacts/{id}/content`.
+- **200:** `text/event-stream`.
+
+| event | data |
+|---|---|
+| `progress` | `{step, steps, label}` |
+| `designs` | `{designs: [{name, relative_path, modified, open_in_kicad}]}`: the folder holds several and none was named. The stream ends. |
+| `report` | the chat's artifact card `{artifact_id, uri, media_type, title, source_tool, summary}` |
+| `error` | `{code, message}` |
+
+- **409** before the stream: `companion_offline`, `kicad_unavailable`, `report_running`.
+- **`error` codes** include `no_design`, `design_changed` (any sheet or the board changed while
+  the report was made), `unusable_path` (every design's path looks like a key, so it was hidden),
+  `no_access` (the person lost the project or the chat meanwhile), `rate_limited` (10 reports and 60
+  listings an hour per person; also the event `rate_limit.exceeded`) and `report_failed`.
+- **Closing the request stops the work.** Nothing is stored.
+- With a `conversation_id` the chat gains the turn `/report` and one that carries the card.
+- **Event:** `design_report.created` with sheet count, size and outcomes; no name or path.
+
+A part that could not be made keeps its sheet and says why. A simulation needs a bench that ran
+since the companion started. The report claims no standard and gives no overall verdict.
+
+### `kicad.export_design_drawings` — read, one document
+
+Solus-only and never offered to the model. It plots one design file with the official `kicad-cli`
+and answers with one PDF plus the facts read from the same snapshot. With `fingerprint_only` it runs
+nothing and answers with the fingerprint of the saved files (every sheet), to tell a change.
+
+### Paths in `kicad.list_projects`
+
+Results from a companion are redacted. A long path of ordinary folder names looks like one key when
+judged whole, so in this listing alone a row's `relative_path` that is a plain `.kicad_pro` path is
+judged folder by folder. A part that looks like a key still hides it.
+
+### Allowlist: `returns_document`
+
+Beside `returns_image` and `returns_model`: the tool answers with a document as its one artifact and
+is read only by Solus code. `render_board` also gained `view` (`isometric`, `top`, `bottom`).

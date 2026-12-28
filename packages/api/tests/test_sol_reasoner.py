@@ -143,6 +143,18 @@ async def test_complexity_comes_from_the_estimator_on_the_live_message(
     assert calls[0]["complexity"] is None  # no override: the estimator decides
 
 
+async def test_a_carried_request_sets_the_tier_and_never_replaces_the_message(
+    engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _spy(monkeypatch)
+    asked = "why is my SLAM drifting when the robot turns"
+    model = _ScriptedModel()
+    await _run(model, await _ctx(engine, "Continue", estimate_from=asked))
+    assert calls[0]["estimate_from"] == asked and calls[0]["complexity"] is None
+    sent = str([turn.text for turn in model.seen[0].messages])
+    assert "Continue" in sent and asked not in sent
+
+
 @pytest.mark.parametrize(
     ("prompt_text", "expected"),
     [

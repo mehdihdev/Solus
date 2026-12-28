@@ -40,7 +40,8 @@ def quoted(value: str) -> bytes:
 
 
 def reference(value: Any) -> str:
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", value):
+    """A symbol's reference; KiCad starts a power port's or flag's with `#`."""
+    if not isinstance(value, str) or not re.fullmatch(r"#?[A-Za-z][A-Za-z0-9_]{0,31}", value):
         raise DevelopmentError("unsupported_value")
     return value
 
@@ -88,7 +89,15 @@ def finish(plan: MutationPlan, dry_run: bool, created: list[dict[str, Any]]) -> 
         note = {"label": live_kicad.APPROVAL_REQUIRED_LABEL, "before": None}
         note_text = live_kicad.BOARD_PREVIEW_NOTE if is_board else live_kicad.PREVIEW_NOTE
         preview = [*preview, {**note, "after": note_text}]
+    verdict: dict[str, Any] = {}
+    if changed and not dry_run:
+        from solus.simulation.tool import after_edit
+
+        rerun = after_edit(plan.path)
+        # First, so a shortened result still says whether the edit broke the circuit.
+        verdict = {} if rerun is None else {"simulation": rerun}
     return {
+        **verdict,
         "changed": changed,
         "board_path" if is_board else "schematic_path": plan.path,
         "before_fingerprint": plan.before_fingerprint,

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { startHotkeys, type HotkeyDeps, type HotkeyStatus, type Rect } from './index'
 import { ACCELERATORS } from './globalHotkeys'
 import type { KeyHook, KeyHookLoad } from './keyHook'
-import { staticCapabilities } from '../platform/capabilities'
+import { staticCapabilities, type CapabilityState } from '../platform/capabilities'
 
 const DISPLAY = { id: 7, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 2 }
 
@@ -15,6 +15,8 @@ interface Harness {
   onSummon: ReturnType<typeof vi.fn>
   onRegion: ReturnType<typeof vi.fn>
   onStatus: ReturnType<typeof vi.fn>
+  /** What the loader reports after it returned (the hook starts off-thread). */
+  hookState(state: CapabilityState): void
 }
 
 function harness(opts: { hook: boolean; wayland?: boolean }): Harness {
@@ -31,12 +33,16 @@ function harness(opts: { hook: boolean; wayland?: boolean }): Harness {
     onOtherKeyDown: (cb) => (cbs.other = cb),
     stop: vi.fn()
   }
-  const loadHook = (): KeyHookLoad =>
-    opts.hook
+  let reportHook: (state: CapabilityState) => void = () => undefined
+  const loadHook = (onState: (state: CapabilityState) => void): KeyHookLoad => {
+    reportHook = onState
+    return opts.hook
       ? { hook: fakeHook, state: { status: 'available', message: '' } }
       : { hook: null, state: { status: 'unavailable', message: 'no hook here' } }
+  }
   const h: Harness = {
     cursor,
+    hookState: (state) => reportHook(state),
     hook: opts.hook
       ? { down: () => cbs.down(), up: () => cbs.up(), other: () => cbs.other() }
       : null,
@@ -286,6 +292,20 @@ function registerFallbackCircleTests(): void {
 }
 
 function registerHotkeyStatusAndTeardownTests(): void {
+  // SOLUSDEV-342: the hook starts on its own thread, so its state arrives later.
+  it('a hook state that arrives later is published and switches the mode', () => {
+    const h = harness({ hook: true })
+    const handle = startHotkeys(h.deps)
+    h.hookState({ status: 'unavailable', message: 'did not start' })
+    const down = h.onStatus.mock.calls.at(-1)?.[0] as HotkeyStatus
+    expect(down.mode).toBe('fallback')
+    expect(down.hook.message).toBe('did not start')
+    expect(down.summary).toContain('Ctrl+Shift+C')
+    h.hookState({ status: 'available', message: '' })
+    expect((h.onStatus.mock.calls.at(-1)?.[0] as HotkeyStatus).mode).toBe('hook')
+    handle.stop()
+  })
+
   it('status summaries: fallback names the chord; circle mode names the gesture; onStatus fires on change', () => {
     const h = harness({ hook: false })
     const handle = startHotkeys(h.deps)

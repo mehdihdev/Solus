@@ -16,6 +16,7 @@ import { ApiError } from '../../lib/api/envelope.types'
 import { addSolusEntry, decideSolConfirmation, type SolusSection } from '../../lib/api/resources'
 import {
   createSolConversation,
+  deleteSolConversation,
   listSolTurns,
   listSolConfirmations,
   streamSolMessage,
@@ -25,7 +26,8 @@ import {
 } from './solApi'
 import { preferencesForTurn } from '../preferences/preferencesStore'
 import type { ContextUsedInfo, SolStreamEvent } from './solStream'
-import type { PendingConfirmation } from '../../lib/api/solStream'
+import type { PendingConfirmation, SolArtifact } from '../../lib/api/solStream'
+import { REPORT_COMMAND } from './slashCommand'
 import type { ChatItem } from './solChat.types'
 import {
   purgeAllCachedChats,
@@ -551,6 +553,38 @@ async function resolveConversationId(projectId: string, text: string): Promise<s
   patchSession(projectId, (s) => ({ ...s, conversationId: activeId }))
   if (!existing) useSolSessionStore.getState().setConversation(projectId, activeId)
   return activeId
+}
+
+/** SOLUSDEV-341: the chat a `/report` is kept in, opened when there is none. */
+export async function reportConversation(
+  projectId: string
+): Promise<{ id: string; isNew: boolean }> {
+  const isNew = selectConversationId(useSolSessionStore.getState(), projectId) === null
+  return { id: await resolveConversationId(projectId, 'Design report'), isNew }
+}
+
+/** Removes the chat opened for a report that was never made, unless something is in it by now. */
+export function discardReportChat(projectId: string, conversationId: string): void {
+  const session = selectSession(useSolChatStore.getState(), projectId)
+  if (session.conversationId !== conversationId || session.items.length > 0) return
+  startNewChat(projectId)
+  // Best effort: at worst an empty chat stays in the list, where it can be deleted.
+  void deleteSolConversation(projectId, conversationId).catch(() => undefined)
+}
+
+/** Shows the report's card in the chat, as the server stored it, while that chat is open. */
+export function addReport(projectId: string, conversationId: string, artifact: SolArtifact): void {
+  const session = selectSession(useSolChatStore.getState(), projectId)
+  if (session.conversationId !== conversationId) return
+  const said = `${artifact.title}.`
+  const card = { ...artifact, filedTo: null }
+  const items = [
+    ...session.items,
+    blankItem(nextItemId(), 'user', REPORT_COMMAND),
+    { ...blankItem(nextItemId(), 'assistant', said), artifacts: [card] }
+  ]
+  patchSession(projectId, (s) => ({ ...s, items }))
+  writeCachedChat(projectId, conversationId, items)
 }
 
 /** A transport/HTTP failure: 402 flips the top-up card; the note lands after

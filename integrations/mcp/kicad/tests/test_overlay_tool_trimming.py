@@ -120,6 +120,10 @@ def test_exposed_upstream_names_exist_in_the_vendored_tree() -> None:
         "export_board_glb",
         # SOLUSDEV-330: the read SOL plans board edits from, approved in chat 2026-12-01
         "get_board_geometry",
+        # SOLUSDEV-341 (ADR-048): circuit simulation, approved in chat 2026-12-23
+        "simulate_circuit",
+        # SOLUSDEV-341 (ADR-049): the design report's drawings, approved in chat 2026-12-26
+        "export_design_drawings",
     }
     assert "export_netlist" not in UPSTREAM_REGISTERED_TOOLS
     assert "export_spice_netlist" not in UPSTREAM_REGISTERED_TOOLS
@@ -370,6 +374,7 @@ _PROJECT_PATH_TOOLS = (
     "export_board_pdf",
     "render_board",
     "export_board_glb",
+    "export_design_drawings",
 )
 _SCHEMATIC_PATH_TOOLS = ("analyze_schematic_connections",)
 
@@ -377,7 +382,8 @@ _SCHEMATIC_PATH_TOOLS = ("analyze_schematic_connections",)
 async def _escape_reason(tool: Any, **kwargs: Any) -> str:
     """The refusal code: the structured envelope for plain tools, the raised refusal text for
     the strict owned tools (`render_board`)."""
-    if getattr(tool, "__name__", "") in {"render_board", "export_board_glb"}:
+    strict = {"render_board", "export_board_glb", "export_design_drawings"}
+    if getattr(tool, "__name__", "") in strict:
         with pytest.raises(ValueError) as raised:
             await _call(tool, **kwargs)
         return str(raised.value).split(":")[0]

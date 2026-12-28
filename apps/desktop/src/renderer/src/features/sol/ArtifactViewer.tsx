@@ -3,10 +3,10 @@
 // and zoom. A dialog over the chat: Escape, Close or a click outside closes it and the card's
 // picture gets focus back. Titles render as text only (model and tool output are untrusted).
 import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { BoardModelView } from './BoardModelView'
 import { MAX_MODEL_BYTES, glbHasImages, isGlb } from './boardModel'
 import { fetchArtifactBlob, requestBoardModel } from './solApi'
+import { ViewerDialog } from './ViewerDialog'
 import type { ChatArtifact } from './solChatStore'
 
 interface ArtifactViewerProps {
@@ -130,59 +130,33 @@ export function ArtifactViewer({
   imageUrl,
   onClose
 }: ArtifactViewerProps): React.JSX.Element {
-  const close = useRef<HTMLButtonElement>(null)
   const [resetKey, setResetKey] = useState(0)
   const model = artifact.modelEntityId
-  useEffect(() => close.current?.focus(), [])
-  return createPortal(
-    <div
-      className="sol-viewer-backdrop"
-      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+  return (
+    <ViewerDialog
+      title={artifact.title}
+      hint={
+        model
+          ? 'Drag to turn it, right-drag to move it, scroll to zoom.'
+          : 'Drag to move it, scroll to zoom.'
+      }
+      onClose={onClose}
+      actions={
+        <button type="button" className="sol-region-ask" onClick={() => setResetKey((k) => k + 1)}>
+          Reset view
+        </button>
+      }
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={artifact.title}
-        className="sol-viewer popover-in"
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation()
-            onClose()
-          }
-        }}
-      >
-        <header className="sol-viewer-head">
-          <span className="sol-viewer-title">{artifact.title}</span>
-          <span className="sol-viewer-hint">
-            {model
-              ? 'Drag to turn it, right-drag to move it, scroll to zoom.'
-              : 'Drag to move it, scroll to zoom.'}
-          </span>
-          <button
-            type="button"
-            className="sol-region-ask"
-            onClick={() => setResetKey((k) => k + 1)}
-          >
-            Reset view
-          </button>
-          <button ref={close} type="button" className="sol-region-ask" onClick={onClose}>
-            Close
-          </button>
-        </header>
-        <div className="sol-viewer-stage">
-          {model ? (
-            <ModelStage
-              projectId={projectId}
-              entityId={model}
-              title={artifact.title}
-              resetKey={resetKey}
-            />
-          ) : (
-            <FlatStage key={resetKey} url={imageUrl} title={artifact.title} />
-          )}
-        </div>
-      </div>
-    </div>,
-    document.body
+      {model ? (
+        <ModelStage
+          projectId={projectId}
+          entityId={model}
+          title={artifact.title}
+          resetKey={resetKey}
+        />
+      ) : (
+        <FlatStage key={resetKey} url={imageUrl} title={artifact.title} />
+      )}
+    </ViewerDialog>
   )
 }

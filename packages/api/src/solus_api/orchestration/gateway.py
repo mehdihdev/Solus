@@ -191,15 +191,16 @@ async def admit_frequency(
     redis: RedisLike | None,
     limits: LimitsConfig,
     session: AsyncSession,
+    wait_seconds: int = SHORT_CAP_WAIT_SECONDS,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> None:
-    """The per-user frequency cap (§7), with a short block waited out."""
+    """The per-user frequency cap (§7), with a block of at most `wait_seconds` waited out."""
     for waits in range(SHORT_CAP_WAITS + 1):
         try:
             await check_frequency_cap(user_id, redis=redis, limits=limits, session=session)
             return
         except FrequencyCapExceededError as exc:
-            if waits == SHORT_CAP_WAITS or exc.retry_after_seconds > SHORT_CAP_WAIT_SECONDS:
+            if waits == SHORT_CAP_WAITS or exc.retry_after_seconds > wait_seconds:
                 raise
             logger.info(
                 "model round waiting %ss for the frequency cap user=%s attempt=%d",
@@ -283,6 +284,7 @@ class CompletionStream:
         purpose: Purpose = "answer",
         turn_id: uuid.UUID | None = None,
         project_id: uuid.UUID | None = None,
+        cap_wait_seconds: int = SHORT_CAP_WAIT_SECONDS,
     ) -> None:
         self._inner_factory = inner_factory
         self._inner: AsyncIterator[StreamItem] | None = None
@@ -297,6 +299,7 @@ class CompletionStream:
         self._purpose = purpose
         self._turn_id = turn_id
         self._project_id = project_id
+        self._cap_wait_seconds = cap_wait_seconds
         self._parts: list[str] = []
         self._tool_uses: list[ToolUse] = []
         self._started = time.monotonic()
@@ -383,6 +386,7 @@ class CompletionStream:
                 redis=self._redis,
                 limits=self._config.limits,
                 session=self._session,
+                wait_seconds=self._cap_wait_seconds,
             )
             await check_refusal_cap(
                 self._user_id,
@@ -543,9 +547,11 @@ def stream(
     turn_id: uuid.UUID | None = None,
     project_id: uuid.UUID | None = None,
     show_thinking: bool = False,
+    cap_wait_seconds: int = SHORT_CAP_WAIT_SECONDS,
 ) -> CompletionStream:
     """Streaming variant of the gateway. Routing and adapter selection happen
     here (synchronously); gates and the provider call start on first iteration.
+    `cap_wait_seconds` (SOLUSDEV-341): how long a frequency block may be waited out.
 
     `extension_id` (SOLUSDEV-235 / ADR-035 §2): the extension whose `sol.ask`
     caused this call, already verified by the route. Attribution only — it
@@ -656,6 +662,7 @@ def stream(
         purpose=purpose,
         turn_id=turn_id,
         project_id=project_id,
+        cap_wait_seconds=cap_wait_seconds,
     )
 
 

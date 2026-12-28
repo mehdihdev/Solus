@@ -251,6 +251,33 @@ _SIMULATION_NOTE: Final = (
     "Solus owns; attach to a running world only when asked to or pointed at one."
 )
 
+#: SOLUSDEV-341 (ADR-048): only for a turn that can simulate the design files on the person's
+#: machine. Reasoning, not routing: the tools enforce every rule stated here.
+CIRCUIT_NOTE: Final = (
+    "Editing a KiCad design: send edits that do not depend on each other's results together, as "
+    "several calls in one reply: all the symbols, then all the labels, wires and footprint "
+    "fields. Give each the file's fingerprint as you last read it; Solus carries it forward "
+    "across your own edits. One edit a reply runs out of rounds before the board is routed. The "
+    "person already sees each change, so leave out dry_run. Make and change schematics and boards"
+    " only with the kicad tools, never by writing the file: when one refuses, fix what its reason"
+    " names and call it again. For a board, in this order and in one board file: sync it from the"
+    " finished schematic, draw the outline, place every part, route every connection in one call "
+    "without waypoints, pour ground on both layers, run the design rules check. The board is done"
+    " when that check has no errors. Circuit simulation: for a schematic or board file on this "
+    "computer, use simulate_circuit instead of the simulation order above. It is a read, so use "
+    "it freely and without being asked. When you design or change a circuit, state the test bench"
+    " early: the supplies, the loads, the signals, and the limits the circuit must meet, from the"
+    " datasheet or the request. Give any limit you assumed as your assumption. After that every "
+    "edit you make returns the bench's verdict in its own result: waiting_for lists what is not "
+    "drawn yet, and a fail is yours to fix before you go on. Work out the fix, change the value "
+    "or the copper, and read the next verdict. Once the board is routed, run it with "
+    "include_board, so voltage lost in the traces counts. A part under not_simulated was not "
+    "checked: say so, never that it works. When you finish, say in one or two sentences what was "
+    "simulated, in which simulator, what failed on the way and what you changed. When the person "
+    "asks to see the simulation, call show_simulation, with no path for the design simulated "
+    "last."
+)
+
 
 #: SOLUSDEV-326 P2-T4: how SOL onboards hardware — on a local API, where the hardware reads are
 #: registered (`agent/tools/hardware_onboarding.py`). ONE constant, so the prompt stays byte-stable
@@ -466,6 +493,7 @@ def system_prompt(
     every_action_carded: bool = False,
     bench: bool = False,
     bench_sessions: bool = False,
+    circuit: bool = False,
 ) -> str:
     """The ONLY instruction text in the prompt. Solus-authored end to end — no
     ingested content ever reaches this position (ADR-016 for the mode note).
@@ -505,6 +533,9 @@ def system_prompt(
     `BENCH_NOTE` after the hardware note; `bench_sessions` whether it carries the session tools
     too, which adds `BENCH_SESSIONS_NOTE` (and, with `every_action_carded`, that they still run
     at once).
+
+    `circuit` (SOLUSDEV-341) says whether the turn can simulate a design file: True adds
+    `CIRCUIT_NOTE`.
     """
     # Function-local: expertise reads the graph's models, which this module never loads;
     # front_app imports this module.
@@ -524,6 +555,8 @@ def system_prompt(
         parts.append(local if hardware else NO_HARDWARE_NOTE)
     if (bench_note := _bench_note(bench, bench_sessions, every_action_carded)) is not None:
         parts.append(bench_note)
+    if circuit:
+        parts.append(CIRCUIT_NOTE)
     if front_app is not None:
         parts.append(route_note(front_app))
     fence = nonce or new_nonce()

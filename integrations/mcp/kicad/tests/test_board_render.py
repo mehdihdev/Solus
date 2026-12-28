@@ -301,3 +301,22 @@ def test_a_surviving_foreign_model_is_refused(monkeypatch: pytest.MonkeyPatch) -
     with pytest.raises(DevelopmentError) as raised:
         board_render.strip_foreign_models(b'(kicad_pcb (module "B" (model "/etc/x.step")))')
     assert raised.value.reason == "guard_failed"
+
+
+@pytest.mark.parametrize(
+    ("view", "camera"),
+    [("isometric", "--rotate -45,0,45"), ("top", "--side top"), ("bottom", "--side bottom")],
+)
+def test_a_named_view_is_plain_on_a_clear_background(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    project: tuple[Path, Path],
+    view: board_render.View,
+    camera: str,
+) -> None:
+    record = pin(monkeypatch, tmp_path, {"1600": PNG})
+    result = render_board_impl(str(project[1]), view)
+    assert result["filename"] == f"board-board-{view}.png" and result["degraded"] is False
+    argv = " ".join(calls(record)[-1])
+    assert camera in argv
+    assert "--quality basic --background transparent" in argv
