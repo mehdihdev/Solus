@@ -62,8 +62,7 @@ export interface DesignReportInput extends ArtifactTransport {
   readonly onEvent: (event: ReportEvent) => void
 }
 
-/** Makes a report. Resolves when the stream ends; aborting `signal` cancels the work. */
-export async function streamDesignReport(input: DesignReportInput): Promise<void> {
+async function requestReport(input: DesignReportInput): Promise<ReadableStream<BufferSource>> {
   const token = await (input.getToken ?? defaultToken)()
   const path = `/projects/${encodeURIComponent(input.projectId)}/design-reports`
   const res = await (input.fetchImpl ?? globalThis.fetch)(
@@ -83,7 +82,13 @@ export async function streamDesignReport(input: DesignReportInput): Promise<void
     }
   )
   if (!res.ok || res.body === null) throw await streamFailure(res)
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+  return res.body
+}
+
+/** Makes a report. Resolves when the stream ends; aborting `signal` cancels the work. */
+export async function streamDesignReport(input: DesignReportInput): Promise<void> {
+  const body = await requestReport(input)
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
   for (;;) {
     const { done, value } = await reader.read()

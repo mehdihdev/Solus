@@ -731,6 +731,20 @@ function anchorIdsFor(
   return layout === 'page' || layout === 'sidebar' ? (pinnedMentionIds ?? []) : null
 }
 
+/** SOLUSDEV-341: `/report` and its pop-up. The pill is too small for one, so it offers neither. */
+function useReportDialog(
+  layout: NonNullable<SolChatProps['layout']>,
+  projectId: string | null
+): { onReport: (() => void) | undefined; dialog: React.ReactNode } {
+  const [open, setOpen] = useState(false)
+  return {
+    onReport: layout === 'pill' ? undefined : () => setOpen(true),
+    dialog: open && projectId && (
+      <ReportDialog projectId={projectId} onClose={() => setOpen(false)} />
+    )
+  }
+}
+
 export function SolChat({
   projectId,
   layout = 'panel',
@@ -758,7 +772,7 @@ export function SolChat({
     [chat]
   )
   const shortcut = useCommandShortcut(chat.items)
-  const [reporting, setReporting] = useState(false)
+  const report = useReportDialog(layout, projectId)
   const { region, clearRegion, sendWithRegion } = useRegionSend(
     chat,
     anchorIdsFor(layout, pinnedMentionIds)
@@ -814,7 +828,7 @@ export function SolChat({
             regionAttached={region !== null}
             onDismissRegion={clearRegion}
             onSend={sendWithRegion}
-            onReport={layout === 'pill' ? undefined : () => setReporting(true)}
+            onReport={report.onReport}
             pill={layout === 'pill'}
             footerStart={pillFooterStart}
             footerEnd={pillFooterEnd}
@@ -824,7 +838,7 @@ export function SolChat({
           />
         }
       />
-      {reporting && <ReportDialog projectId={projectId} onClose={() => setReporting(false)} />}
+      {report.dialog}
     </CommandApprovalContext.Provider>
   )
 }

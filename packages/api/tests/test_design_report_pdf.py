@@ -104,7 +104,7 @@ def test_drill_marks_and_the_outline_share_one_place(report: Report) -> None:
 
     def dark(x: float, y: float) -> bool:
         box = (int(x * 4) - 4, int((612 - y) * 4) - 4, int(x * 4) + 4, int((612 - y) * 4) + 4)
-        return image.crop(box).getextrema()[0] < 90
+        return bool(image.crop(box).getextrema()[0] < 90)
 
     # J1's first pin is 3 mm from the left edge and 15 mm up a 20 mm board.
     from solus_api.reports import sections
@@ -285,7 +285,12 @@ def test_a_report_too_large_shrinks_its_pictures_then_gives_up(
     report: Report, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tried: list[int] = []
-    monkeypatch.setattr(layout, "prepared", lambda data, side: (tried.append(side), data)[1])
+
+    def prepared_at(data: bytes, side: int) -> bytes:
+        tried.append(side)
+        return data
+
+    monkeypatch.setattr(layout, "prepared", prepared_at)
     monkeypatch.setattr(layout, "MAX_REPORT_BYTES", 10)
     with pytest.raises(DrawingError, match="larger than 8 MB"):
         layout.lay_out(report)

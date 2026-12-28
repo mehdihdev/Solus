@@ -126,6 +126,41 @@ function useAutosize(ref: MentionPicker['inputRef'], value: string): void {
   }, [ref, value])
 }
 
+/** Plain Enter: not a new line, a command card's shortcut, or an input method choosing a word. */
+const isPlainEnter = (e: React.KeyboardEvent): boolean =>
+  e.key === 'Enter' && ![e.shiftKey, e.ctrlKey, e.metaKey, e.nativeEvent.isComposing].includes(true)
+
+/** The `/report` offer above the box: when it shows, and the keys it takes while it does. */
+function useReportOffer(
+  value: string,
+  listOpen: boolean,
+  onReport?: () => void
+): { offered: boolean; restore: () => void; takesKey: (e: React.KeyboardEvent) => boolean } {
+  const [dismissed, setDismissed] = useState(false)
+  const offered = offersReport(value) && !dismissed && !listOpen
+  const takesKey = (e: React.KeyboardEvent): boolean => {
+    if (!offered) return false
+    if (e.key === 'Escape') setDismissed(true)
+    else if (onReport && isPlainEnter(e)) onReport()
+    else return false
+    e.preventDefault()
+    return true
+  }
+  return { offered, restore: () => setDismissed(false), takesKey }
+}
+
+/** What the combobox points at: the picked mention, or the command on offer. */
+function comboboxTargets(
+  activeId: string | undefined,
+  offered: boolean
+): { 'aria-controls': string; 'aria-activedescendant': string | undefined } {
+  const command = offered ? 'sol-command-report' : undefined
+  return {
+    'aria-controls': offered ? 'sol-command-list' : 'sol-mention-list',
+    'aria-activedescendant': activeId ? `sol-mention-${activeId}` : command
+  }
+}
+
 /** The message box plus its `@` picker. Split from Composer so each stays
  *  readable — the composer owns text/mode/send, this owns the input element. */
 function MessageInput({
@@ -155,8 +190,7 @@ function MessageInput({
   pill?: boolean
 }): React.JSX.Element {
   useAutosize(inputRef, value)
-  const [dismissed, setDismissed] = useState(false)
-  const offered = offersReport(value) && !dismissed && !mention.listOpen
+  const { offered, restore, takesKey } = useReportOffer(value, mention.listOpen, onReport)
   return (
     <>
       {offered && <CommandList onRun={onReport} pill={pill} />}
@@ -173,46 +207,21 @@ function MessageInput({
         rows={1}
         value={value}
         onChange={(e) => {
-          setDismissed(false)
+          restore()
           onChange(e.target.value)
           mention.onInput(e.target)
         }}
         onKeyDown={(e) => {
-          if (mention.onKeyDown(e)) return
-          if (offered && e.key === 'Escape') {
-            e.preventDefault()
-            setDismissed(true)
-            return
-          }
-          if (offered && onReport && e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault()
-            onReport()
-            return
-          }
-          if (
-            e.key === 'Enter' &&
-            !e.shiftKey &&
-            !e.ctrlKey &&
-            !e.metaKey &&
-            !e.nativeEvent.isComposing
-          ) {
-            e.preventDefault()
-            onSubmitRequest()
-          }
+          if (mention.onKeyDown(e) || takesKey(e) || !isPlainEnter(e)) return
+          e.preventDefault()
+          onSubmitRequest()
         }}
         onKeyUp={(e) => mention.onCaretMove(e.currentTarget)}
         onClick={(e) => mention.onCaretMove(e.currentTarget)}
         role="combobox"
         aria-expanded={mention.listOpen || offered}
-        aria-controls={offered ? 'sol-command-list' : 'sol-mention-list'}
         aria-autocomplete="list"
-        aria-activedescendant={
-          mention.active
-            ? `sol-mention-${mention.active.id}`
-            : offered
-              ? 'sol-command-report'
-              : undefined
-        }
+        {...comboboxTargets(mention.active?.id, offered)}
         placeholder={placeholder}
         aria-label="Message SOL"
         {...{ [COMPOSER_ATTR]: '' }}

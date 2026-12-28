@@ -777,5 +777,6 @@ def test_only_a_plain_project_path_is_spared_in_a_project_listing(path: str, kep
 
 
 def test_a_listing_that_is_no_listing_is_redacted_as_anything_else() -> None:
-    for value in (None, [], {"result": "x"}, {"other": 1}):
+    values: tuple[object, ...] = (None, [], {"result": "x"}, {"other": 1})
+    for value in values:
         assert redact_project_listing(value) == redact_value(value)
