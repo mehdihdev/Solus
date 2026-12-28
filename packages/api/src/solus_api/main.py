@@ -333,7 +333,7 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
         guard_process(inspectable=resolved_settings.api_process_inspectable)
         if resolved_settings.auto_create_tables:
             await create_all_tables(resolved_engine)
-        await prepare_catalog(
+        served.state.extension_catalog = await prepare_catalog(
             served.state.sessionmaker, served.state.artifact_store, resolved_settings
         )
         # SOLUSDEV-252: name the missing provider refs at boot (never fatal).
@@ -416,6 +416,7 @@ def create_app(settings: Settings | None = None, engine: AsyncEngine | None = No
     )
     app.state.settings = resolved_settings
     app.state.engine = resolved_engine
+    app.state.extension_catalog = "unchecked"  # set by the lifespan; reported at /readyz
     # SOLUSDEV-68 live verification: `/readyz` reported `redis: configured`
     # while nothing ever assigned this, so `check_frequency_cap` always took its
     # `redis is None` branch, then fail-open — turn-admission rate limiting (§7) was

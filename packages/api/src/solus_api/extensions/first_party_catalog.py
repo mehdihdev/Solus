@@ -39,6 +39,17 @@ def _conflict(message: str) -> APIError:
     return APIError(409, "first_party_catalog_conflict", message)
 
 
+class BomNotPublishedError(APIError):
+    """Nobody has ever published the BOM here: the normal state of a new database."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            409,
+            "first_party_catalog_unpublished",
+            "BOM is not published; configure the first-party catalog publisher",
+        )
+
+
 async def _retained(store: ArtifactStore, version: ExtensionVersion) -> bytes:
     if store.backend != version.bundle_storage:
         raise _conflict("BOM bundle storage backend differs from the retained version")
@@ -95,12 +106,10 @@ async def check_bom_catalog(
     """Read-only readiness check; never requires or promotes a staff identity."""
     async with sessionmaker() as session:
         extension = await session.scalar(select(Extension).where(Extension.slug == "bom"))
-        if (
-            extension is None
-            or extension.deleted_at is not None
-            or extension.latest_approved_version_id is None
-        ):
-            raise _conflict("BOM is not published; configure the first-party catalog publisher")
+        if extension is None:
+            raise BomNotPublishedError
+        if extension.deleted_at is not None or extension.latest_approved_version_id is None:
+            raise _conflict("BOM is not published: withdrawn, or no approved version")
         version = await session.get(ExtensionVersion, extension.latest_approved_version_id)
         if (
             version is None

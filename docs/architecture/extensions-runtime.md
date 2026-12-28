@@ -559,9 +559,11 @@ The API distribution carries the committed first-party BOM release as package da
 serving, a configured `SOLUS_FIRST_PARTY_PUBLISHER_ID` reconciles it through the existing staff
 publish gate, immutable version storage and automated review. That UUID must identify an existing
 active account in `SOLUS_STAFF_USER_IDS`; setup never creates or promotes an account. A process
-without a configured publisher only checks the retained catalog and bundle. A missing catalog is
-an actionable warning in development and a startup failure in shared environments, so a broken
-new deployment cannot silently replace a working Store.
+without a configured publisher only checks the retained catalog and bundle. In shared environments
+a catalog that was published and is now withdrawn, damaged or unreadable is a startup failure, so a
+broken new deployment cannot silently replace a working Store. A catalog that was **never**
+published is a warning, and `/readyz` reports `extension_catalog: pending`: on a new database the
+publisher must be able to sign in first (SOLUSDEV-342). In development both are warnings.
 
 Provisioning is idempotent, serialized across processes, and uses the normal ArtifactStore.
 An existing immutable release with different bytes, foreign ownership, a withdrawal, rejection,

@@ -108,7 +108,9 @@ GET http://localhost:8000/readyz
     "checks": {
       "database": "ok",
       "redis": "not_configured",
-      "queue": "not_configured"
+      "queue": "not_configured",
+      "live_fanout": "local_only",
+      "extension_catalog": "ready"
     }
   }
 }
@@ -120,6 +122,9 @@ both say `configured` when `SOLUS_REDIS_URL` is set and `not_configured` otherwi
 degraded state — sync dispatch falls back to in-process background tasks and
 scheduled work does not run — and never fails readiness; only an unreachable
 database returns the `503`.
+
+`extension_catalog` is `pending` until the built-in extensions are first published, which needs a
+staff account to have signed in (SOLUSDEV-342). It never fails readiness.
 
 ### GET /api/v1/version
 

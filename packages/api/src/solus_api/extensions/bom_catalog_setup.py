@@ -7,15 +7,21 @@ import io
 import logging
 import zipfile
 from importlib.resources import files
+from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from solus_api.core.config import Settings
 from solus_api.core.db import build_engine, build_sessionmaker
-from solus_api.extensions.first_party_catalog import check_bom_catalog, ensure_bom_catalog
+from solus_api.extensions.first_party_catalog import (
+    BomNotPublishedError,
+    check_bom_catalog,
+    ensure_bom_catalog,
+)
 from solus_api.storage import ArtifactStore, build_artifact_store
 
 logger = logging.getLogger("solus.extensions.bom_catalog_setup")
+CatalogState = Literal["ready", "pending"]
 _BUNDLE_FILES = ("OVERVIEW.md", "extension.toml", "icon.svg", "page.css", "page.html")
 
 
@@ -37,8 +43,13 @@ def bom_bundle() -> bytes:
 
 async def prepare_catalog(
     sessionmaker: async_sessionmaker[AsyncSession], store: ArtifactStore, settings: Settings
-) -> None:
-    """Reconcile when explicitly configured; otherwise check existing publication."""
+) -> CatalogState:
+    """Reconcile when explicitly configured; otherwise check existing publication.
+
+    Outside dev only a listing that was NEVER published may be pending: its publisher must sign in
+    before it can exist, so refusing to start would lock a new deployment out for good. A listing
+    that existed and is now withdrawn, damaged or unreadable still stops the start.
+    """
     if settings.first_party_publisher_id is not None:
         async with asyncio.timeout(60):
             await ensure_bom_catalog(
@@ -46,18 +57,20 @@ async def prepare_catalog(
             )
             await check_bom_catalog(sessionmaker, store)
         logger.info("Official BOM release is available in the Store")
-        return
+        return "ready"
     try:
         async with asyncio.timeout(60):
             await check_bom_catalog(sessionmaker, store)
-    except Exception:
-        if settings.app_env != "dev":
+        return "ready"
+    except Exception as exc:
+        if settings.app_env != "dev" and not isinstance(exc, BomNotPublishedError):
             raise
         logger.warning(
             "BOM Store listing unavailable: configure SOLUS_FIRST_PARTY_PUBLISHER_ID "
             "and authorize that existing account in SOLUS_STAFF_USER_IDS, then run "
             "python -m solus_api.extensions.bom_catalog_setup with persistent artifact storage"
         )
+        return "pending"
 
 
 async def _run() -> None:

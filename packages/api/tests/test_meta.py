@@ -2,11 +2,16 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 from solus_api.core.config import Settings
+from solus_api.extensions.bom_catalog_setup import prepare_catalog
 from solus_api.main import create_app
+from solus_api.storage.artifact_store import LocalArtifactStore
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 # Nothing listens on the discard port — asyncpg fails fast with ECONNREFUSED.
@@ -54,6 +59,37 @@ async def test_readyz_reports_queue_configured_when_redis_url_set(
     assert body["status"] == "ok"
     assert body["checks"]["redis"] == "configured"
     assert body["checks"]["queue"] == "configured"
+
+
+async def test_readyz_reports_a_pending_extension_catalog_and_stays_ready(
+    settings: Settings, engine: AsyncEngine
+) -> None:
+    app = create_app(settings=settings, engine=engine)
+    app.state.extension_catalog = "pending"
+    resp = await get_readyz(app)
+    assert resp.status_code == 200
+    assert resp.json()["data"]["checks"]["extension_catalog"] == "pending"
+
+
+async def test_an_empty_production_database_starts_and_reports_the_catalog_pending(
+    settings: Settings, engine: AsyncEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real start-up path on a database nobody has signed in to yet (SOLUSDEV-342)."""
+    prepared: list[str] = []
+    real = prepare_catalog
+
+    async def prepare(maker: Any, _store: Any, configured: Settings) -> str:
+        production = configured.model_copy(update={"app_env": "production"})
+        prepared.append(await real(maker, LocalArtifactStore(str(tmp_path)), production))
+        return prepared[-1]
+
+    monkeypatch.setattr("solus_api.main.prepare_catalog", prepare)
+    app = create_app(settings=settings, engine=engine)
+    async with app.router.lifespan_context(app):
+        resp = await get_readyz(app)
+    assert prepared == ["pending"]
+    assert resp.status_code == 200
+    assert resp.json()["data"]["checks"]["extension_catalog"] == "pending"
 
 
 async def test_readyz_treats_empty_redis_url_as_not_configured(
