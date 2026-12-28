@@ -21,6 +21,14 @@ import {
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
+import { devServerUrl } from './devServer'
+import {
+  RENDERER_SCHEME,
+  RENDERER_SCHEME_PRIVILEGES,
+  createRendererProtocolHandler,
+  rendererBase,
+  rendererUrl
+} from './rendererProtocol'
 import dockIcon from '../../build/icon.png?asset'
 import {
   WINDOW_CAPTION_COLOR_CHANNEL,
@@ -114,9 +122,8 @@ import {
 import { createExtensionsIpc, registerExtensionsIpc } from './extensions/extensionsIpc'
 import { realNetProxyDeps } from './extensions/netProxy'
 import { mkdirSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { arch, homedir, hostname, platform } from 'node:os'
-import { pathToFileURL } from 'node:url'
 import { guardStdio } from './stdioGuard'
 import { bootDiagnostics, resolveSentryConfig } from './diagnostics/boot'
 import { isAppRendererUrl } from './diagnostics/diagnosticsIpc'
@@ -158,7 +165,11 @@ applyFakeCapture(app.commandLine, {
 // Extensions (SOLUSDEV-235 / ADR-035 §1): the read-only solus-ext:// origin the
 // sandboxed frames load their bundles from. A privileged scheme MUST be declared
 // before app ready; the handler is installed after (see whenReady below).
-protocol.registerSchemesAsPrivileged([{ scheme: EXT_SCHEME, privileges: EXT_SCHEME_PRIVILEGES }])
+// SOLUSDEV-342: a packaged window's own origin. Electron honours only ONE call.
+protocol.registerSchemesAsPrivileged([
+  { scheme: EXT_SCHEME, privileges: EXT_SCHEME_PRIVILEGES },
+  { scheme: RENDERER_SCHEME, privileges: RENDERER_SCHEME_PRIVILEGES }
+])
 
 /** Open a Stripe Checkout / billing-portal URL in the system browser, refusing
  *  anything that isn't one of the Stripe-hosted surfaces our API returns
@@ -393,12 +404,6 @@ function isMainRendererSender(event: Electron.IpcMainInvokeEvent): boolean {
   return isFromWindow(event.sender, mainWindow)
 }
 
-/** The Solus renderer's own URL base: the dev server, or the packaged index.html. */
-function rendererBase(): string {
-  const devUrl = process.env['ELECTRON_RENDERER_URL']
-  return is.dev && devUrl ? devUrl : pathToFileURL(join(__dirname, '../renderer/index.html')).href
-}
-
 /** Diagnostics admit any Solus app window (main, SOL, overlay, extension host —
  *  one bundle) from its top frame, never the checkout window, a subframe, or a
  *  page that navigated away. */
@@ -409,7 +414,7 @@ function isAppWindowSender(event: { sender: unknown; senderFrame?: unknown }): b
     win !== null &&
     !isCheckoutWindow(win) &&
     event.senderFrame === contents.mainFrame &&
-    isAppRendererUrl(contents.getURL(), rendererBase())
+    isAppRendererUrl(contents.getURL(), rendererBase(devServerUrl()))
   )
 }
 
@@ -653,18 +658,12 @@ function createWindow(): void {
   // renderer — its preload and privileged IPC must not reach another origin.
   // Anchored: `http://localhost:5173.evil.test` must not pass as the dev server.
   const keepInRenderer = (event: Electron.Event, url: string): void => {
-    if (!isAppRendererUrl(url, rendererBase())) event.preventDefault()
+    if (!isAppRendererUrl(url, rendererBase(devServerUrl()))) event.preventDefault()
   }
   win.webContents.on('will-navigate', keepInRenderer)
   win.webContents.on('will-redirect', keepInRenderer)
 
-  // HMR for renderer base on electron-vite cli.
-  // Load the remote URL for development or the local html file for production.
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    win.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  } else {
-    win.loadFile(join(__dirname, '../renderer/index.html'))
-  }
+  void win.loadURL(rendererUrl(devServerUrl()))
 }
 
 // Single instance (SOLUSDEV-154 / BRG-04): the companion supervisor assumes
@@ -693,9 +692,13 @@ if (!app.requestSingleInstanceLock()) {
     // icon — resources/icon.png only feeds Linux windows and packaged builds
     // (which get theirs from build/icon.png via electron-builder).
     if (process.platform === 'darwin') app.dock?.setIcon(dockIcon)
+    protocol.handle(
+      RENDERER_SCHEME,
+      createRendererProtocolHandler(join(__dirname, '../renderer'), (path) => readFile(path))
+    )
     installBenchMedia(session.defaultSession, ipcMain, {
       mainContents: () => mainWindow?.webContents ?? null,
-      rendererBase
+      rendererBase: () => rendererBase(devServerUrl())
     })
 
     // Default open or close DevTools by F12 in development

@@ -8,7 +8,8 @@
 import { BrowserWindow, shell, type IpcMainInvokeEvent } from 'electron'
 import { externalOpenHandler } from '../externalUrl'
 import { join } from 'path'
-import { is } from '@electron-toolkit/utils'
+import { devServerUrl } from '../devServer'
+import { rendererUrl } from '../rendererProtocol'
 import { attachOrbOverlayWire, type WireIpc } from './orbOverlayWire'
 import {
   SOL_PILL_EXIT_MS,
@@ -527,10 +528,6 @@ export function createSolBrowserWindow(bounds: Rect, ipc: WireIpc, icon?: string
   if (hidesPillFromCapture(process.platform)) win.setContentProtection(true)
   win.on('ready-to-show', () => win.show())
   attachOrbOverlayWire(win, ipc)
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    void win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}#/sol-window`)
-  } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/sol-window' })
-  }
+  void win.loadURL(rendererUrl(devServerUrl(), '/sol-window'))
   return win
 }

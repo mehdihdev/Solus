@@ -63,7 +63,7 @@ async function mainWindowSocket(profile) {
   });
   const targets = await response.json();
   return targets.find(
-    (t) => t.type === "page" && t.url.endsWith("/renderer/index.html"),
+    (t) => t.type === "page" && t.url === "app://solus/index.html",
   )?.webSocketDebuggerUrl;
 }
 

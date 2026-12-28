@@ -19,7 +19,8 @@
 // exists to prevent.
 import { BrowserWindow } from 'electron'
 import { join } from 'path'
-import { is } from '@electron-toolkit/utils'
+import { devServerUrl } from '../devServer'
+import { rendererUrl } from '../rendererProtocol'
 import type { WindowBounds } from '@solus/shared-types'
 import { attachOrbOverlayWire, type WireIpc } from '../sol-window/orbOverlayWire'
 
@@ -153,10 +154,6 @@ export function createOverlayBrowserWindow(
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   win.on('ready-to-show', () => win.showInactive())
   attachOrbOverlayWire(win, ipc)
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    void win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}#/overlay`)
-  } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/overlay' })
-  }
+  void win.loadURL(rendererUrl(devServerUrl(), '/overlay'))
   return win
 }

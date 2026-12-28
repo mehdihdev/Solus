@@ -9,7 +9,8 @@
 // BrowserWindow shell is on the QA checklist.
 import { MANIFEST_LIMITS } from '@solus/shared-types'
 import { BrowserWindow, shell } from 'electron'
-import { is } from '@electron-toolkit/utils'
+import { devServerUrl } from '../devServer'
+import { rendererUrl } from '../rendererProtocol'
 import { join } from 'path'
 import { externalOpenHandler } from '../externalUrl'
 
@@ -171,10 +172,6 @@ export function createExtensionBrowserWindow(spec: ExtensionWindowSpec): Browser
   win.webContents.on('will-attach-webview', (event) => event.preventDefault())
   win.on('ready-to-show', () => win.show())
   const hash = extensionWindowHash(spec.id)
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    void win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}#${hash}`)
-  } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'), { hash })
-  }
+  void win.loadURL(rendererUrl(devServerUrl(), hash))
   return win
 }
