@@ -6,8 +6,8 @@ balancer, WAF, the API and worker on Fargate, alarms and the audit trail. Stagin
 
 **Nothing is applied without a human's go-ahead** on the plan.
 
-**Status, 2026-12-28:** steps 1 and 2 are applied and the certificate is issued. The services are not
-running yet. `api.solusforge.com` still points at the staging load balancer.
+**Status, 2026-12-28:** steps 1 and 2 are applied, the certificate is issued, and image `721eb855483e` is in
+ECR. The services are planned (10 to add) and wait for approval.
 
 ## Apply it
 
