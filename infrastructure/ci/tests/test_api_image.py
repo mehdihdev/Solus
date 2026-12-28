@@ -580,7 +580,8 @@ def _deploy_texts() -> list[Path]:
     here = Path(__file__).resolve().parent
     own = {here / "test_api_image.py", here / "image_text.py"}
     files = [p for p in (ROOT / "infrastructure").rglob("*") if p.is_file()]
-    texts = [p for p in files if "__pycache__" not in p.parts and p.resolve() not in own]
+    generated = {"__pycache__", ".terraform"}  # bytecode; downloaded provider binaries
+    texts = [p for p in files if generated.isdisjoint(p.parts) and p.resolve() not in own]
     return [*texts, ROOT / "docs/RUNBOOK.md"]
 
 

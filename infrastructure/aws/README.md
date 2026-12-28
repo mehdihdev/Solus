@@ -1,5 +1,8 @@
 # AWS deployment — solus-api (staging)
 
+> **Production** is separate: account `090618480275`, OpenTofu, documented in
+> [`production/README.md`](production/README.md). Everything below is staging (`344838028176`).
+
 How the API container gets built, configured, and booted on ECS Fargate, and
 what "degraded mode" (no ARQ worker) means. Written for SOLUSDEV-152 (WS-B).
 
