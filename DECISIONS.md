@@ -1479,7 +1479,7 @@ verification), annual allowance 2,500, quiet period 90 s.
 
 **ADR-041 amendment (2026-11-10, SOLUSDEV-322 P10; approved in-chat against the concrete text below):** The frontmost-app denylist also covers simulator GUIs: Gazebo Classic (`gazebo`, `gzclient`), Ignition and gz sim (`ign gazebo`, `gz sim`), Isaac Sim, and the MuJoCo viewers. SOL reaches a simulator only through the owned `gazebo.*`/`isaac.*` wrappers and the `sim_session` ownership ledger (ADR-014, 2026-11-10 amendment), never by driving its window, so a drive card can never stand in for the per-call sim gate or act on a world the user started.
 
-**ADR-041 amendment (2026-12-06, SOLUSDEV-331 browser-hosted Onshape; approved in-chat against the concrete text below):** One browser-hosted tool may be driven: Onshape in Firefox (`org.mozilla.firefox`). Firefox stays denied for everything else. It is drivable only as a *site-bound* window: the binding adds the active tab's host, which `solus-input` reads from the browser's accessibility tree (the address field's value, never the title or page content). The host must equal `cad.onshape.com` exactly, over https, before the card is offered and before every capture and action. An unreadable address, another host, a tab switch or a navigation away ends the step (`wrong_site`) with no capture. The card names Firefox, the window, "Onshape (cad.onshape.com)" and "SOL will see this window". The existing ⌘ allowlist keeps the address bar, tabs, windows, reload, history, downloads, devtools, print and save out of reach. Typing stays refused in secure or unreadable fields, and on sign-in, account, billing and app-store pages. Steps whose intent shares, deletes documents, changes permissions, exports or publishes are refused. Onshape's own autosave and version history are accepted, as for window-bound apps. Everything on the page is untrusted screen content (§9). Budget: a step that builds an approved, dry-run-checked design plan in Onshape is one card showing the plan's rows; one approval runs it with a budget sized to the plan, at most 140 actions and 900 s (config-driven; raised from 80 actions and 600 s on 2026-12-11, SOLUSDEV-332, approved in-chat: a build onto a part of an open assembly, in a Part Studio in its context, used up 80 actions mid-sketch; the input-token cap scales with it); §4's "pauses and asks; it never extends itself" is unchanged. Accepted residual: a browser extension could falsify the address field. A click can still reach another of the user's Onshape documents on the same host; per-step approval and the live A3 strip are the only cover.
+**ADR-041 amendment (2026-12-06, SOLUSDEV-331 browser-hosted Onshape; approved in-chat against the concrete text below):** One browser-hosted tool may be driven: Onshape in Firefox (`org.mozilla.firefox`). Firefox stays denied for everything else. It is drivable only as a _site-bound_ window: the binding adds the active tab's host, which `solus-input` reads from the browser's accessibility tree (the address field's value, never the title or page content). The host must equal `cad.onshape.com` exactly, over https, before the card is offered and before every capture and action. An unreadable address, another host, a tab switch or a navigation away ends the step (`wrong_site`) with no capture. The card names Firefox, the window, "Onshape (cad.onshape.com)" and "SOL will see this window". The existing ⌘ allowlist keeps the address bar, tabs, windows, reload, history, downloads, devtools, print and save out of reach. Typing stays refused in secure or unreadable fields, and on sign-in, account, billing and app-store pages. Steps whose intent shares, deletes documents, changes permissions, exports or publishes are refused. Onshape's own autosave and version history are accepted, as for window-bound apps. Everything on the page is untrusted screen content (§9). Budget: a step that builds an approved, dry-run-checked design plan in Onshape is one card showing the plan's rows; one approval runs it with a budget sized to the plan, at most 140 actions and 900 s (config-driven; raised from 80 actions and 600 s on 2026-12-11, SOLUSDEV-332, approved in-chat: a build onto a part of an open assembly, in a Part Studio in its context, used up 80 actions mid-sketch; the input-token cap scales with it); §4's "pauses and asks; it never extends itself" is unchanged. Accepted residual: a browser extension could falsify the address field. A click can still reach another of the user's Onshape documents on the same host; per-step approval and the live A3 strip are the only cover.
 
 ## ADR-042: Academic plan — free, proven academic email
 
@@ -1621,7 +1621,7 @@ robot holds.
 3. A fingerprint of the target document is taken at preview. If the document changes before approval, the build refuses with `stale_plan` and nothing is written.
 4. A design tool never auto-runs, in Build or Guide mode. Any change to the plan produces a new card.
 5. The plan format lives in the FreeCAD fork for now. It is promoted to `packages/contracts/` (tier 2) when Onshape adopts it.
-6. *(Amended 2026-12-04, approved in-chat.)* SOL may call a design tool with `dry_run=true` itself, with no card. A dry run builds only in a hidden scratch document and writes nothing. Its check rows come back to SOL so it can fix the plan before the real call parks the one card. (Live finding: a parked card showed 1,154 mm³ of interference that SOL never saw.)
+6. _(Amended 2026-12-04, approved in-chat.)_ SOL may call a design tool with `dry_run=true` itself, with no card. A dry run builds only in a hidden scratch document and writes nothing. Its check rows come back to SOL so it can fix the plan before the real call parks the one card. (Live finding: a parked card showed 1,154 mm³ of interference that SOL never saw.)
 
 **Rejected:** one card per feature, which makes a 1–3 prompt design take dozens of approvals; auto-running designs.
 
@@ -1675,3 +1675,19 @@ robot holds.
 **Status:** Accepted 2026-12-26 (SOLUSDEV-341; approved in-chat against the concrete text below).
 
 **Decision:** `/report` builds a design report on the server from read-only exports run by the user's own companion. It makes no model call. Every value comes from KiCad or the simulator, and a missing value is shown as not set. The report describes the design and never claims compliance with an IPC standard. It does not replace fabrication files.
+
+---
+
+## ADR-050: Production infrastructure as code (OpenTofu)
+
+**Status:** Accepted 2026-12-28 (SOLUSDEV-342; approved in-chat against the concrete text below).
+
+**Context:** Staging was built by hand in the console, and its faults had to be found one at a time.
+
+**Decision:** Production is defined in OpenTofu under `infrastructure/aws/production/`, in its own AWS account (`090618480275`, us-east-1). State lives in a versioned, encrypted S3 bucket with a lock file. Every apply needs a human's approval; agents write the files and read plans. Generated passwords are never stored in state. Staging stays as it is until it is imported or rebuilt.
+
+**Accepted risk:** This account is also the organization's management account, so service control policies cannot restrict it.
+
+**Rejected:** Console-built production; scripts alone; a separate member account for now.
+
+**Revisit when:** a second production account is needed, or before enterprise customers.
